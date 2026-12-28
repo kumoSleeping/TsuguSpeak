@@ -3,6 +3,7 @@
 
 # Build outputs & binaries
 /bin/
+/desktop/bin/
 /dist/
 /tsuguspeak
 /tsuguspeak-*

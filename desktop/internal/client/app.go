@@ -1,0 +1,340 @@
+package client
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"io/fs"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"tsuguspeak/desktop/internal/hotkey"
+)
+
+//go:embed home
+var assets embed.FS
+
+//go:embed remote.js
+var remoteScript string
+
+const (
+	name  = "TsuguSpeak"
+	paper = "light-dark(#fafafa, #19191b)"
+)
+
+// The launcher is the only page with native bindings. Each server runs in
+// its own untrusted view and receives only the selected microphone actions.
+var homeState = mygo.NewEvent[status]("bookmarks")
+var mic = mygo.NewEvent[hotkey.Action]("mic")
+
+type status struct {
+	Servers []string
+	Pending string
+	Error   string
+	Toggle  string
+	Hold    string
+}
+
+type request struct {
+	origin string
+	cancel context.CancelFunc
+	view   *mygo.WebView
+}
+
+// All desktop state belongs to the application thread.
+type desktop struct {
+	win                  *mygo.Window
+	tray                 *mygo.Tray
+	home, shown, holding *mygo.WebView
+	pages                map[string]*mygo.WebView
+	bookmarks            bookmarks
+	current              string
+	pending              *request
+	status               status
+	quitting             bool
+}
+
+func Run(args []string, keys hotkey.Service) error {
+	app := mygo.App
+	app.SetName(name)
+	if !app.RequestSingleInstanceLock() {
+		return nil
+	}
+	dir, err := app.Path(mygo.PathUserData)
+	if err != nil {
+		return err
+	}
+	book, err := openBookmarks(dir)
+	if err != nil {
+		log.Printf("read bookmarks: %v", err)
+	}
+	d := &desktop{bookmarks: book, pages: make(map[string]*mygo.WebView)}
+	front, err := fs.Sub(assets, "home")
+	if err != nil {
+		return err
+	}
+	mygo.SetFrontend(front)
+	mygo.BindAs("Launcher", &launcher{d})
+	app.OnSecondInstance(func(args []string, _ string) {
+		mygo.RunOnMain(func() {
+			if d.win == nil {
+				return
+			}
+			d.show()
+			if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+				d.open(args[0])
+			}
+		})
+	})
+	app.OnActivate(func(visible bool) {
+		if !visible && d.win != nil {
+			d.show()
+		}
+	})
+	app.OnBeforeQuit(func(*mygo.QuitEvent) { d.quitting = true })
+	app.OnQuitCanceled(func() { d.quitting = false })
+	app.OnWillQuit(func(*mygo.QuitEvent) {
+		if d.pending != nil {
+			d.pending.cancel()
+		}
+		keys.Close()
+		if d.tray != nil {
+			d.tray.Destroy()
+		}
+	})
+	app.WhenReady(func() {
+		d.start()
+		keys.Start(d.shortcut, func(toggle, hold string) {
+			d.status.Toggle, d.status.Hold = toggle, hold
+			d.publish()
+		})
+		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+			d.open(args[0])
+		} else if len(book.list) > 0 {
+			d.open(book.list[0])
+		}
+	})
+	return app.Run()
+}
+
+func (d *desktop) start() {
+	d.win = mygo.NewWindow(mygo.WindowOptions{
+		Title: name, Width: 1030, Height: 710, MinWidth: 405, MinHeight: 440,
+		StateKey: "main", BackgroundColor: paper, AutoHideMenuBar: true,
+		Content: ui.View(func(c *ui.Context) {
+			if d.shown != nil {
+				ui.WebView(c, d.shown).Fill()
+			}
+		}),
+	})
+	d.win.OnClose(func(e *mygo.CloseEvent) {
+		if d.quitting || d.tray == nil {
+			return
+		}
+		e.PreventDefault()
+		d.win.Hide()
+	})
+	home, err := d.win.NewWebView(mygo.WebViewOptions{BackgroundColor: paper})
+	if err != nil {
+		log.Fatal(err)
+	}
+	d.home = home
+	p := home.Page()
+	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
+	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
+		if !strings.HasPrefix(e.URL, "mygo://localhost/") {
+			e.PreventDefault()
+		}
+	})
+	p.OnDOMReady(d.publish)
+	if err = p.LoadURL("/"); err != nil {
+		log.Fatal(err)
+	}
+	d.display(home)
+	d.setupMenu()
+}
+
+func (d *desktop) show() {
+	if d.win.IsMinimized() {
+		d.win.Restore()
+	}
+	d.win.Show()
+	d.win.Focus()
+	if d.shown != nil {
+		d.shown.Focus()
+	}
+}
+
+func (d *desktop) display(v *mygo.WebView) {
+	d.shown = v
+	d.win.Invalidate()
+	if v == d.home {
+		d.win.SetTitle(name)
+	} else {
+		d.win.SetTitle(d.current + " — " + name)
+	}
+	d.win.Update(func() {
+		if d.shown == v {
+			v.Focus()
+		}
+	})
+}
+
+func (d *desktop) publish() {
+	if d.home == nil || d.quitting {
+		return
+	}
+	d.status.Servers = d.bookmarks.list
+	d.status.Pending = ""
+	if d.pending != nil {
+		d.status.Pending = d.pending.origin
+	}
+	_ = homeState.EmitPage(d.home.Page(), d.status)
+}
+
+func (d *desktop) cancel() {
+	if r := d.pending; r != nil {
+		d.pending = nil
+		r.cancel()
+		if r.view != nil {
+			r.view.Destroy()
+		}
+	}
+}
+
+func (d *desktop) chooser(msg string) {
+	d.cancel()
+	d.status.Error = msg
+	d.display(d.home)
+	d.publish()
+}
+
+func (d *desktop) open(raw string) {
+	d.cancel()
+	origin, err := address(raw)
+	if err != nil {
+		d.chooser(err.Error())
+		return
+	}
+	if view := d.pages[origin]; view != nil {
+		d.selectPage(origin, view)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	r := &request{origin: origin, cancel: cancel}
+	d.pending = r
+	d.status.Error = ""
+	d.display(d.home)
+	d.publish()
+	context.AfterFunc(ctx, func() {
+		if ctx.Err() == context.DeadlineExceeded {
+			mygo.RunOnMain(func() {
+				if d.pending == r {
+					d.chooser("连接超时，请重试")
+				}
+			})
+		}
+	})
+	go func() {
+		err := check(ctx, origin)
+		mygo.RunOnMain(func() {
+			if d.pending != r || d.quitting {
+				return
+			}
+			if err != nil {
+				d.chooser(err.Error())
+				return
+			}
+			d.load(ctx, r)
+		})
+	}()
+}
+
+func (d *desktop) selectPage(origin string, v *mygo.WebView) {
+	old := d.current
+	d.current = origin
+	d.pages[origin] = v
+	d.display(v)
+	d.status.Error = ""
+	d.remember(origin, true)
+	if old != "" && old != origin {
+		d.retireIdle(old)
+	}
+}
+
+// Only discard an idle page identified by the web UI. A connected, muted,
+// loading or unresponsive room must survive switching servers.
+func (d *desktop) retireIdle(origin string) {
+	v := d.pages[origin]
+	if v == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		idle, err := v.Page().EvalContext(ctx, `!!document.querySelector("#me > [data-do=audio].key, #welcome:not([hidden]) #session:not([hidden])") && !document.querySelector("#me [data-do=leave]")`)
+		if err == nil && idle == true {
+			mygo.RunOnMain(func() {
+				if d.pages[origin] == v && d.current != origin && !d.quitting && d.holding != v && !v.Page().IsAudible() {
+					delete(d.pages, origin)
+					v.Destroy()
+					d.menus()
+				}
+			})
+		}
+	}()
+}
+
+func (d *desktop) remember(origin string, keep bool) {
+	if err := d.bookmarks.update(origin, keep); err != nil {
+		d.status.Error = "无法保存最近连接"
+		log.Printf("save bookmarks: %v", err)
+	}
+	d.menus()
+	d.publish()
+}
+
+func (d *desktop) shortcut(action hotkey.Action) {
+	v := d.pages[d.current]
+	switch action {
+	case hotkey.Down:
+		d.holding = v
+	case hotkey.Up:
+		v, d.holding = d.holding, nil
+	}
+	if v != nil && !v.IsDestroyed() {
+		_ = mic.EmitPage(v.Page(), action)
+	}
+}
+
+type launcher struct{ d *desktop }
+
+// Action is available only to the packaged server picker.
+func (l *launcher) Action(ctx context.Context, action, raw string) error {
+	d := l.d
+	var err error
+	mygo.RunOnMain(func() {
+		if d.home == nil || mygo.CallerPage(ctx) != d.home.Page() || d.quitting {
+			err = errors.New("invalid launcher")
+			return
+		}
+		switch action {
+		case "open":
+			d.open(raw)
+		case "cancel":
+			d.chooser("")
+		case "forget":
+			if slices.Contains(d.bookmarks.list, raw) {
+				d.remember(raw, false)
+			}
+		default:
+			err = errors.New("unknown action")
+		}
+	})
+	return err
+}
