@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"tsuguspeak/internal/atomicfile"
 )
 
 //go:embed assets/livekit-1.14.1-linux-amd64.tar.gz
@@ -61,7 +63,7 @@ func bundledBinary(dir string) (string, error) {
 		if hdr.Name != "livekit-server" || hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		err = atomicWrite(path, 0700, func(w io.Writer) error {
+		err = atomicfile.Write(path, 0700, func(w io.Writer) error {
 			if !verified(io.TeeReader(tr, w), binaryDigest) {
 				return errors.New("invalid LiveKit binary checksum")
 			}

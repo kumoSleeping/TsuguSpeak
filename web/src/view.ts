@@ -53,6 +53,7 @@ export class View {
       this.tree();
       this.room();
     }
+    this.signal();
     this.media();
     this.network();
     this.tracks.update(m.room, m.room ? m.participants(m.room.id) : []);
@@ -84,16 +85,35 @@ export class View {
     for (const b of all<HTMLButtonElement>(".talk,[data-do=mic],[data-do=snd],[data-do=leave]")) b.disabled = passive;
   }
 
+  updates() {
+    if (this.m.page === "update") settings(this.m);
+    this.signal();
+  }
+
   signal() {
-    const ms = this.m.ms;
-    $("#sig").setAttribute("aria-busy", String(ms === null));
-    $("#sig").innerHTML = `${ms ?? "—"}<small>ms</small><span class="dot"></span>`;
+    const ms = this.m.ms,
+      action = this.m.updateAction;
+    const label = action === "reload" ? "↻ 刷新" : action === "updates" ? "↑ 更新" : "";
+    const sig = $("#sig");
+    sig.dataset.do = action;
+    sig.setAttribute("aria-label", label || "线路");
+    sig.setAttribute("aria-busy", String(!action && ms === null));
+    html(sig, label || `${ms ?? "—"}<small>ms</small><span class="dot"></span>`);
+    const bar = $("#room .bar");
+    const phoneKey = $(".bar .update-key");
+    if (!label || !phone.matches) phoneKey?.remove();
+    else if (bar) {
+      const button = phoneKey ?? document.createElement("button");
+      button.className = "sig update-key";
+      button.dataset.do = action;
+      button.textContent = label;
+      if (!phoneKey) bar.append(button);
+    }
   }
 
   private self() {
     const m = this.m,
       p = m.me;
-    this.signal();
     html(
       $("#me"),
       `<button class="self" id="self" data-do="${m.page ? "set" : "audio"}" aria-label="${m.page ? "返回频道" : "声音设置"}">

@@ -56,8 +56,8 @@ export function face(id: string, seed = id, badge = "") {
   return `<span class="face" data-face="${esc(id)}"><svg viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="5" height="5" fill="${bg}"/><path fill="${fg}" d="${cells}"/></svg>${badge}</span>`;
 }
 
-export const toggle = (key: string, on: boolean, label: string) =>
-  `<button class="sw" type="button" role="switch" data-sw="${esc(key)}" aria-label="${esc(label)}" aria-checked="${on}"></button>`;
+export const toggle = (key: string, on: boolean, label: string, disabled = false) =>
+  `<button class="sw" type="button" role="switch" data-sw="${esc(key)}" aria-label="${esc(label)}" aria-checked="${on}"${disabled ? " disabled" : ""}></button>`;
 export const choices = (key: string, index: number, labels: string[]) =>
   `<div class="pills" role="radiogroup" data-pl="${key}">${labels.map((label, i) => `<button role="radio" data-index="${i}" aria-checked="${i === index}">${esc(label)}</button>`).join("")}</div>`;
 export const slider = (key: string, label: string, v: number, max: number) =>

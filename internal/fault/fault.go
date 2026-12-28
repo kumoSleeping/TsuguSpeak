@@ -16,6 +16,11 @@ type Kind struct {
 func (k *Kind) Error() string { return k.Code }
 
 var (
+	UpdateBusy       = &Kind{409, "update_busy", "正在更新，请稍后再试"}
+	UpToDate         = &Kind{409, "up_to_date", "已是最新版本"}
+	NoSource         = &Kind{409, "no_update_source", "未配置更新源"}
+	NoEngineRestart  = &Kind{409, "no_engine_restart", "当前没有待切换的语音引擎"}
+	UpdateFailed     = &Kind{502, "update_failed", "更新失败，请查看更新状态"}
 	BadInput         = &Kind{400, "bad_input", "请求参数有误"}
 	Unauthorized     = &Kind{401, "unauthorized", "请先输入昵称"}
 	Forbidden        = &Kind{403, "no_permission", "无权执行这项操作"}

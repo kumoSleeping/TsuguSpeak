@@ -13,6 +13,7 @@ import (
 	"tsuguspeak/internal/fault"
 	"tsuguspeak/internal/media"
 	"tsuguspeak/internal/store"
+	"tsuguspeak/internal/version"
 )
 
 const Grace = 10 * time.Second
@@ -29,6 +30,7 @@ type Presence struct {
 }
 
 type Snapshot struct {
+	BuildID  string                     `json:"build_id"`
 	Me       store.User                 `json:"me"`
 	Channels []store.Channel            `json:"channels"`
 	Members  []Presence                 `json:"members"`
@@ -47,6 +49,7 @@ type member struct {
 	peers   map[*Peer]bool
 	timer   *time.Timer
 	lastRTT time.Time
+	expires time.Time
 }
 
 // The mutex orders commits, membership changes, snapshots and event delivery.
@@ -128,7 +131,7 @@ func (h *Hub) State(u store.User) Snapshot {
 }
 
 func (h *Hub) snapshot(u store.User) Snapshot {
-	return Snapshot{Me: u, Channels: h.tree(), Members: h.list(), Settings: h.settings, Logs: map[string][]store.RoomLog{}}
+	return Snapshot{BuildID: version.BuildID, Me: u, Channels: h.tree(), Members: h.list(), Settings: h.settings, Logs: map[string][]store.RoomLog{}}
 }
 
 func (h *Hub) canRead(userID, id string) bool {
@@ -189,6 +192,7 @@ func (h *Hub) Connect(u store.User) (*Peer, error) {
 	if m.timer != nil {
 		m.timer.Stop()
 		m.timer = nil
+		m.expires = time.Time{}
 	}
 	p := &Peer{Events: make(chan []byte, 64), Done: make(chan struct{}), userID: u.ID}
 	p.Events <- event("snapshot", h.snapshot(m.User))
@@ -218,7 +222,10 @@ func (h *Hub) expireLater(m *member) {
 		return
 	}
 	var timer *time.Timer
-	timer = time.AfterFunc(Grace, func() {
+	if m.expires.IsZero() {
+		m.expires = time.Now().Add(Grace)
+	}
+	timer = time.AfterFunc(time.Until(m.expires), func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.members[m.ID] == m && m.timer == timer {

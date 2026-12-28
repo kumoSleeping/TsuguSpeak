@@ -6,6 +6,7 @@ import { View } from "./view";
 import { Voice } from "./voice";
 import { Panels } from "./panels";
 import { gestures } from "./gestures";
+import { Updates } from "./updates";
 import { caps } from "./settings";
 
 interface Bridge {
@@ -37,6 +38,7 @@ const voice = new Voice(m, api, {
   },
 });
 const view = new View(m, voice.audio);
+const updates = new Updates(m, api, () => view.updates(), fail);
 const panels = new Panels(m, view, voice.audio, api, {
   look,
   fail,
@@ -69,10 +71,12 @@ function fail(error: unknown) {
 function snapshot(state: Snapshot) {
   $("#welcome").hidden = true;
   $("#app").hidden = false;
+  const logs = m.data?.me.id === state.me.id ? m.data.logs : {};
   m.data = state;
   m.data.members ??= [];
-  history.reset();
-  voice.sync();
+  updates.snapshot();
+  history.reset(logs);
+  voice.sync(true);
   view.draw();
   history.load(m.view);
 }
@@ -92,6 +96,8 @@ async function start(name?: string) {
         switch (event.op) {
           case "snapshot":
             return snapshot(event.data);
+          case "update.changed":
+            return updates.changed(event.data);
           case "channels.updated":
             m.data.channels = event.data;
             break;
@@ -142,8 +148,10 @@ async function start(name?: string) {
             location.reload();
           }
         } catch (err) {
-          if (err instanceof Fault && err.code === "unauthorized") unsubscribe?.();
-          fail(err);
+          if (err instanceof Fault && err.code === "unauthorized") {
+            unsubscribe?.();
+            fail(err);
+          }
         }
       },
     );
@@ -205,8 +213,20 @@ function configure(patch: Partial<Settings>) {
     .catch(fail);
 }
 
+function openPage(page: string) {
+  if (!can(m.user, "admin")) return;
+  dismiss();
+  m.page = page;
+  if (phone.matches) $("#app").classList.add("in");
+  view.draw();
+}
+
 function action(key: string, b: HTMLElement) {
   switch (key) {
+    case "reload":
+      return location.reload();
+    case "updates":
+      return openPage("update");
     case "back":
       if (!m.page && m.pane === "chat" && m.joined) return pane("call");
       $("#app").classList.remove("in");
@@ -253,11 +273,8 @@ $("#app").onclick = (e) => {
   if (b.id === "sig") return panels.routes(b);
   if (b.id === "facts") return panels.facts(b);
   if (b.id === "add") return panels.add(b);
-  if (d.page) {
-    m.page = d.page;
-    if (phone.matches) $("#app").classList.add("in");
-    return view.draw();
-  }
+  if (d.page) return openPage(d.page);
+  if (m.page === "update") return updates.run(d.update ?? d.sw ?? "");
   if (m.page) {
     if (d.sw === "agent") return configure({ voice_agent_enabled: !m.settings.voice_agent_enabled });
     if (d.sw)

@@ -25,6 +25,9 @@ const (
 type Lookup func(room, identity string) Permission
 
 type Backend interface {
+	WatchEngine(occupied func() bool, changed func(bool))
+	RestartEngine(context.Context) error
+	Preserve()
 	Start(context.Context) error
 	Close()
 	http.Handler
@@ -39,7 +42,13 @@ type Ticket struct {
 	Token string `json:"token"`
 }
 
-type DisabledMedia struct{}
+type Unmanaged struct{}
+
+func (Unmanaged) WatchEngine(func() bool, func(bool)) {}
+func (Unmanaged) RestartEngine(context.Context) error { return fault.NoEngineRestart }
+func (Unmanaged) Preserve()                           {}
+
+type DisabledMedia struct{ Unmanaged }
 
 func (DisabledMedia) Start(context.Context) error { return nil }
 func (DisabledMedia) Close()                      {}
@@ -53,6 +62,7 @@ func (DisabledMedia) Reconcile(context.Context, Lookup) error                   
 func (DisabledMedia) Webhook(*http.Request, Lookup) error                          { return fault.Unavailable }
 
 type ExternalLiveKit struct {
+	Unmanaged
 	URL, API, Key, Secret string
 }
 

@@ -1,7 +1,10 @@
 GO ?= go
 PNPM ?= pnpm
 OUT ?= bin/tsuguspeak
-BUILD = CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w"
+VERSION ?= 0.1.0
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+VERSION_PKG = tsuguspeak/internal/version
+BUILD = CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).Commit=$(COMMIT)"
 
 .PHONY: build test web fetch-livekit release
 build:

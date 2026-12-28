@@ -68,7 +68,17 @@ type participant struct {
 	Permission struct{ CanPublish bool }
 }
 
-type roomInfo struct{ Name string }
+type roomInfo struct {
+	Name            string
+	NumParticipants int `json:"numParticipants"`
+	Count           int `json:"num_participants"`
+}
+
+func (l ExternalLiveKit) rooms(ctx context.Context) ([]roomInfo, error) {
+	var list struct{ Rooms []roomInfo }
+	err := l.call(ctx, "ListRooms", "", map[string]any{}, &list)
+	return list.Rooms, err
+}
 
 func (l ExternalLiveKit) check(ctx context.Context, lookup Lookup, room string, p participant) error {
 	if !strings.HasPrefix(room, "ch_") || p.Identity == "" {
@@ -82,12 +92,12 @@ func (l ExternalLiveKit) check(ctx context.Context, lookup Lookup, room string, 
 }
 
 func (l ExternalLiveKit) Reconcile(ctx context.Context, lookup Lookup) error {
-	var list struct{ Rooms []roomInfo }
-	if err := l.call(ctx, "ListRooms", "", map[string]any{}, &list); err != nil {
+	rooms, err := l.rooms(ctx)
+	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, r := range list.Rooms {
+	for _, r := range rooms {
 		if !strings.HasPrefix(r.Name, "ch_") {
 			continue
 		}

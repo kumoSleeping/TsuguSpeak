@@ -150,11 +150,10 @@ export class AudioEngine {
       room.on(RoomEvent.ParticipantPermissionsChanged, (_, participant) => {
         if (this.room === room && participant.isLocal) this.syncMic();
       });
-      const reconnecting = () => {
+      // A signaling-only reconnect during a server update leaves RTP running.
+      room.on(RoomEvent.Reconnecting, () => {
         if (this.room === room) this.events.reconnecting();
-      };
-      room.on(RoomEvent.Reconnecting, reconnecting);
-      room.on(RoomEvent.SignalReconnecting, reconnecting);
+      });
       room.on(RoomEvent.Reconnected, () => {
         if (this.room !== room) return;
         this.events.connected();

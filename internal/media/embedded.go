@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,43 +17,62 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"tsuguspeak/internal/atomicfile"
 	"tsuguspeak/internal/config"
 	"tsuguspeak/internal/fault"
 )
 
 const HookPath = "/v1/internal/livekit.webhook"
 
+type engineState struct {
+	PID        int    `json:"pid"`
+	Bin        string `json:"bin"`
+	ConfigHash string `json:"config_sha256"`
+	Version    string `json:"engine_version"`
+	Port       int    `json:"port"`
+}
+
 type EmbeddedLiveKit struct {
+	signals signals
 	ExternalLiveKit
-	Config config.Config
-	proxy  http.Handler
-	cancel context.CancelFunc
-	done   chan struct{}
+	Config        config.Config
+	proxy         http.Handler
+	activePort    atomic.Int32
+	mu            sync.Mutex
+	desired       engineState
+	process       *os.Process
+	pending, keep bool
+	occupied      func() bool
+	changed       func(bool)
+	cancel        context.CancelFunc
+	done          chan struct{}
 }
 
-func atomicWrite(path string, mode os.FileMode, write func(io.Writer) error) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".livekit-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = write(f); err == nil {
-		err = f.Chmod(mode)
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), path)
+func (l *EmbeddedLiveKit) path(name string) string { return filepath.Join(l.Config.DataDir, name) }
+func localAPI(port int) string                     { return fmt.Sprintf("http://127.0.0.1:%d", port) }
+
+// The managed server continues using its old signaling port until a pending switch.
+func (l *EmbeddedLiveKit) client() ExternalLiveKit {
+	client := l.ExternalLiveKit
+	client.API = localAPI(int(l.activePort.Load()))
+	return client
+}
+func (l *EmbeddedLiveKit) Set(ctx context.Context, room, id string, perm Permission) error {
+	return l.client().Set(ctx, room, id, perm)
+}
+func (l *EmbeddedLiveKit) Reconcile(ctx context.Context, lookup Lookup) error {
+	return l.client().Reconcile(ctx, lookup)
+}
+func (l *EmbeddedLiveKit) Webhook(r *http.Request, lookup Lookup) error {
+	return l.client().Webhook(r, lookup)
 }
 
-// Use JSON, a YAML subset, to preserve generated keys across restarts and port changes.
+// JSON is a YAML subset. Keep the generated key pair through port and binary changes.
 func (l *EmbeddedLiveKit) configure(path string) error {
 	c := l.Config
 	for _, port := range []int{c.Port, c.TCP, c.UDP} {
@@ -89,17 +109,23 @@ func (l *EmbeddedLiveKit) configure(path string) error {
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	hook := "http://" + net.JoinHostPort(host, port) + HookPath
 	cfg := map[string]any{
 		"port": c.Port, "bind_addresses": []string{"127.0.0.1"},
 		"rtc":     map[string]any{"tcp_port": c.TCP, "udp_port": c.UDP, "enable_loopback_candidate": true},
 		"keys":    map[string]string{l.Key: l.Secret},
-		"webhook": map[string]any{"api_key": l.Key, "urls": []string{hook}},
+		"webhook": map[string]any{"api_key": l.Key, "urls": []string{"http://" + net.JoinHostPort(host, port) + HookPath}},
 		"logging": map[string]any{"level": "warn"},
 	}
 	l.URL = c.PublicURL
-	l.API = fmt.Sprintf("http://127.0.0.1:%d", c.Port)
-	return atomicWrite(path, 0600, func(w io.Writer) error { return json.NewEncoder(w).Encode(cfg) })
+	l.API = localAPI(c.Port)
+	l.desired.Port = c.Port
+	b, err = json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	l.desired.ConfigHash = fmt.Sprintf("%x", sha256.Sum256(b))
+	return atomicfile.Write(path, 0600, func(w io.Writer) error { _, err := w.Write(b); return err })
 }
 
 func (l *EmbeddedLiveKit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,93 +133,253 @@ func (l *EmbeddedLiveKit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fault.Write(w, fault.NotFound)
 		return
 	}
-	l.proxy.ServeHTTP(w, r)
+	l.signals.proxy(l.proxy, w, r)
 }
 
 func (l *EmbeddedLiveKit) Start(parent context.Context) error {
-	c := l.Config
-	bin := c.Bin
+	bin := l.Config.Bin
+	var err error
 	if bin == "" {
-		var err error
-		bin, err = bundledBinary(c.DataDir)
+		bin, err = bundledBinary(l.Config.DataDir)
 		if err != nil {
 			return err
 		}
+		l.desired.Version = strings.TrimPrefix(filepath.Base(bin), "livekit-server-")
+	} else {
+		bin, err = exec.LookPath(bin)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(bin)
+		if err != nil {
+			return err
+		}
+		hash := sha256.New()
+		_, err = io.Copy(hash, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		l.desired.Version = fmt.Sprintf("sha256:%x", hash.Sum(nil))
 	}
-	path := filepath.Join(c.DataDir, "livekit.yaml")
-	if err := l.configure(path); err != nil {
+	l.desired.Bin, err = filepath.Abs(bin)
+	if err != nil {
 		return err
 	}
-	target, err := url.Parse(l.API)
-	if err != nil {
+	if err = l.configure(l.path("livekit.yaml")); err != nil {
 		return err
 	}
 	l.proxy = http.StripPrefix("/livekit", &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
+			target, _ := url.Parse(l.client().API)
 			p.SetURL(target)
 			p.Out.Header.Del("Cookie")
 			p.SetXForwarded()
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { fault.Write(w, fault.Unavailable) },
 	})
-	probe, err := net.Listen("tcp", target.Host)
+	if err = l.adopt(parent); err != nil {
+		return err
+	}
+	l.signals.resume(int(l.activePort.Load()))
+	if l.process == nil {
+		if err = l.launch(parent); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	l.cancel = cancel
+	l.done = make(chan struct{})
+	go l.monitor(ctx)
+	return nil
+}
+
+func (l *EmbeddedLiveKit) adopt(ctx context.Context) error {
+	b, err := os.ReadFile(l.path("livekit.state.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var old engineState
+	if json.Unmarshal(b, &old) != nil || old.PID <= 1 || old.Port < 1 || old.Port > 65535 {
+		return errors.New("invalid LiveKit state")
+	}
+	p, err := os.FindProcess(old.PID)
+	if err != nil {
+		return err
+	}
+	if !alive(p) {
+		p.Release()
+		return nil
+	}
+	// A PID can have been reused. Check its executable and the authenticated local API before taking ownership.
+	if !sameBinary(old) {
+		p.Release()
+		return nil
+	}
+	l.activePort.Store(int32(old.Port))
+	if _, err = l.client().rooms(ctx); err != nil {
+		p.Release()
+		return fmt.Errorf("cannot authenticate running LiveKit: %w", err)
+	}
+	l.process = p
+	l.pending = old.ConfigHash != l.desired.ConfigHash || old.Version != l.desired.Version
+	slog.Info("adopted LiveKit", "pid", p.Pid, "pending", l.pending)
+	return nil
+}
+
+func (l *EmbeddedLiveKit) launch(parent context.Context) error {
+	state := l.desired
+	probe, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", state.Port))
 	if err != nil {
 		return fmt.Errorf("LiveKit signaling port in use: %w", err)
 	}
 	probe.Close()
-	ctx, cancel := context.WithCancel(parent)
-	l.cancel = cancel
-	l.done = make(chan struct{})
-	start := func() (*exec.Cmd, error) {
-		cmd := exec.CommandContext(ctx, bin, "--config", path)
-		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-		cmd.WaitDelay = 4 * time.Second
-		return cmd, cmd.Start()
-	}
-	cmd, err := start()
-	if err != nil {
-		cancel()
+	cmd := exec.Command(state.Bin, "--config", l.path("livekit.yaml"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err = cmd.Start(); err != nil {
 		return err
 	}
-	go func() {
-		defer close(l.done)
-		for {
-			if err == nil {
-				err = cmd.Wait()
+	l.process = cmd.Process
+	state.PID = cmd.Process.Pid
+	l.activePort.Store(int32(state.Port))
+	ready, cancel := context.WithTimeout(parent, 12*time.Second)
+	defer cancel()
+	for alive(l.process) {
+		if _, err = l.client().rooms(ready); err == nil {
+			if err = atomicfile.JSON(l.path("livekit.state.json"), state); err != nil {
+				l.stop()
+				return err
 			}
-			if ctx.Err() != nil {
-				return
+			if l.pending {
+				l.pending = false
+				if l.changed != nil {
+					l.changed(false)
+				}
 			}
-			slog.Error("LiveKit exited, restarting", "error", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(2 * time.Second):
-				cmd, err = start()
-			}
-		}
-	}()
-	ready, stop := context.WithTimeout(ctx, 12*time.Second)
-	defer stop()
-	for {
-		conn, err := (&net.Dialer{}).DialContext(ready, "tcp", target.Host)
-		if err == nil {
-			conn.Close()
 			return nil
 		}
 		select {
 		case <-ready.Done():
-			l.Close()
+			l.stop()
 			return fmt.Errorf("LiveKit startup: %w", ready.Err())
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(80 * time.Millisecond):
+		}
+	}
+	l.release()
+	return errors.New("LiveKit exited during startup")
+}
+
+func (l *EmbeddedLiveKit) WatchEngine(occupied func() bool, changed func(bool)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.occupied, l.changed = occupied, changed
+	if l.pending {
+		l.changed(true)
+	}
+}
+
+func (l *EmbeddedLiveKit) RestartEngine(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.pending {
+		return fault.NoEngineRestart
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	l.stop()
+	// Complete the switch even if the initiating browser disconnects.
+	return l.launch(context.Background())
+}
+
+func (l *EmbeddedLiveKit) monitor(ctx context.Context) {
+	defer close(l.done)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := l.inspect(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("LiveKit supervisor", "error", err)
+			}
 		}
 	}
 }
 
+func (l *EmbeddedLiveKit) inspect(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.keep || ctx.Err() != nil {
+		return nil
+	}
+	if !alive(l.process) {
+		l.release()
+		return l.launch(ctx)
+	}
+	if !l.pending || l.occupied == nil || l.occupied() {
+		return nil
+	}
+	rooms, err := l.client().rooms(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range rooms {
+		if r.NumParticipants != 0 || r.Count != 0 {
+			return nil
+		}
+	}
+	if l.occupied() || ctx.Err() != nil {
+		return nil
+	}
+	l.stop()
+	return l.launch(ctx)
+}
+
+func (l *EmbeddedLiveKit) release() {
+	if l.process != nil {
+		l.process.Release()
+		l.process = nil
+	}
+}
+
+func (l *EmbeddedLiveKit) stop() {
+	if alive(l.process) {
+		l.process.Signal(syscall.SIGTERM)
+		if !waitExit(l.process, 4*time.Second) {
+			l.process.Kill()
+			waitExit(l.process, time.Second)
+		}
+	}
+	l.release()
+	os.Remove(l.path("livekit.state.json"))
+}
+
+func (l *EmbeddedLiveKit) Preserve() {
+	l.mu.Lock()
+	l.keep = true
+	l.mu.Unlock()
+}
+
 func (l *EmbeddedLiveKit) Close() {
-	if l.cancel != nil {
-		l.cancel()
-		<-l.done
+	if l.cancel == nil {
+		return
+	}
+	l.cancel()
+	<-l.done
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.keep {
+		if l.Config.RestartMode == "exec" {
+			l.signals.handoff()
+		}
+		l.release()
+	} else {
+		l.stop()
 	}
 }

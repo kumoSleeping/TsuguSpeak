@@ -135,7 +135,7 @@ export class Voice {
   }
 
   // A membership update does not imply this tab has a media connection.
-  sync() {
+  sync(snapshot = false) {
     const m = this.m,
       me = m.member(m.user.id);
     this.lease ??= new CallLease(m.user.id, () => this.passive());
@@ -153,6 +153,10 @@ export class Voice {
     }
     if (!this.lease.held) return;
     if (me.gagged && m.controls.mic) this.set({ mic: false, temp: false });
+    else if (snapshot && (me.mic !== m.controls.mic || me.snd !== m.controls.snd || me.temp !== m.controls.temp)) {
+      // The local mute key still works while the signaling server is restarting.
+      this.set({});
+    }
     if (m.room) this.audio.setBitrate(m.bitrate(m.room));
   }
 

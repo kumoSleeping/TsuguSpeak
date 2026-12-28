@@ -69,7 +69,24 @@ export interface Settings {
   voice_agent_enabled: boolean;
 }
 
+export interface UpdateState {
+  current: string;
+  build_id: string;
+  latest?: string;
+  notes?: string;
+  available: boolean;
+  source: boolean;
+  beta: boolean;
+  size?: number;
+  got?: number;
+  checkedAt?: number;
+  phase: "idle" | "checking" | "downloading" | "restarting" | "failed";
+  error?: string;
+  engine_restart_pending: boolean;
+}
+
 export interface Snapshot {
+  build_id: string;
   me: User;
   channels: Channel[];
   members: Member[];
@@ -91,6 +108,7 @@ type Event =
   | { op: "presence.updated"; data: Member[] | Member }
   | { op: "log.appended"; data: Log }
   | { op: "force.move"; data: { channel_id: string; by_name: string } }
+  | { op: "update.changed"; data: UpdateState }
   | { op: "settings.updated"; data: Settings }
   | { op: "pong"; ts: number };
 
@@ -103,13 +121,13 @@ export class Fault extends Error {
   }
 }
 
-async function request<T>(path: string, data?: object): Promise<T> {
+async function request<T>(path: string, data?: object, timeout = 12000): Promise<T> {
   const response = await fetch("/v1/" + path, {
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(timeout),
     ...(data && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
   });
   const result = await response.json();
-  if (!response.ok || result.error) throw new Fault(result.error, result.message);
+  if (!response.ok || (result.error && result.message)) throw new Fault(result.error, result.message);
   return result;
 }
 
@@ -119,6 +137,10 @@ type Edit = Partial<
 
 const voice = <T = void>(name: string, body: object = {}) => request<T>("internal/voice." + name, body);
 export const api = {
+  updateState: () => request<UpdateState>("internal/update"),
+  checkUpdate: (beta?: boolean) => request<UpdateState>("internal/update/check", { beta }, 35_000),
+  installUpdate: () => request<UpdateState>("internal/update", { force: false }, 11 * 60_000),
+  restartMedia: () => request<UpdateState>("internal/media.restart", {}, 35_000),
   me: () => request<User>("internal/me"),
   session: (name: string) => request<{ user: User }>("internal/session", { name }),
   logout: () => request("internal/session.logout", {}),

@@ -3,9 +3,14 @@ package config
 import (
 	"flag"
 	"os"
+	"strconv"
 )
 
 type Config struct {
+	Version                                bool
+	UpdateSource                           string
+	UpdateBeta                             bool
+	RestartMode                            string
 	Listen, DataDir, AdminToken            string
 	Mode, Bin, URL, PublicURL, Key, Secret string
 	Port, TCP, UDP                         int
@@ -25,6 +30,11 @@ func Parse() Config {
 	flag.IntVar(&c.Port, "livekit-port", 7880, "local LiveKit signaling port")
 	flag.IntVar(&c.TCP, "livekit-rtc-tcp", 7881, "RTC TCP port")
 	flag.IntVar(&c.UDP, "livekit-rtc-udp", 7882, "RTC UDP port")
+	beta, _ := strconv.ParseBool(env("UPDATE_BETA", "false"))
+	flag.BoolVar(&c.Version, "version", false, "print the version and exit")
+	flag.StringVar(&c.UpdateSource, "update-source", env("UPDATE_SOURCE", ""), "github:owner/repo or manifest URL")
+	flag.BoolVar(&c.UpdateBeta, "update-beta", beta, "include prereleases by default")
+	flag.StringVar(&c.RestartMode, "restart-mode", env("RESTART_MODE", "exec"), "hot restart using exec or systemd")
 	flag.Parse()
 	return c
 }

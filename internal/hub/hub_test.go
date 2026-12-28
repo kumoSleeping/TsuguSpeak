@@ -175,3 +175,74 @@ func TestLeaveWhileReadingLockedHistory(t *testing.T) {
 		<-done
 	})
 }
+
+func TestHotRestartRestoresSlotsBeforeFirstSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, err := store.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		newHub := func() *hub.Hub {
+			t.Helper()
+			h, err := hub.New(t.Context(), db, media.DisabledMedia{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return h
+		}
+		a := store.User{ID: "u_a", All: true}
+		b := store.User{ID: "u_b", All: true}
+		before := newHub()
+		for _, u := range []store.User{a, b} {
+			if _, err = before.Connect(u); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = before.Join(u, hub.JoinRequest{ChannelID: "one"}, "", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		off := false
+		if err = before.Mute(a, hub.Mute{Mic: &off, Snd: &off}); err != nil {
+			t.Fatal(err)
+		}
+		file := t.TempDir() + "/handoff.json"
+		if err = before.SaveSlots(file); err != nil {
+			t.Fatal(err)
+		}
+		before.Close()
+		<-time.After(time.Second)
+		after := newHub()
+		defer after.Close()
+		if err = after.RestoreSlots(file); err != nil {
+			t.Fatal(err)
+		}
+		if !after.Occupied() || after.Permission("ch_one", b.ID) != media.Publish {
+			t.Fatal("not restored before first request")
+		}
+		peer, err := after.Connect(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev struct {
+			Op   string
+			Data hub.Snapshot
+		}
+		if err = json.Unmarshal(<-peer.Events, &ev); err != nil || ev.Op != "snapshot" || ev.Data.BuildID == "" || len(ev.Data.Members) != 2 {
+			t.Fatalf("snapshot: %+v %v", ev, err)
+		}
+		m := ev.Data.Members[0]
+		if m.ID != a.ID || m.ChannelID != "one" || m.Mic || m.Snd || m.RouteID != "hk" {
+			t.Fatalf("restored slot: %+v", m)
+		}
+		<-time.After(9 * time.Second)
+		synctest.Wait()
+		if after.Permission("ch_one", b.ID) != media.Absent || after.Permission("ch_one", a.ID) != media.Publish {
+			t.Fatal("grace did not expire exactly once for the absent peer")
+		}
+		logs, err := after.Logs(a, "one")
+		if err != nil || len(logs) != 3 || logs[2].Kind != "leave" || logs[2].UserID != b.ID {
+			t.Fatalf("unexpected audit events: %+v", logs)
+		}
+	})
+}

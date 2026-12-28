@@ -15,13 +15,15 @@ import (
 	"tsuguspeak/internal/hub"
 	"tsuguspeak/internal/media"
 	"tsuguspeak/internal/store"
+	"tsuguspeak/internal/update"
 )
 
 type Server struct {
-	Auth   auth.Provider
-	Hub    *hub.Hub
-	Media  media.Backend
-	Agents agent.Provider
+	Updates update.Service
+	Auth    auth.Provider
+	Hub     *hub.Hub
+	Media   media.Backend
+	Agents  agent.Provider
 }
 
 type handler func(http.ResponseWriter, *http.Request) (any, error)
@@ -155,6 +157,7 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		return nil, s.Hub.Delete(u, q.ID)
 	}))
 	s.voice(mux)
+	s.updates(mux)
 	mux.Handle("GET /livekit", s.Media)
 	mux.Handle("GET /livekit/", s.Media)
 	mux.HandleFunc("POST "+media.HookPath, reply(func(_ http.ResponseWriter, r *http.Request) (any, error) {

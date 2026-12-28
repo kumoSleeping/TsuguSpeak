@@ -11,10 +11,11 @@ export class History {
     private fail: (error: unknown) => void,
   ) {}
 
-  // A new snapshot invalidates caches because live events may have been missed.
-  reset() {
+  // Keep permitted rows visible while fetching any events missed during a restart.
+  reset(logs: Record<string, Log[]>) {
     this.requests.clear();
-    this.m.data.logs = {};
+    this.m.data.logs = logs;
+    this.prune();
   }
 
   private readable(id: string) {

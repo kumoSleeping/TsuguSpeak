@@ -22,6 +22,7 @@ import (
 	"tsuguspeak/internal/hub"
 	"tsuguspeak/internal/media"
 	"tsuguspeak/internal/store"
+	"tsuguspeak/internal/update"
 )
 
 type fixture struct {
@@ -43,7 +44,11 @@ func setup(t *testing.T) fixture {
 	}
 	t.Cleanup(h.Close)
 	key := rand.Text()
-	s := api.Server{Auth: auth.NickProvider{Sessions: db, AdminToken: key}, Hub: h, Media: b, Agents: agent.NullProvider{}}
+	updates, err := update.New(update.Options{Publish: h.UpdateChanged, RestartEngine: b.RestartEngine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := api.Server{Updates: updates, Auth: auth.NickProvider{Sessions: db, AdminToken: key}, Hub: h, Media: b, Agents: agent.NullProvider{}}
 	server := httptest.NewServer(s.Handler(fstest.MapFS{"index.html": {Data: []byte("TsuguSpeak")}}))
 	t.Cleanup(server.Close)
 	return fixture{server.URL, key, t}
@@ -399,4 +404,24 @@ func TestTemporaryMicClearedAcrossRooms(t *testing.T) {
 	c.voice("mute", obj{"mic": true, "temp": false})
 	c.voice("leave", obj{})
 	check("", true, false)
+}
+
+func TestUpdateAccessAndBuildIdentity(t *testing.T) {
+	f := setup(t)
+	guest := &client{fixture: f, http: http.DefaultClient}
+	guest.failure("internal/update", nil, 401, "unauthorized")
+	member := f.login("member", false)
+	for _, path := range []string{"internal/update", "internal/update/check", "internal/media.restart"} {
+		member.failure(path, obj{}, 403, "no_permission")
+	}
+	var state update.State
+	decode(t, member.call("internal/update", nil, "", 200), &state)
+	var snap hub.Snapshot
+	decode(t, member.voice("state", obj{}), &snap)
+	if state.BuildID == "" || state.BuildID != snap.BuildID || state.Current == "" || state.Source || state.Phase != "idle" {
+		t.Fatalf("unexpected state: %+v", state)
+	}
+	admin := f.login("admin", true)
+	admin.failure("internal/media.restart", obj{}, 409, "no_engine_restart")
+	admin.failure("internal/update/check", obj{}, 409, "no_update_source")
 }

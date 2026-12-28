@@ -1,4 +1,4 @@
-import { can, type Snapshot, type Channel, type Member, type Log, type Controls } from "./api";
+import { can, type Snapshot, type Channel, type Member, type Log, type Controls, type UpdateState } from "./api";
 import type { Network } from "./network";
 
 export class Model {
@@ -6,6 +6,22 @@ export class Model {
   network?: Network;
   blocked = false;
   data!: Snapshot;
+  initialBuild = "";
+  update?: UpdateState;
+  updatePending = false;
+  updateError = "";
+
+  get updateAction() {
+    if (this.initialBuild && this.data?.build_id && this.data.build_id !== this.initialBuild) return "reload";
+    if (this.update?.available && can(this.user, "admin")) return "updates";
+    return "";
+  }
+
+  get updateBusy() {
+    const phase = this.update?.phase;
+    return this.updatePending || phase === "checking" || phase === "downloading" || phase === "restarting";
+  }
+
   view = "";
   pane: "call" | "chat" = "call";
   page = "";
