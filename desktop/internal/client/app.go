@@ -33,14 +33,15 @@ var homeState = mygo.NewEvent[status]("bookmarks")
 var mic = mygo.NewEvent[hotkey.Action]("mic")
 
 type status struct {
-	Network networkState
-	Home    bool
-	Current string
-	Servers []string
-	Pending string
-	Error   string
-	Toggle  string
-	Hold    string
+	Shortcuts bindings
+	Network   networkState
+	Home      bool
+	Current   string
+	Servers   []string
+	Pending   string
+	Error     string
+	Toggle    string
+	Hold      string
 }
 
 type request struct {
@@ -51,6 +52,9 @@ type request struct {
 
 // All desktop state belongs to the application thread.
 type desktop struct {
+	keys                 hotkey.Service
+	keyFile              string
+	recording            bool
 	network              network
 	win                  *mygo.Window
 	tray                 *mygo.Tray
@@ -123,10 +127,7 @@ func Run(args []string, keys hotkey.Service) error {
 	})
 	app.WhenReady(func() {
 		d.start()
-		keys.Start(d.shortcut, func(toggle, hold string) {
-			d.status.Toggle, d.status.Hold = toggle, hold
-			d.publish()
-		})
+		d.setupShortcuts(dir, keys)
 		connect := func() {
 			if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 				d.open(args[0])
@@ -194,6 +195,9 @@ func (d *desktop) show() {
 
 func (d *desktop) display(v *mygo.WebView) {
 	d.shown = v
+	if v != d.home {
+		d.recording = false
+	}
 	d.win.Invalidate()
 	if v == d.home {
 		d.win.SetTitle(name)
@@ -337,6 +341,12 @@ func (d *desktop) remember(origin string, keep bool) {
 }
 
 func (d *desktop) shortcut(action hotkey.Action) {
+	if d.recording && d.shown == d.home && action != hotkey.Up {
+		// A previously registered combination goes to MyGo before the
+		// focused input. Echo it to the picker instead of opening the mic.
+		_ = recorded.EmitPage(d.home.Page(), d.status.Shortcuts.key(action))
+		return
+	}
 	v := d.pages[d.current]
 	switch action {
 	case hotkey.Down:
@@ -361,6 +371,8 @@ func (l *launcher) Action(ctx context.Context, action, raw string) error {
 			return
 		}
 		switch action {
+		case "record":
+			d.recording = raw == "on" && d.shown == d.home
 		case "open":
 			d.open(raw)
 		case "cancel":

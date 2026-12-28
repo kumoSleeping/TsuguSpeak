@@ -2,11 +2,12 @@ package hotkey
 
 import (
 	"os"
+	"strings"
 
 	"github.com/ebitengine/purego"
 )
 
-func keyState() (func(Action) bool, func()) {
+func keyState(parts []string) (func() bool, func()) {
 	// The Wayland portal used by MyGo v0.10 exposes activation only.
 	if os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("DISPLAY") == "" {
 		return nil, nil
@@ -28,19 +29,34 @@ func keyState() (func(Action) bool, func()) {
 		purego.Dlclose(lib)
 		return nil, nil
 	}
-	space, m := code(display, 0x20), code(display, 0x6d)
-	ctrlL, ctrlR := code(display, 0xffe3), code(display, 0xffe4)
-	shiftL, shiftR := code(display, 0xffe1), code(display, 0xffe2)
-	return func(action Action) bool {
-		var keys [32]byte
-		if query(display, &keys) == 0 {
-			return false
+	var sym func(string) uintptr
+	purego.RegisterLibFunc(&sym, lib, "XStringToKeysym")
+	named := map[string]codes{
+		"Ctrl": {0xffe3, 0xffe4}, "Shift": {0xffe1, 0xffe2}, "Alt": {0xffe9, 0xffea}, "Super": {0xffeb, 0xffec},
+		"Space": {0x20}, "Enter": {0xff0d}, "Backspace": {0xff08}, "PageUp": {0xff55}, "PageDown": {0xff56},
+	}
+	var keys [32]byte
+	pressed := chord(parts, func(key string) (codes, bool) {
+		pair, ok := named[key]
+		if !ok {
+			if len(key) == 1 {
+				key = strings.ToLower(key)
+			}
+			pair[0] = uint16(sym(key))
 		}
-		down := func(k uint8) bool { return k != 0 && keys[k/8]&(1<<(k%8)) != 0 }
-		key := space
-		if action == Toggle {
-			key = m
+		for i, k := range pair {
+			if k != 0 {
+				pair[i] = uint16(code(display, uintptr(k)))
+			}
 		}
-		return down(key) && (down(ctrlL) || down(ctrlR)) && (down(shiftL) || down(shiftR))
-	}, func() { closeDisplay(display); purego.Dlclose(lib) }
+		if pair[0] == 0 {
+			pair[0], pair[1] = pair[1], 0
+		}
+		return pair, pair[0] != 0
+	}, func(k uint16) bool { return keys[k/8]&(1<<(k%8)) != 0 })
+	release := func() { closeDisplay(display); purego.Dlclose(lib) }
+	if pressed == nil {
+		return nil, release
+	}
+	return func() bool { return query(display, &keys) != 0 && pressed() }, release
 }

@@ -52,8 +52,18 @@
   </div>
   <div id="shortcuts">
     <hr>
-    <div class="ln" id="toggle"><span class="nm">开闭麦</span></div>
-    <div class="ln" id="hold" title="需在声音设置中选「按住空格」"><span class="nm">按住说话</span></div>
+    <h2>全局快捷键</h2>
+    <div class="ln" id="toggle">
+      <span class="nm">开闭麦</span>
+      <button type="button" class="record" aria-label="录入开闭麦快捷键">点击录入快捷键</button>
+      <button type="button" class="clear" aria-label="清除开闭麦快捷键" disabled>清除</button>
+    </div>
+    <div class="ln" id="hold" title="需在声音设置中选「按住空格」">
+      <span class="nm">按住说话</span>
+      <button type="button" class="record" aria-label="录入按住说话快捷键">点击录入快捷键</button>
+      <button type="button" class="clear" aria-label="清除按住说话快捷键" disabled>清除</button>
+    </div>
+    <p id="key-error" role="alert"></p>
   </div>
 </div>
 </body>

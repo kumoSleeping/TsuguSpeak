@@ -31,15 +31,98 @@ function row(url) {
   forget.onclick = () => action("forget", url);
   return el;
 }
-function shortcut(line, keys) {
-  line.hidden = !keys;
-  for (const el of line.querySelectorAll("kbd")) el.remove();
-  for (const key of keys ? keys.split("+") : []) {
+const keyError = $("#key-error");
+let recording, binding = false;
+function shortcut(line, saved, actual) {
+  const button = line.querySelector(".record");
+  button.dataset.saved = saved;
+  button.dataset.actual = actual;
+  line.querySelector(".clear").disabled = !saved;
+  if (recording === button) return;
+  button.removeAttribute("data-listening");
+  button.title = "点击录入快捷键";
+  button.textContent = saved ? "" : "点击录入快捷键";
+  if (!saved) return;
+  for (const key of (actual || saved).split("+")) {
     const el = document.createElement("kbd");
     el.textContent = key;
-    line.append(el);
+    button.append(el);
+  }
+  if (!actual) {
+    button.append("未生效");
+    button.title = "系统未注册，点击重新录入";
   }
 }
+
+function stopRecording() {
+  if (!recording) return;
+  const button = recording;
+  recording = undefined;
+  button.onkeyup = null;
+  action("record", "off");
+  shortcut(button.parentElement, button.dataset.saved, button.dataset.actual);
+}
+async function bindKey(line, acc) {
+  if (binding) return;
+  stopRecording();
+  keyError.textContent = "";
+  binding = true;
+  try {
+    await mygo.call("Launcher.Bind", line.id, acc);
+  } catch (err) {
+    keyError.textContent = err.message || "快捷键不可用";
+  } finally {
+    binding = false;
+  }
+}
+
+function readKey(e) {
+  if (e.key === "Escape" || e.key === "Tab") {
+    stopRecording();
+    if (e.key === "Escape") e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.repeat || e.isComposing || /^(Control|Alt|Meta|Shift)$/.test(e.key)) return;
+  const key = e.code.replace(/^(Key|Digit|Arrow)/, "");
+  const keys = [];
+  if (e.ctrlKey) keys.push("Ctrl");
+  if (e.altKey) keys.push("Alt");
+  if (e.shiftKey) keys.push("Shift");
+  if (e.metaKey) keys.push("Super");
+  keys.push(key);
+  const button = recording;
+  // Register after release so the recording itself cannot activate the shortcut.
+  button.textContent = keys.join(" + ");
+  button.onkeyup = up => {
+    if (up.code !== e.code || recording !== button) return;
+    up.preventDefault();
+    bindKey(button.parentElement, keys.join("+"));
+  };
+}
+
+for (const line of [$("#toggle"), $("#hold")]) {
+  const button = line.querySelector(".record");
+  button.onclick = () => {
+    if (binding || recording === button) return stopRecording();
+    stopRecording();
+    keyError.textContent = "";
+    button.focus();
+    recording = button;
+    button.dataset.listening = "";
+    button.textContent = "请按键　Esc 取消";
+    action("record", "on");
+  };
+  button.onblur = stopRecording;
+  button.onkeydown = e => { if (recording === button) readKey(e); };
+  line.querySelector(".clear").onclick = () => bindKey(line, "");
+}
+window.addEventListener("blur", stopRecording);
+mygo.on("shortcut-pressed", key => {
+  if (recording) bindKey(recording.parentElement, key);
+});
 
 let listed = "";
 mygo.on("bookmarks", state => {
@@ -66,9 +149,9 @@ mygo.on("bookmarks", state => {
     listed = next;
     $("#list").replaceChildren(...servers.map(row));
   }
-  shortcut($("#toggle"), state.Toggle);
-  shortcut($("#hold"), state.Hold);
-  $("#shortcuts").hidden = !state.Toggle && !state.Hold;
+  if (!home) stopRecording();
+  shortcut($("#toggle"), state.Shortcuts.Toggle, state.Toggle);
+  shortcut($("#hold"), state.Shortcuts.Hold, state.Hold);
   if (!pending && connecting) { input.focus(); input.select(); }
 });
 $("form").onsubmit = e => {
@@ -80,6 +163,10 @@ $("form").onsubmit = e => {
 
 function show(on) {
   if (panel.inert !== on) return;
+  if (!on) {
+    stopRecording();
+    keyError.textContent = "";
+  }
   panel.inert = !on;
   gear.setAttribute("aria-expanded", String(on));
   refreshNetwork();

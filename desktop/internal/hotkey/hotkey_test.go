@@ -1,0 +1,82 @@
+package hotkey
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"testing/synctest"
+
+	"github.com/egoist/mygo"
+)
+
+type fakeRegistry map[string]func()
+
+func (r fakeRegistry) RegisterWith(key string, _ mygo.GlobalShortcutOptions, fn func()) error {
+	if _, inUse := r[key]; inUse {
+		return errors.New("in use")
+	}
+	r[key] = fn
+	return nil
+}
+
+func (r fakeRegistry) Unregister(key string) { delete(r, key) }
+
+func TestShortcutsAreOptIn(t *testing.T) {
+	r := fakeRegistry{}
+	watches := 0
+	s := &shortcuts{registry: r, watch: func([]string) (func() bool, func()) {
+		watches++
+		return func() bool { return false }, func() { watches-- }
+	}}
+	var actions []Action
+	s.Start(func(a Action) { actions = append(actions, a) }, func(Action, string) {})
+	defer s.Close()
+	if len(r) != 0 || watches != 0 {
+		t.Fatal("startup claimed keys")
+	}
+	if err := s.Bind(Toggle, "F8", nil); err != nil {
+		t.Fatal(err)
+	}
+	r["F9"] = nil // another application's binding
+	if err := s.Bind(Toggle, "F9", nil); err == nil {
+		t.Fatal("conflict accepted")
+	}
+	if err := s.Bind(Toggle, "Alt+G", func() error { return errors.New("disk full") }); err == nil {
+		t.Fatal("save failure ignored")
+	}
+	if r["F8"] == nil || r["Alt+G"] != nil || watches != 1 {
+		t.Fatal("failed change did not preserve original binding")
+	}
+	r["F8"]()
+	if err := s.Bind(Toggle, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, reserved := r["F9"]; !reserved || len(r) != 1 || watches != 0 || !slices.Equal(actions, []Action{Toggle}) {
+		t.Fatal("clear did not release only the chosen binding", actions)
+	}
+}
+
+func TestClearWhileTalking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := fakeRegistry{}
+		s := &shortcuts{registry: r, watch: func([]string) (func() bool, func()) {
+			return func() bool { return true }, nil
+		}}
+		var sent []Action
+		s.Start(func(a Action) { sent = append(sent, a) }, func(Action, string) {})
+		defer s.Close()
+		if err := s.Bind(Down, "Ctrl+F9", nil); err != nil {
+			t.Fatal(err)
+		}
+		fire := r["Ctrl+F9"]
+		fire()
+		fire()
+		if err := s.Bind(Down, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		fire()
+		if !slices.Equal(sent, []Action{Down, Up}) || len(r) != 0 {
+			t.Fatal("unbinding must close the microphone once", sent)
+		}
+	})
+}
