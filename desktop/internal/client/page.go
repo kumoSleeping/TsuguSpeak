@@ -40,6 +40,7 @@ func (d *desktop) load(ctx context.Context, r *request) {
 	r.view = v
 	enableAudio(d.win.NativeHandle())
 	p := v.Page()
+	d.downloads(v, r.origin)
 	p.SetPermissionHandler(func(req mygo.PermissionRequest) bool { return microphone(r.origin, req) })
 	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		if !sameOrigin(r.origin, e.URL) {

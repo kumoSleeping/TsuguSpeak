@@ -38,7 +38,7 @@ server() {
 
 desktop() {
     os=$1
-    flags='-s -w -X github.com/egoist/mygo.production=1'
+    flags="-s -w -X github.com/egoist/mygo.production=1 -X tsuguspeak/desktop/internal/client.Version=$tag"
     case $os in
         windows) bin=TsuguSpeak.exe; flags="$flags -H=windowsgui" ;;
         darwin)  bin=TsuguSpeak ;;
@@ -93,6 +93,9 @@ finish() {
     "$TAR" -xzf "$1" -C "$stage" tsuguspeak
     "$stage/tsuguspeak" --version | grep -Fq "tsuguspeak $tag " ||
         fail "server archive does not match release"
+    "$TAR" -xzf tsuguspeak-app-linux-amd64.tar.gz -C "$stage" tsuguspeak-desktop
+    [ "$("$stage/tsuguspeak-desktop" --version)" = "tsuguspeak-desktop $tag" ] ||
+        fail "desktop archive does not match release"
     sha256sum "$@" > SHA256SUMS
     sha256sum -c SHA256SUMS
 }

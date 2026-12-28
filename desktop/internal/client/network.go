@@ -148,7 +148,7 @@ func (l *launcher) Copy(ctx context.Context, text string) error {
 // thread. A new server can only take over after the old route is gone.
 func (d *desktop) route(origin, ip string, then func()) {
 	n := &d.status.Network
-	if n.Busy {
+	if n.Busy || d.update.installing {
 		return
 	}
 	n.Busy = true

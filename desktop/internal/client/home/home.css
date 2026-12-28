@@ -132,7 +132,9 @@ button:disabled { opacity: .4 }
 .nm { flex: 1; white-space: nowrap }
 .val { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; user-select: text; -webkit-user-select: text }
 #panel p { margin: 0 8px 6px; font-size: 12px; line-height: 18px; overflow-wrap: anywhere }
-#policy { color: var(--ink-3) }
+#update { padding: 5px 8px; color: var(--ink-2); border-radius: 7px; font-size: 13px }
+#update:enabled:hover { color: var(--ink); background: var(--picked); box-shadow: var(--picked-shadow) }
+#policy, #update-state { color: var(--ink-3) }
 #panel p:empty, .seg:empty, [hidden] { display: none !important }
 #panel h2 { margin: 0; padding: 0 8px; color: var(--ink-2); font-size: 13px; line-height: 28px; font-weight: 600 }
 hr { height: 1px; margin: 6px 8px; border: 0; background: var(--edge) }

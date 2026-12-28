@@ -226,6 +226,7 @@ function refreshNetwork() {
 function updateNetwork(state) {
   const problem = state.Problem && state.Problem !== network.Problem;
   network = state;
+  update.disabled = !update.dataset.action || state.Busy;
   $("#direct").setAttribute("aria-checked", String(network.Direct));
   $("#system").setAttribute("aria-checked", String(!network.Direct));
   // What a direct connection does not cover differs by system: said only once it is chosen.
@@ -242,6 +243,19 @@ input.addEventListener("input", () => {
   refreshNetwork();
 });
 mygo.on("network-open", () => show(true));
+const update = $("#update");
+mygo.on("desktop-update", state => {
+  $("#version").textContent = state.Version;
+  $("#update-state").textContent = state.Message;
+  update.textContent = state.Button;
+  update.dataset.action = state.Action;
+  update.disabled = !state.Action || network.Busy;
+});
+update.onclick = () => action("update", update.dataset.action);
+mygo.on("update-open", () => {
+  show(true);
+  panel.scrollTop = 0;
+});
 force.onclick = async () => {
   force.disabled = true;
   try {

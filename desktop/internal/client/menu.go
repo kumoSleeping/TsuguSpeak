@@ -57,7 +57,11 @@ func (d *desktop) menus() {
 			d.chooser("")
 			d.show()
 		}))
-		items = append(items, d.networkMenu())
+		items = append(items, item("刷新页面", "", func() {
+			if d.shown != nil && !d.shown.IsDestroyed() {
+				d.shown.Page().Reload()
+			}
+		}), d.networkMenu(), d.updateMenu())
 		if d.current != "" {
 			items = append(items, item("在浏览器中打开", "", func() { openLink(d.current) }))
 		}

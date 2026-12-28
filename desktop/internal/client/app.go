@@ -56,6 +56,7 @@ type desktop struct {
 	keyFile              string
 	recording            bool
 	network              network
+	update               updater
 	win                  *mygo.Window
 	tray                 *mygo.Tray
 	home, shown, holding *mygo.WebView
@@ -70,6 +71,7 @@ type desktop struct {
 func Run(args []string, keys hotkey.Service) error {
 	app := mygo.App
 	app.SetName(name)
+	app.SetVersion(Version)
 	if !app.RequestSingleInstanceLock() {
 		return nil
 	}
@@ -106,6 +108,10 @@ func Run(args []string, keys hotkey.Service) error {
 		}
 	})
 	app.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if d.update.installing && !e.SessionEnding {
+			e.PreventDefault()
+			return
+		}
 		// Do not race exit cleanup against a pending DNS lookup or OS prompt.
 		if d.status.Network.Busy && !e.SessionEnding {
 			e.PreventDefault()
@@ -118,6 +124,12 @@ func Run(args []string, keys hotkey.Service) error {
 	app.OnWillQuit(func(*mygo.QuitEvent) {
 		if d.pending != nil {
 			d.pending.cancel()
+		}
+		if d.update.cancel != nil {
+			d.update.cancel()
+		}
+		if d.update.ready != nil && !d.update.installing {
+			d.update.ready.Close()
 		}
 		d.clearOnQuit()
 		keys.Close()
@@ -174,7 +186,11 @@ func (d *desktop) start() {
 			e.PreventDefault()
 		}
 	})
-	p.OnDOMReady(d.publish)
+	d.update.view = updateView{Version, "check", "检查更新", ""}
+	p.OnDOMReady(func() {
+		d.publish()
+		_ = updateState.EmitPage(p, d.update.view)
+	})
 	if err = p.LoadURL("/"); err != nil {
 		log.Fatal(err)
 	}
@@ -371,6 +387,8 @@ func (l *launcher) Action(ctx context.Context, action, raw string) error {
 			return
 		}
 		switch action {
+		case "update":
+			d.runUpdate(raw)
 		case "record":
 			d.recording = raw == "on" && d.shown == d.home
 		case "open":

@@ -66,16 +66,19 @@ var directHTTP = func() *http.Transport {
 	return t
 }()
 
+func transportFor(direct bool) *http.Transport {
+	if direct {
+		return directHTTP
+	}
+	return netproxy.Transport()
+}
+
 func check(ctx context.Context, origin string, direct bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/_ir/health", nil)
 	if err != nil {
 		return err
 	}
-	transport := directHTTP
-	if !direct {
-		transport = netproxy.Transport()
-	}
-	c := http.Client{Transport: transport, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	c := http.Client{Transport: transportFor(direct), Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	res, err := c.Do(req)

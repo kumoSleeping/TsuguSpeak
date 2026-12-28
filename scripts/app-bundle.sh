@@ -23,17 +23,7 @@ install -m 755 "$binary" "$exe"
 grep -Fq "GOARCH=$arch" "$dir/build"
 grep -Fq 'GOOS=darwin' "$dir/build"
 grep -Fq 'CGO_ENABLED=0' "$dir/build"
-python3 - "$plist" "$version" "${GITHUB_RUN_NUMBER:-1}" <<'PY'
-import plistlib
-import sys
-
-with open("desktop/cmd/tsuguspeak-desktop/Info.plist", "rb") as template:
-    info = plistlib.load(template)
-info["CFBundleShortVersionString"] = sys.argv[2]
-info["CFBundleVersion"] = sys.argv[3]
-with open(sys.argv[1], "wb") as output:
-    plistlib.dump(info, output)
-PY
+sed "s/@VERSION@/$version/g" desktop/cmd/tsuguspeak-desktop/Info.plist > "$plist"
 
 if [ "$(uname -s)" = Darwin ]; then
     codesign --force --deep -s - "$app"

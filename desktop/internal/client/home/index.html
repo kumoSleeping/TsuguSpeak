@@ -29,6 +29,12 @@
 <button id="gear" aria-label="设置" title="设置" aria-expanded="false" aria-controls="panel"></button>
 <div id="panel" role="dialog" aria-label="设置" inert>
   <div class="ln">
+    <span class="nm">客户端 <span class="val" id="version"></span></span>
+    <button id="update" type="button" disabled>检查更新</button>
+  </div>
+  <p id="update-state" role="status"></p>
+  <hr>
+  <div class="ln">
     <span class="nm">系统代理</span>
     <div class="seg" role="radiogroup" aria-label="系统代理">
       <button id="system" type="button" role="radio" aria-checked="true">跟随</button>

@@ -16,6 +16,18 @@
   };
   window._wails = { Invoke: invoke, invoke };
 
+  let notice;
+  mygo.on("image-saved", message => {
+    notice?.remove();
+    const el = document.createElement("div");
+    el.setAttribute("role", "status");
+    el.style.cssText = "position:fixed;left:50%;bottom:36px;transform:translateX(-50%);z-index:2147483647;pointer-events:none;white-space:nowrap;padding:9px 14px;border-radius:12px;background:var(--float,Canvas);color:var(--ink,CanvasText);box-shadow:var(--shadow-float,0 2px 10px #0002);font:13px system-ui";
+    el.textContent = message;
+    (document.querySelector("dialog.viewer[open]") || document.body).append(el);
+    notice = el;
+    setTimeout(() => el.remove(), 2400);
+  });
+
   // Some WebKitGTK packages ship without the RTC backend.
   if (!window.RTCPeerConnection || !navigator.mediaDevices?.getUserMedia) {
     document.addEventListener("DOMContentLoaded", () => {
