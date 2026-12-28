@@ -1,4 +1,4 @@
-module irspeak
+module tsuguspeak
 
 go 1.27.0
 

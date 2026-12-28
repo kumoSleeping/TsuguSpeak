@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"irspeak/internal/fault"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/fault"
+	"tsuguspeak/internal/store"
 )
 
 func (l ExternalLiveKit) call(ctx context.Context, method, room string, body map[string]any, out any) error {

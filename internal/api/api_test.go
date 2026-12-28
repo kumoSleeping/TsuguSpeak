@@ -16,12 +16,12 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	"irspeak/internal/agent"
-	"irspeak/internal/api"
-	"irspeak/internal/auth"
-	"irspeak/internal/hub"
-	"irspeak/internal/media"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/agent"
+	"tsuguspeak/internal/api"
+	"tsuguspeak/internal/auth"
+	"tsuguspeak/internal/hub"
+	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/store"
 )
 
 type fixture struct {
@@ -44,7 +44,7 @@ func setup(t *testing.T) fixture {
 	t.Cleanup(h.Close)
 	key := rand.Text()
 	s := api.Server{Auth: auth.NickProvider{Sessions: db, AdminToken: key}, Hub: h, Media: b, Agents: agent.NullProvider{}}
-	server := httptest.NewServer(s.Handler(fstest.MapFS{"index.html": {Data: []byte("IrSpeak")}}))
+	server := httptest.NewServer(s.Handler(fstest.MapFS{"index.html": {Data: []byte("TsuguSpeak")}}))
 	t.Cleanup(server.Close)
 	return fixture{server.URL, key, t}
 }

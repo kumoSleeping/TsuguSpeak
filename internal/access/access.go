@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"irspeak/internal/fault"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/fault"
+	"tsuguspeak/internal/store"
 )
 
 type Need int

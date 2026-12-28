@@ -6,9 +6,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"irspeak/internal/hub"
-	"irspeak/internal/media"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/hub"
+	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/store"
 )
 
 func TestLastSocketGraceAndReconnect(t *testing.T) {

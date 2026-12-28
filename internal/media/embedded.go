@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"time"
 
-	"irspeak/internal/config"
-	"irspeak/internal/fault"
+	"tsuguspeak/internal/config"
+	"tsuguspeak/internal/fault"
 )
 
 const HookPath = "/v1/internal/livekit.webhook"

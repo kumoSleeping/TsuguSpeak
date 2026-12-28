@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"irspeak/internal/fault"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/fault"
+	"tsuguspeak/internal/store"
 )
 
 type Provider interface {
@@ -26,7 +26,7 @@ type NickProvider struct {
 	AdminToken string
 }
 
-const cookieName = "irspeak_sid"
+const cookieName = "tsuguspeak_sid"
 const lifetime = 30 * 24 * time.Hour
 
 func Secure(r *http.Request) bool {

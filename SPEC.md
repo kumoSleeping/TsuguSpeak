@@ -1,4 +1,4 @@
-# IrSpeak v1 技术规格与协作分工（SPEC）
+# TsuguSpeak v1 技术规格与协作分工（SPEC）
 
 > 定位：独立部署的现代 TeamSpeak 风格语音服务器（主节点：硅云香港 1C2G / 3 Mbps 出口），采用 **TS 交互骨架 + Ir 视觉皮肤 + Satori/Ir 风格协议**，Go 单二进制离线内嵌 `livekit-server`。
 >
@@ -11,7 +11,7 @@
 完整对齐 Iridium 仓库的 `AGENTS.md` 与 `docs/前端设计规范.md` 工程理念：
 
 1. **单路径与依赖注入（Dependency Injection）**：
-   - 本地/远端、内嵌/外部媒体、免登录/未来 Ir 授权、语音 Agent 开关，**只允许在装配点（`cmd/irspeak/main.go`）通过接口注入选型**，严禁在 HTTP/WS handler 中写 `if mode == ...` / `if enabled` 分支蔓延。
+   - 本地/远端、内嵌/外部媒体、免登录/未来 Ir 授权、语音 Agent 开关，**只允许在装配点（`cmd/tsuguspeak/main.go`）通过接口注入选型**，严禁在 HTTP/WS handler 中写 `if mode == ...` / `if enabled` 分支蔓延。
    - 核心注入接口（均为小接口，单测可直接注入内存/桩实现）：
      - `store.Store`：持久化频道树、设置、房间日志与会话（实现：`SQLiteStore`）。
      - `auth.Provider`：身份解析与会话建立（v1 注入 `NickProvider`；Phase 2 注入 `IrOAuthProvider`，不改业务 handler）。
@@ -31,19 +31,19 @@
      - **动画克制**：只做连续性过渡（如行位移动画与滚动锚定），不加装饰性闪烁；
    - 语言规范：文档用简短中文；代码、标识符、注释、commit 信息用英文。
 4. **真单二进制（#29 / #31 方案 A）**：
-   - 生产构建通过 `-tags embed_livekit` 将压缩版 `livekit-server`（`v1.14.1` `linux/amd64`，~20.1 MB `tar.gz`）通过 `go:embed` 打进 `irspeak` 单二进制；运行时按版本与 SHA-256 校验解压到 `<data-dir>/bin/` 并作为子进程拉起与守护。
+   - 生产构建通过 `-tags embed_livekit` 将压缩版 `livekit-server`（`v1.14.1` `linux/amd64`，~20.1 MB `tar.gz`）通过 `go:embed` 打进 `tsuguspeak` 单二进制；运行时按版本与 SHA-256 校验解压到 `<data-dir>/bin/` 并作为子进程拉起与守护。
    - 开发构建（默认无 tag）不要求提前下载 20 MB 压缩包，支持 `--livekit-bin` 或 `--livekit-mode external|disabled`，确保 `go test ./...` 和本地开发秒编。
 5. **3M 香港出口保护**：
    - 后端签发的 LiveKit JWT **强制仅允许音频源**（`canPublishSources: ["microphone"]`，禁摄像头/屏幕共享）。
    - 全局默认码率上限 `bitrate_cap_kbps = 32`（Opus 单声道 + `dtx: true` + `red: false`），单流线速约 45–52 kbps，支持 12–15 位成员在线、3 位同时发言。
-6. **不修改 Iridium 主线代码**，且禁止 `git stash`。本阶段所有改动严格限定在 `/home/iridium/kumo/IrSpeak` 内。
+6. **不修改 Iridium 主线代码**，且禁止 `git stash`。本阶段所有改动严格限定在 `/home/iridium/kumo/TsuguSpeak` 内。
 
 ---
 
 ## 2. 仓库目录与严格文件归属（防冲突）
 
 ```text
-/home/iridium/kumo/IrSpeak/
+/home/iridium/kumo/TsuguSpeak/
 ├── SPEC.md                        # 本规格（Yoshimi 维护）
 ├── .gitignore                     # Yoshimi 维护
 ├── design/                        # Rio 前端视觉原型（只读参考，禁止 Codex 修改）
@@ -53,7 +53,7 @@
 ├── Makefile                       # 【Backend Codex 负责】
 ├── scripts/
 │   └── fetch-livekit.sh           # 【Backend Codex 负责】拉取并校验 livekit-server tar.gz
-├── cmd/irspeak/
+├── cmd/tsuguspeak/
 │   └── main.go                    # 【Backend Codex 负责】CLI 入口、配置、优雅退出
 ├── internal/
 │   ├── fault/                     # 【Backend Codex 负责】统一错误 Kind 注册与 HTTP 映射
@@ -158,17 +158,16 @@
     {"id": "hk", "name": "香港直连", "livekit_url": "", "enabled": true},
     {"id": "sf", "name": "经 starfx 中继", "livekit_url": "", "enabled": false}
   ],
-  "voice_agent_enabled": false,
-  "ir_links": []
+  "voice_agent_enabled": false
 }
 ```
 - 当 `route.livekit_url == ""` 时，后端自动按当前请求的 Host/Scheme 推导默认 `ws(s)://<host>/livekit`（同域反代）或配置的 `--public-livekit-url`。
 
 ### 3.5 默认种子数据（首次空库初始化）
-首次启动自动写入默认群组 `default`（名称 `IrSpeak`）和默认频道树（与 `design/index.html` 对应，便于开箱即用）：
+首次启动自动写入默认群组 `default`（名称 `TsuguSpeak`）和默认频道树（与 `design/index.html` 对应，便于开箱即用）：
 - 顶层语音频道：`大厅`（`max_users: 30, bitrate_kbps: 32`）
 - 分类 `开黑`：`一队`（`max_users: 8`）、`二队`（`max_users: 8`）
-- 分类 `干活`：`IrSpeak 联调`（`max_users: 12`）、`自习室`（`max_users: 12`）
+- 分类 `干活`：`TsuguSpeak 联调`（`max_users: 12`）、`自习室`（`max_users: 12`）
 - 分类 `其他`：`挂机`（`max_users: 30, afk: true`）
 
 ---
@@ -177,24 +176,24 @@
 
 所有 JSON POST 接口统一使用 `Content-Type: application/json`，错误返回 `{"error": "code", "message": "可读说明"}` 与对应 HTTP 状态码。
 
-### 4.1 Ir-APP 兼容契约（最小 5 项）
+### 4.1 桌面壳兼容契约（仅样式与嵌入容器，不做 Ir 业务直连，#287）
 1. `GET /_ir/health` -> `200 {"ok": true}`
-2. `GET /v1/internal/face` -> `200 {"name": "IrSpeak", "icon": "", "version": "0.1.0"}`
+2. `GET /v1/internal/face` -> 暂无独立图标时返 `404`（不返 JSON）
 3. `GET /v1/internal/me` -> 已建会话返回当前用户信息（`200`），否则 `401`
-4. `GET /v1/internal/serverlinks` -> `200 {"links": []}`
-5. 前端启动时若存在 `window._wails?.Invoke`，主动上报 `painted` 握手，防止 Ir-APP 白屏等待。
+4. `GET /v1/internal/serverlinks` -> `200 []`
+5. 前端启动时若存在 `window._wails?.Invoke`，主动上报 `painted` 握手，防止桌面容器白屏等待。
 
-### 4.2 身份模型（#226 定案 B2：TS 式本地设备身份 + 可选绑定 Ir）
-- **日常进房（免登录）**：采用 TeamSpeak 思路，浏览器 / Ir-APP 本地持久化设备身份（v1 通过 `POST /v1/internal/session` 绑定 `HttpOnly` 长期设备凭证与 `u_...` 内部主键，后续可升级为本地密钥/导出备份 + 一次性权限码认领 Master/管理成员），**不强制跳转 Ir 登录页**。
-- **可选绑定 Ir（拉 Agent 专用）**：只有需要调用 Ir 语音 Agent 的成员，才在个人设置或点「邀请 Agent」时按需向 Ir 确认并绑定自己的 Ir 账号到当前 `u_...` 身份；未绑定 Ir 的成员照常完整使用所有语音频道功能。
+### 4.2 独立身份与未来 Bot 接入边界（#235 / #287 / #291）
+- **完全独立产品**：彻底移除对 Ir 的直接联动（不接 Ir 群组同步，不复用 Ir 账号登录）；仅完整沿用 Ir 的视觉风格、组件、动效、依赖注入与小体积理念。
+- **未来 Agent 联动（#291）**：由外部 AI / Ir 侧未来新增出口，以类似 Bot 的标准接口连入 TsuguSpeak，不侵入 TsuguSpeak 业务主干。
 - `POST /v1/internal/session`
   - 请求：`{"name": "kumo"}`（可重复调用修改昵称）
-  - 响应：`200 {"user": {id, name, seed, role, admin, all, gagged}}`，同时下发 `Set-Cookie: irspeak_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`。
-  - **严禁「首位进来的自动成为管理员」**（#156 安全修正，防公网被陌生人抢占管理员）：默认普通成员（`admin: false, all: true`），仅持有显式 `--admin-token`（后续为本机 `irspeak master` 或一次性权限码）才授予管理权限；所有判权必须收口到单一 `internal/access` 函数（参考 `design/权限.md`）。
+  - 响应：`200 {"user": {id, name, seed, role, admin, all, gagged}}`，同时下发 `Set-Cookie: tsuguspeak_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`。
+  - **严禁「首位进来的自动成为管理员」**（#156 安全修正，防公网被陌生人抢占管理员）：默认普通成员（`admin: false, all: true`），仅持有显式 `--admin-token`（后续为本机 `tsuguspeak master` 或独立管理员机制）才授予管理权限；所有判权必须收口到单一 `internal/access` 函数（参考 `design/权限.md`）。
 - `POST /v1/internal/session.logout` -> 清除 Cookie。
 
 ### 4.3 Satori 风格频道树接口
-- `POST /v1/guild.list` -> `{"data": [{"id": "default", "name": "IrSpeak"}]}`
+- `POST /v1/guild.list` -> `{"data": [{"id": "default", "name": "TsuguSpeak"}]}`
 - `POST /v1/channel.list` -> 请求 `{"guild_id": "default"}`，返回 `{"data": [Channel...]}`（按 `position` 排序）。
 - `POST /v1/channel.create` -> 请求 `{"guild_id": "default", "data": {name, type, parent_id?, max_users?, bitrate_kbps?, password?, desc?, afk?}}`，返回创建的 `Channel`。
 - `POST /v1/channel.update` -> 请求 `{"channel_id": "...", "data": {name?, parent_id?, position?, max_users?, bitrate_kbps?, password?, clear_password?, desc?}}`，返回更新后的 `Channel`。
@@ -255,7 +254,7 @@
 
 - 启动命令示例：
   ```bash
-  ./irspeak \
+  ./tsuguspeak \
     --listen :8090 \
     --data-dir ./data \
     --livekit-mode embedded \
@@ -268,13 +267,13 @@
   - `embedded`（生产默认）：从 `go:embed` 解压 `livekit-server`（若无 `-tags embed_livekit` 则报错提示或回退到 `--livekit-bin`），自动生成 `<data-dir>/livekit.yaml` 与随机持久化 `api_key/api_secret`，托管子进程。
   - `external`：连接外部已运行的 `livekit-server`（通过 `--livekit-url` / `--livekit-key` / `--livekit-secret`）。
   - `disabled`：仅跑信令/频道树/聊天（方便 CI 与无媒体联调）。
-- 反代友好：后端内置 `/livekit` WebSocket 反向代理到 `127.0.0.1:<livekit-port>`，部署时只需 Caddy 反代一个 443 端口给 `irspeak` 即可同时承载网页、API、WS 和 LiveKit 信令（媒体 UDP 7882 / TCP 7881 直连 LiveKit）。
+- 反代友好：后端内置 `/livekit` WebSocket 反向代理到 `127.0.0.1:<livekit-port>`，部署时只需 Caddy 反代一个 443 端口给 `tsuguspeak` 即可同时承载网页、API、WS 和 LiveKit 信令（媒体 UDP 7882 / TCP 7881 直连 LiveKit）。
 
 ---
 
 ## 7. 验收标准（v1 阶段一）
 
 1. **后端验收**：`go test -race ./...` 全绿，覆盖 SQLite 持久化、频道 CRUD、密码房、人数上限、`voice_trail` 规则与日志、JWT 禁视频校验、WS 广播与断线清理、LiveKit 配置生成。
-2. **前端验收**：`pnpm build` 零错误产物嵌入 `irspeak` 二进制；单二进制启动后，无头浏览器验证建会话、双击进房、房间聊天、可拖分栏、单击/长按开闭麦、声轨开关与日志、移动端通话/聊天切换，控制台零报错。
+2. **前端验收**：`pnpm build` 零错误产物嵌入 `tsuguspeak` 二进制；单二进制启动后，无头浏览器验证建会话、双击进房、房间聊天、可拖分栏、单击/长按开闭麦、声轨开关与日志、移动端通话/聊天切换，控制台零报错。
 3. **端到端联调**：真机两浏览器同时进同一频道，能真实听到彼此语音、声轨随真实说话跳动、逐人调音量/闭麦生效、拖拽换房平滑切换 LiveKit 房间。
 4. **香港部署验收（待二级域名就绪）**：单二进制部署到 `kumo-hk`（`103.140.229.122`）+ Caddy HTTPS + `tc` 3M 语音优先 QoS，实测大陆 + 横滨多人真实通话。

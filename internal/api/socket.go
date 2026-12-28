@@ -9,7 +9,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
-	"irspeak/internal/fault"
+	"tsuguspeak/internal/fault"
 )
 
 func (s Server) socket(w http.ResponseWriter, r *http.Request) {

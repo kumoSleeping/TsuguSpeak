@@ -67,7 +67,6 @@ export interface Settings {
   default_route_id: string;
   routes: { id: string; name: string; enabled: boolean; livekit_url: string }[];
   voice_agent_enabled: boolean;
-  ir_links: unknown[];
 }
 
 export interface Snapshot {

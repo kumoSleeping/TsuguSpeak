@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"irspeak/internal/store"
+	"tsuguspeak/internal/store"
 )
 
 func TestReopenAndRoomHistory(t *testing.T) {

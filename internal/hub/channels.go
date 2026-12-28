@@ -2,14 +2,13 @@ package hub
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
-	"irspeak/internal/access"
-	"irspeak/internal/fault"
-	"irspeak/internal/media"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/access"
+	"tsuguspeak/internal/fault"
+	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/store"
 )
 
 type Edit struct {
@@ -163,11 +162,10 @@ func (h *Hub) Delete(u store.User, id string) error {
 }
 
 type SettingsPatch struct {
-	BitrateCap        *int               `json:"bitrate_cap_kbps"`
-	DefaultRoute      *string            `json:"default_route_id"`
-	Routes            *[]store.Route     `json:"routes"`
-	VoiceAgentEnabled *bool              `json:"voice_agent_enabled"`
-	IRLinks           *[]json.RawMessage `json:"ir_links"`
+	BitrateCap        *int           `json:"bitrate_cap_kbps"`
+	DefaultRoute      *string        `json:"default_route_id"`
+	Routes            *[]store.Route `json:"routes"`
+	VoiceAgentEnabled *bool          `json:"voice_agent_enabled"`
 }
 
 func bitrateOK(kbps int) bool { return kbps >= 6 && kbps <= 510 }
@@ -188,7 +186,6 @@ func (h *Hub) Configure(u store.User, q SettingsPatch) (store.Settings, error) {
 	set(&cfg.DefaultRoute, q.DefaultRoute)
 	set(&cfg.Routes, q.Routes)
 	set(&cfg.VoiceAgentEnabled, q.VoiceAgentEnabled)
-	set(&cfg.IRLinks, q.IRLinks)
 	seen := map[string]bool{}
 	enabled := false
 	for _, r := range cfg.Routes {

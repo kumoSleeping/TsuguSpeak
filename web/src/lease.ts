@@ -1,4 +1,4 @@
-// The lease follows the IrSpeak identity across rooms. A passive tab never
+// The lease follows the TsuguSpeak identity across rooms. A passive tab never
 // queues for ownership: resuming a hidden tab must not move a call.
 type Message = { op: "probe" | "busy" | "take"; from: string };
 
@@ -14,7 +14,7 @@ export class CallLease {
     user: string,
     private yieldCall: () => void,
   ) {
-    this.key = "irspeak.call." + user;
+    this.key = "tsuguspeak.call." + user;
     try {
       this.channel = new BroadcastChannel(this.key);
       this.channel.onmessage = (e) => this.receive(e.data);

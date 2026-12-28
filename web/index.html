@@ -3,13 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <title>IrSpeak</title>
+    <title>TsuguSpeak</title>
     <script>
       (() => {
         const q = new URLSearchParams(location.search).get("theme");
         let k = null;
         try {
-          k = localStorage.getItem("irspeak.theme");
+          k = localStorage.getItem("tsuguspeak.theme");
         } catch {}
         const t = q || k || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
         document.documentElement.dataset.theme = t === "dark" ? "dark" : "light";
@@ -33,7 +33,7 @@
               stroke-width="5"
             />
           </svg>
-          <b>IrSpeak</b>
+          <b>TsuguSpeak</b>
           <button class="sig num" id="sig" aria-label="线路"></button>
           <span style="flex: 1"></span>
           <button class="key" id="gear" data-do="set" aria-label="服务器设置" title="服务器设置"></button>

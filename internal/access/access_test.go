@@ -6,8 +6,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"irspeak/internal/access"
-	"irspeak/internal/fault"
+	"tsuguspeak/internal/access"
+	"tsuguspeak/internal/fault"
 )
 
 func TestPasswordAttemptLimit(t *testing.T) {

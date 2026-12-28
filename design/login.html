@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>IrSpeak</title>
+<title>TsuguSpeak</title>
 <script>
 /* Ir-APP 的服务器栏打开页面时带 ?theme=；没有就用本机存的，再没有跟系统。 */
-(()=>{const q=new URLSearchParams(location.search).get("theme");let k=null;try{k=localStorage.getItem("irspeak.theme")}catch{}
+(()=>{const q=new URLSearchParams(location.search).get("theme");let k=null;try{k=localStorage.getItem("tsuguspeak.theme")}catch{}
 const t=q||k||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t==="dark"?"dark":"light"})();
 </script>
 <style>
@@ -365,7 +365,7 @@ svg.i{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;st
   <aside id="side" aria-label="频道">
     <div class="head">
       <svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M19 18h6v28h-6z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.500 0-6.200-1.500-7.300-4.300" transform="translate(0 -1.500)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>
-      <b>IrSpeak</b>
+      <b>TsuguSpeak</b>
       <button class="sig num" id="sig" aria-label="线路"></button>
       <span style="flex:1"></span>
       <button class="key" id="gear" data-do="set" aria-label="服务器设置" title="服务器设置"></button>
@@ -395,7 +395,7 @@ let chans=[
   {id:"one",cat:"play",name:"一队",max:8,kbps:40,line:"hk",desc:"五排优先，缺人从大厅拉"},
   {id:"two",cat:"play",name:"二队",max:8,kbps:40,line:"hk",desc:""},
   {id:"lock",cat:"play",name:"内战房",max:10,kbps:40,line:"yk",lock:true,desc:"开打前十分钟发密码"},
-  {id:"dev",cat:"work",name:"IrSpeak 联调",max:12,kbps:40,line:"hk",desc:"测延迟、断线重连、换线路"},
+  {id:"dev",cat:"work",name:"TsuguSpeak 联调",max:12,kbps:40,line:"hk",desc:"测延迟、断线重连、换线路"},
   {id:"quiet",cat:"work",name:"自习室",max:12,kbps:32,line:"hk",desc:"进房自动静音"},
   {id:"afk",cat:"rest",name:"挂机",max:30,kbps:32,line:"hk",afk:true,desc:"十五分钟没动静移到这里"},
 ];
@@ -415,14 +415,14 @@ let people=[
 ].map(p=>({mic:true,snd:true,vol:100,lv:0,cells:[],...p}));
 const lines=[{id:"hk",name:"香港",ms:38,loss:"0%"},{id:"yk",name:"横滨",ms:64,loss:"0.2%"},{id:"sf",name:"横滨经 starfx",ms:71,loss:"0%"}];
 const logs={
-  one:[["ev","beichuan","从","大厅"],["m","beichuan","线路换到香港了，延迟降了一大截"],["m","lizi","我这边 36，之前一百多"],["m",ME,"那就定香港，人齐了开"],["ev","lumen","从","IrSpeak 联调"],["m","ache","等我两分钟，拿个水，先闭麦"]],
+  one:[["ev","beichuan","从","大厅"],["m","beichuan","线路换到香港了，延迟降了一大截"],["m","lizi","我这边 36，之前一百多"],["m",ME,"那就定香港，人齐了开"],["ev","lumen","从","TsuguSpeak 联调"],["m","ache","等我两分钟，拿个水，先闭麦"]],
   hall:[["ev","shiqi","进来了"],["m","shiqi","一队还有位置吗"]],
 };
 const set={mic:"MacBook Pro 麦克风",out:"AirPods Pro",ns:"强",gate:38,agc:true,ptt:"自动"};
 let view="one",line="hk",fold=new Set(),naming=null,holding=false;
 /* 服务器设置（示例数据） */
 let cap=32;const eff=c=>Math.min(c.kbps,cap);lines.forEach(l=>l.on=true);
-let irs=[{id:"Kumo-2",url:"ir.kumo.ltd",st:"on",ms:64,sync:"2 分钟前",groups:[["IrSpeak",4,true],["Iridium",9,true],["KDJ",3,false]]},
+let irs=[{id:"Kumo-2",url:"ir.kumo.ltd",st:"on",ms:64,sync:"2 分钟前",groups:[["TsuguSpeak",4,true],["Iridium",9,true],["KDJ",3,false]]},
   {id:"otae",url:"otae.example.com",st:"off",sync:"昨天 23:10",groups:[["otae 的群",5,true]]}];
 let ttl="5 分钟",agentOn=true,guestOn=true;
 const agents=[{name:"Codex",node:"starfx",mode:"native",interrupt:true}];
@@ -534,13 +534,13 @@ const sndCall=()=>{const m=me();return `<button class="ck" data-do="snd" aria-pr
 /* 手机通话页底下的一排键：聊天、声音、麦克风、离开；有没看的消息时，上面露出最新一条 */
 const calls=()=>{const u=unread(view),z=u[u.length-1];return `<div class="calls only-phone">${z?`<button class="peek" data-do="chat">${face(z[1])}<b>${esc(P(z[1]).name)}</b><span class="cut">${esc(z[2])}</span></button>`:""}
   <div class="cr"><button class="ck" data-do="chat"><span class="cd">${ic("message-circle",24)}${u.length?`<u class="num">${u.length}</u>`:""}</span>聊天</button>${sndCall()}<div class="ck">${talkKey("talk2")}<span>麦克风</span></div><button class="ck" data-do="leave"><span class="cd red">${ic("phone-off",24)}</span>离开</button></div></div>`};
-let draft="",th=0;try{th=+localStorage.getItem("irspeak.split")||0}catch{}
+let draft="",th=0;try{th=+localStorage.getItem("tsuguspeak.split")||0}catch{}
 /* 分栏高度：0 是自动（按人数，最多一半） */
 function split(v){
   const t=$("#tracks"),l=$("#log"),low=l.scrollHeight-l.scrollTop-l.clientHeight<4;
   th=v?Math.round(Math.min(Math.max(82,v),$("#room").clientHeight-228)):0;
   t.classList.toggle("set",!!th);t.style.setProperty("--th",th+"px");if(low)l.scrollTop=1e6;
-  try{localStorage.setItem("irspeak.split",th)}catch{}
+  try{localStorage.setItem("tsuguspeak.split",th)}catch{}
 }
 function drawRoom(){
   if(mode==="set")return drawSet();
@@ -649,7 +649,7 @@ function audio(at){
   $(".sw",d).onclick=e=>{set.agc=!set.agc;e.currentTarget.setAttribute("aria-checked",set.agc)};
   $$("select",d).forEach(s=>s.onchange=()=>set[s.dataset.set]=s.value);
   $$("[data-pills] button",d).forEach(b=>b.onclick=()=>{const k=b.parentNode.dataset.pills;set[k]=b.textContent;$$("button",b.parentNode).forEach(x=>x.setAttribute("aria-checked",x===b));
-    if(k==="theme"){const t=set.theme==="深色"?"dark":"light";document.documentElement.dataset.theme=t;try{localStorage.setItem("irspeak.theme",t)}catch{}ink()}});
+    if(k==="theme"){const t=set.theme==="深色"?"dark":"light";document.documentElement.dataset.theme=t;try{localStorage.setItem("tsuguspeak.theme",t)}catch{}ink()}});
 }
 function linePop(at){
   const d=pop(at,lines.filter(l=>l.on).map(l=>`<button class="item" data-l="${l.id}"><span>${l.name}</span><span class="end num">${l.ms} ms　丢包 ${l.loss}</span><span class="tick">${line===l.id?ic("check",15):""}</span></button>`).join(""),"menu");
@@ -766,7 +766,7 @@ $("#wave").innerHTML=[5,8,13,9,17,24,15,20,11,6,4,7,14,22,16,10,18,12,7,4].map((
 let lt="ir";
 function showLogin(tab){if(tab)lt=tab;$("#login").hidden=false;$("#app").inert=true;form()}
 function form(){
-  $("#wave").hidden=false;$("#brand").innerHTML=markIs(26)+"IrSpeak";
+  $("#wave").hidden=false;$("#brand").innerHTML=markIs(26)+"TsuguSpeak";
   const on=irs.filter(n=>n.st!=="ask");
   $("#lc").innerHTML=`<div class="tabs" role="tablist"><button role="tab" aria-selected="${lt==="ir"}" data-lt="ir">用 Ir 登录</button><button role="tab" aria-selected="${lt==="guest"}" data-lt="guest">访客</button></div>`+(lt==="ir"
     ?on.map((n,i)=>`<button class="${i?"ghost-b":"btn"}" data-ask="${esc(n.id)}" ${i?`style="margin-top:${i===1?10:0}px"`:""}>${i?`用 ${esc(n.id)} 登录`:`用 ${esc(n.id)} 登录`}</button>`).join("")
@@ -775,7 +775,7 @@ function form(){
 /* 这一屏在 Ir 那边：要 Ir 新增的确认页 */
 function ask(id){
   $("#wave").hidden=true;$("#brand").innerHTML=markIr(26)+esc(id);
-  $("#lc").innerHTML=`<div class="ask-h">${markIs(48)}<span><b>IrSpeak</b><span>请求登录　speak.example.com</span></span></div>
+  $("#lc").innerHTML=`<div class="ask-h">${markIs(48)}<span><b>TsuguSpeak</b><span>请求登录　speak.example.com</span></span></div>
    <div class="give">${face(ME)}<span>kumo<span>提供名字和头像</span></span></div><button class="btn" data-ok="1">允许</button><button class="ghost-b" data-no="1" style="margin-top:10px">拒绝</button>`;
 }
 function enter(as,ch){

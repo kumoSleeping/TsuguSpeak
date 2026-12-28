@@ -8,13 +8,13 @@ import (
 	"mime"
 	"net/http"
 
-	"irspeak/internal/access"
-	"irspeak/internal/agent"
-	"irspeak/internal/auth"
-	"irspeak/internal/fault"
-	"irspeak/internal/hub"
-	"irspeak/internal/media"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/access"
+	"tsuguspeak/internal/agent"
+	"tsuguspeak/internal/auth"
+	"tsuguspeak/internal/fault"
+	"tsuguspeak/internal/hub"
+	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/store"
 )
 
 type Server struct {
@@ -119,7 +119,7 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		return nil, nil
 	}))
 	mux.HandleFunc("POST /v1/guild.list", reply(func(http.ResponseWriter, *http.Request) (any, error) {
-		return map[string]any{"data": []map[string]string{{"id": store.GuildID, "name": "IrSpeak"}}}, nil
+		return map[string]any{"data": []map[string]string{{"id": store.GuildID, "name": "TsuguSpeak"}}}, nil
 	}))
 	mux.HandleFunc("POST /v1/channel.list", reply(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		q, err := decode[guildID](w, r)

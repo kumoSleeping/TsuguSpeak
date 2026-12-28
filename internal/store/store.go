@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"slices"
 	"time"
 )
@@ -69,11 +68,10 @@ type Route struct {
 }
 
 type Settings struct {
-	BitrateCap        int               `json:"bitrate_cap_kbps"`
-	DefaultRoute      string            `json:"default_route_id"`
-	Routes            []Route           `json:"routes"`
-	VoiceAgentEnabled bool              `json:"voice_agent_enabled"`
-	IRLinks           []json.RawMessage `json:"ir_links"`
+	BitrateCap        int     `json:"bitrate_cap_kbps"`
+	DefaultRoute      string  `json:"default_route_id"`
+	Routes            []Route `json:"routes"`
+	VoiceAgentEnabled bool    `json:"voice_agent_enabled"`
 }
 
 type Sessions interface {
@@ -108,14 +106,14 @@ type Store interface {
 func seed() Change {
 	settings := Settings{32, "hk", []Route{
 		{"hk", "香港直连", "", true}, {"sf", "经 starfx 中继", "", false},
-	}, false, []json.RawMessage{}}
+	}, false}
 	channels := []Channel{
 		{ID: "hall", Name: "大厅", Type: Voice, MaxUsers: 30, Bitrate: 32, Desc: "进来先到这里"},
 		{ID: "play", Name: "开黑", Type: Category},
 		{ID: "one", ParentID: "play", Name: "一队", Type: Voice, MaxUsers: 8, Bitrate: 40, Desc: "五排优先，缺队友从大厅拉"},
 		{ID: "two", ParentID: "play", Name: "二队", Type: Voice, MaxUsers: 8, Bitrate: 40},
 		{ID: "work", Name: "干活", Type: Category},
-		{ID: "dev", ParentID: "work", Name: "IrSpeak 联调", Type: Voice, MaxUsers: 12, Bitrate: 40, Desc: "测延迟、断线重连、换线路"},
+		{ID: "dev", ParentID: "work", Name: "TsuguSpeak 联调", Type: Voice, MaxUsers: 12, Bitrate: 40, Desc: "测延迟、断线重连、换线路"},
 		{ID: "quiet", ParentID: "work", Name: "自习室", Type: Voice, MaxUsers: 12, Bitrate: 32},
 		{ID: "rest", Name: "其他", Type: Category},
 		{ID: "afk", ParentID: "rest", Name: "挂机", Type: Voice, MaxUsers: 30, Bitrate: 32, AFK: true},

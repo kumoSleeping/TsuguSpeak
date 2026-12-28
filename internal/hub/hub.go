@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"irspeak/internal/access"
-	"irspeak/internal/fault"
-	"irspeak/internal/media"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/access"
+	"tsuguspeak/internal/fault"
+	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/store"
 )
 
 const Grace = 10 * time.Second

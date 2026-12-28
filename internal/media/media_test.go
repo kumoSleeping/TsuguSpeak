@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"irspeak/internal/config"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/config"
+	"tsuguspeak/internal/store"
 )
 
 func claims(t *testing.T, token, secret string) map[string]any {

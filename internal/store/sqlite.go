@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"irspeak/internal/fault"
+	"tsuguspeak/internal/fault"
 	_ "modernc.org/sqlite"
 )
 

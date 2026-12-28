@@ -15,21 +15,21 @@ import (
 	"syscall"
 	"time"
 
-	"irspeak/internal/agent"
-	"irspeak/internal/api"
-	"irspeak/internal/auth"
-	"irspeak/internal/config"
-	"irspeak/internal/hub"
-	"irspeak/internal/media"
-	"irspeak/internal/store"
-	"irspeak/web"
+	"tsuguspeak/internal/agent"
+	"tsuguspeak/internal/api"
+	"tsuguspeak/internal/auth"
+	"tsuguspeak/internal/config"
+	"tsuguspeak/internal/hub"
+	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/store"
+	"tsuguspeak/web"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, config.Parse()); err != nil {
-		slog.Error("IrSpeak stopped", "error", err)
+		slog.Error("TsuguSpeak stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -67,7 +67,7 @@ func run(ctx context.Context, c config.Config) error {
 	if err = os.MkdirAll(c.DataDir, 0700); err != nil {
 		return err
 	}
-	db, err := store.Open(filepath.Join(c.DataDir, "irspeak.db"))
+	db, err := store.Open(filepath.Join(c.DataDir, "tsuguspeak.db"))
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func run(ctx context.Context, c config.Config) error {
 	server := &http.Server{Handler: service.Handler(assets), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 90 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
-	slog.Info("IrSpeak listening", "address", c.Listen, "media", c.Mode)
+	slog.Info("TsuguSpeak listening", "address", c.Listen, "media", c.Mode)
 	select {
 	case err = <-done:
 		return fmt.Errorf("serve: %w", err)

@@ -4,7 +4,6 @@ import { $, choices, esc, toggle } from "./ui";
 import type { Model } from "./model";
 
 const pages: Record<string, [string, Icon, string]> = {
-  ir: ["Ir 联动", "link", "oklch(.6 .09 195)"],
   net: ["语音与带宽", "gauge", "oklch(.66 .12 70)"],
   agent: ["语音 Agent", "bot", "oklch(.58 .13 300)"],
 };
@@ -22,7 +21,6 @@ export function networkDetails(model: Model) {
 function pageBody(model: Model) {
   const s = model.settings,
     cap = s.bitrate_cap_kbps;
-  if (model.page === "ir") return `<section class="sec">${row("Ir 账号与群组同步", "暂未开放")}</section>`;
   if (model.page === "agent")
     return `<section class="sec">${row("允许邀请语音 Agent", toggle("agent", s.voice_agent_enabled, "允许邀请语音 Agent"))}${row("可邀请的语音 Agent", "暂无")}</section>`;
   return `<section class="sec"><h2>当前标签页的语音流量</h2><div class="media-network"></div></section>

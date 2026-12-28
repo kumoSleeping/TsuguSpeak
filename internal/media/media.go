@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"time"
 
-	"irspeak/internal/fault"
-	"irspeak/internal/store"
+	"tsuguspeak/internal/fault"
+	"tsuguspeak/internal/store"
 )
 
 type Permission int

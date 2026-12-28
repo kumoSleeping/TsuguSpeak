@@ -30,7 +30,7 @@ func Parse() Config {
 }
 
 func env(key, fallback string) string {
-	if v, ok := os.LookupEnv("IRSPEAK_" + key); ok {
+	if v, ok := os.LookupEnv("TSUGUSPEAK_" + key); ok {
 		return v
 	}
 	return fallback

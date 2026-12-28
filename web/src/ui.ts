@@ -12,8 +12,8 @@ export function esc(s: string) {
 
 export function pref(key: string, value?: string) {
   try {
-    if (value !== undefined) localStorage.setItem("irspeak." + key, value);
-    return localStorage.getItem("irspeak." + key);
+    if (value !== undefined) localStorage.setItem("tsuguspeak." + key, value);
+    return localStorage.getItem("tsuguspeak." + key);
   } catch {
     return null;
   }

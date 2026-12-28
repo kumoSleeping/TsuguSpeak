@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 
-	"irspeak/internal/fault"
+	"tsuguspeak/internal/fault"
 )
 
 type Agent struct {
