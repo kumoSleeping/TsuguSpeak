@@ -110,7 +110,8 @@
 
 - `voice_trail.on`（`bool`）：频道默认是否记录声轨（含新加入者）。
 - `voice_trail.except`（`[]string`）：例外用户 ID 列表。实际是否记录某人：`effective = on != contains(except, user_id)`。
-- 密码仅存哈希（`password_hash`），绝不返回前端；前端只看到 `locked: boolean`。
+- 密码仅由服务端/管理员设置并存不可逆哈希（`password_hash`），绝不返回前端，**管理员也看不到原密码**（#141）；前端只看到 `locked: boolean`。
+- **管理员免密自由进锁房**（#141）；仅非管理层级进入锁定频道需输入密码并由服务端校验（带基础防爆破限速）。
 
 ### 3.2 成员与麦位状态（Presence）
 ```json

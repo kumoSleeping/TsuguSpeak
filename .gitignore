@@ -4,8 +4,8 @@
 # Build outputs & binaries
 /bin/
 /dist/
-irspeak
-irspeak-*
+/irspeak
+/irspeak-*
 *.exe
 
 # Embedded LiveKit release archive (fetched by scripts/fetch-livekit.sh)
