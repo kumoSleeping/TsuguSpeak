@@ -1,0 +1,93 @@
+name: Check
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Web and embedded server
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check release scripts
+        run: |
+          for script in scripts/*.sh; do sh -n "$script"; done
+      - name: Type-check and build web, then bundle the server with LiveKit
+        env:
+          VERSION: ${{ inputs.version || 'v0.0.0-ci' }}
+        run: scripts/release.sh server "$VERSION"
+      - name: Vet and race-test the server
+        run: |
+          go vet ./...
+          go test -race ./...
+          go test -race -tags embed_livekit ./...
+      - if: inputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-server
+          path: dist/tsuguspeak-linux-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  desktop:
+    name: Desktop ${{ matrix.os }} (amd64 and arm64)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows, linux, darwin]
+    # Cross-compile on Linux for ordinary checks. Release bundles need Apple's tools.
+    runs-on: ${{ matrix.os == 'darwin' && inputs.version != '' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - name: Vet and race-test desktop
+        if: matrix.os == 'linux'
+        working-directory: desktop
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: Build both CPU architectures without CGo
+        env:
+          PLATFORM: ${{ matrix.os }}
+          VERSION: ${{ inputs.version || 'v0.0.0-ci' }}
+          COMPILE_ONLY: ${{ inputs.version == '' && '1' || '0' }}
+        run: scripts/release.sh "$PLATFORM" "$VERSION"
+      - if: inputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.os }}
+          path: dist/tsuguspeak-app-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
