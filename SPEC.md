@@ -184,11 +184,13 @@
 4. `GET /v1/internal/serverlinks` -> `200 {"links": []}`
 5. 前端启动时若存在 `window._wails?.Invoke`，主动上报 `painted` 握手，防止 Ir-APP 白屏等待。
 
-### 4.2 免登录昵称会话（v1 占位，Phase 2 替换为 Ir OAuth）
+### 4.2 身份模型（#226 定案 B2：TS 式本地设备身份 + 可选绑定 Ir）
+- **日常进房（免登录）**：采用 TeamSpeak 思路，浏览器 / Ir-APP 本地持久化设备身份（v1 通过 `POST /v1/internal/session` 绑定 `HttpOnly` 长期设备凭证与 `u_...` 内部主键，后续可升级为本地密钥/导出备份 + 一次性权限码认领 Master/管理成员），**不强制跳转 Ir 登录页**。
+- **可选绑定 Ir（拉 Agent 专用）**：只有需要调用 Ir 语音 Agent 的成员，才在个人设置或点「邀请 Agent」时按需向 Ir 确认并绑定自己的 Ir 账号到当前 `u_...` 身份；未绑定 Ir 的成员照常完整使用所有语音频道功能。
 - `POST /v1/internal/session`
   - 请求：`{"name": "kumo"}`（可重复调用修改昵称）
-  - 响应：`200 {"user": {id, name, seed, role}}`，同时下发 `Set-Cookie: irspeak_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`。
-  - **严禁「首位进来的自动成为管理员」**（#156 安全修正，防公网被陌生人抢占管理员）：v1 免登录阶段默认普通成员（`admin: false, all: true`），仅持有显式 `--admin-token`（后续登录阶段为本机 `irspeak master`）才授予管理权限；所有判权必须收口到单一 `internal/access` 函数（参考 `design/权限.md`）。
+  - 响应：`200 {"user": {id, name, seed, role, admin, all, gagged}}`，同时下发 `Set-Cookie: irspeak_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`。
+  - **严禁「首位进来的自动成为管理员」**（#156 安全修正，防公网被陌生人抢占管理员）：默认普通成员（`admin: false, all: true`），仅持有显式 `--admin-token`（后续为本机 `irspeak master` 或一次性权限码）才授予管理权限；所有判权必须收口到单一 `internal/access` 函数（参考 `design/权限.md`）。
 - `POST /v1/internal/session.logout` -> 清除 Cookie。
 
 ### 4.3 Satori 风格频道树接口
