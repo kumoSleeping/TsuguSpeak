@@ -1,6 +1,6 @@
 #!/bin/sh
 # scripts/release.sh <server|linux|windows|darwin|finish|validate> <tag> [output]
-# The server build runs on Linux x64. Desktop builds produce both CPU variants.
+# Desktop builds produce both CPU variants unless DESKTOP_ARCH selects one.
 set -eu
 cd "$(dirname "$0")/.."
 step=${1:?missing release step}
@@ -44,7 +44,12 @@ desktop() {
         darwin)  bin=TsuguSpeak ;;
         linux)   bin=tsuguspeak-desktop ;;
     esac
-    for arch in amd64 arm64; do
+    case ${DESKTOP_ARCH:-} in
+        "") set -- amd64 arm64 ;;
+        amd64|arm64) set -- "$DESKTOP_ARCH" ;;
+        *) fail "unsupported desktop architecture" ;;
+    esac
+    for arch do
         asset="$out/tsuguspeak-app-$os-$arch"
         echo "Building $os/$arch"
         (cd desktop && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" "$GO" build \

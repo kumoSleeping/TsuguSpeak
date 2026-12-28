@@ -55,13 +55,18 @@ jobs:
           retention-days: 1
 
   desktop:
-    name: Desktop ${{ matrix.os }} (amd64 and arm64)
+    name: Desktop ${{ matrix.os }} (${{ matrix.arch || 'amd64 and arm64' }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows, linux, darwin]
-    # Cross-compile on Linux for ordinary checks. Release bundles need Apple's tools.
-    runs-on: ${{ matrix.os == 'darwin' && inputs.version != '' && 'macos-latest' || 'ubuntu-latest' }}
+        include:
+          - os: windows
+          - os: linux
+          - os: darwin
+            arch: amd64
+          - os: darwin
+            arch: arm64
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,16 +82,26 @@ jobs:
         run: |
           go vet ./...
           go test -race ./...
-      - name: Build both CPU architectures without CGo
+      - name: Install verified rcodesign
+        if: matrix.os == 'darwin'
+        run: |
+          tool=apple-codesign-0.29.0-x86_64-unknown-linux-musl
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --connect-timeout 15 --max-time 90 \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/$tool.tar.gz" -o "$tool.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $tool.tar.gz" | sha256sum -c -
+          tar -xzf "$tool.tar.gz" "$tool/rcodesign"
+          echo "$RUNNER_TEMP/$tool" >> "$GITHUB_PATH"
+      - name: Build and package desktop without CGo
         env:
           PLATFORM: ${{ matrix.os }}
           VERSION: ${{ inputs.version || 'v0.0.0-ci' }}
-          COMPILE_ONLY: ${{ inputs.version == '' && '1' || '0' }}
+          DESKTOP_ARCH: ${{ matrix.arch }}
         run: scripts/release.sh "$PLATFORM" "$VERSION"
       - if: inputs.version != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: packages-${{ matrix.os }}
+          name: packages-${{ matrix.os }}-${{ matrix.arch || 'both' }}
           path: dist/tsuguspeak-app-*
           if-no-files-found: error
           compression-level: 0
