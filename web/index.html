@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <title>TsuguSpeak</title>
     <script>
       (() => {
@@ -39,7 +40,6 @@
           <b>TsuguSpeak</b>
           <button class="sig num" id="sig" aria-label="线路"></button>
           <span style="flex: 1"></span>
-          <button class="key" id="gear" data-do="set" aria-label="服务器设置" title="服务器设置"></button>
           <button class="key" id="add" aria-label="新建" title="新建"></button>
         </div>
         <div id="tree" class="nobar" role="tree" aria-label="频道树"></div>
@@ -47,13 +47,29 @@
       </aside>
       <main id="room"></main>
     </div>
-    <section id="welcome">
+    <section id="welcome" hidden>
+      <div class="brand">
+        <svg width="24" height="24" viewBox="0 0 64 64" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="var(--ink)" />
+          <path d="M12 18h20v5.5h-7V46h-6V23.5h-7z" fill="var(--paper)" />
+          <path
+            d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.500 0-6.200-1.500-7.300-4.300"
+            transform="translate(3.5 -1.5)"
+            fill="none"
+            stroke="var(--paper)"
+            stroke-width="5"
+          />
+        </svg>
+        TsuguSpeak
+      </div>
+      <div id="wave" aria-hidden="true"></div>
       <form id="session" hidden>
-        <h1>申请登录 TsuguSpeak</h1>
-        <div class="box">
-          <input id="nick" aria-label="昵称" placeholder="昵称" autocomplete="nickname" maxlength="24" required />
-          <button class="solid">申请登录</button>
+        <h1>申请账号</h1>
+        <div class="ask">
+          <input id="nick" aria-label="名字" placeholder="名字" autocomplete="nickname" maxlength="24" required />
+          <button>申请</button>
         </div>
+        <p id="login-message" role="status"></p>
       </form>
       <button class="solid" id="retry" hidden>重新连接</button>
     </section>

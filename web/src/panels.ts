@@ -2,15 +2,39 @@ import { can, type api as endpoints, type Member, type Channel } from "./api";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 import type { View } from "./view";
-import { networkDetails } from "./settings";
+import { bitrates, networkDetails } from "./settings";
 import { icon, type Icon } from "./icon";
-import { $, all, choices, dismiss, esc, face, pop, pref, select, slider, toggle } from "./ui";
+import {
+  $,
+  all,
+  card,
+  choose,
+  chooser,
+  dismiss,
+  esc,
+  line,
+  pop,
+  pref,
+  segments,
+  setTheme,
+  slider,
+  sure,
+  theme,
+  themes,
+  toggle,
+  type Option,
+} from "./ui";
 
 const item = (id: string, i: Icon, name: string) =>
-  `<button class="item" data-a="${id}">${icon(i, 15)}<span>${name}</span></button>`;
-const line = (name: string, value: string) => `<div class="line"><span>${name}</span>${value}</div>`;
+  `<button class="item" data-a="${id}">${icon(i)}<span data-label>${name}</span></button>`;
 const submit = (text: string) => `<div class="keys"><button class="solid">${text}</button></div>`;
-const selectTarget = (e: MouseEvent) => (e.target as HTMLElement).closest("button");
+const field = (id: string, label: string, value: string | number = "", more = "") =>
+  `<input class="field" id="${id}" aria-label="${label}" value="${esc(String(value))}" autocomplete="off" ${more}>`;
+const cardKey = (id: string, i: Icon, name: string) =>
+  `<button id="${id}">${icon(i, 15)}<span class="cut" data-label>${name}</span></button>`;
+const rule = '<hr class="rule">';
+const target = (e: MouseEvent) => (e.target as HTMLElement).closest("button");
+
 type Actions = {
   join: (id: string, password?: string, route?: string) => void;
   move: (id: string, to: string) => void;
@@ -21,14 +45,32 @@ type Actions = {
   logout: () => void;
 };
 
+// What is kept on this device of the sound settings.
+const kept = ["device", "output", "ns", "agc", "echo", "limit", "threshold"] as const;
+
 export class Panels {
+  private redraw: (() => void)[] = [];
+  private inputs: MediaDeviceInfo[] = [];
+
   constructor(
     private m: Model,
     private view: View,
     private audio: AudioEngine,
     private api: typeof endpoints,
     private actions: Actions,
-  ) {}
+  ) {
+    try {
+      const saved = JSON.parse(pref("audio") ?? "{}");
+      for (const key of kept)
+        if (typeof saved[key] === typeof audio[key]) Object.assign(audio, { [key]: saved[key] });
+      m.ptt = saved.ptt === true;
+    } catch {}
+  }
+
+  private keep() {
+    const { m, audio } = this;
+    pref("audio", JSON.stringify({ ...Object.fromEntries(kept.map((key) => [key, audio[key]])), ptt: m.ptt }));
+  }
 
   password(c: Channel, wrong: boolean) {
     const at = $("#enter");
@@ -37,10 +79,9 @@ export class Panels {
       dismiss();
       const d = pop(
         at,
-        `<form id="unlock"><div class="card-h"><div class="n cut">${esc(c.name)}</div></div>
-        <div class="box"><input id="pw" type="password" placeholder="密码" aria-label="密码" autocomplete="off" required>
-        <button class="solid">加入</button></div></form>`,
-        "wide",
+        `<form id="unlock" class="ask"><input id="pw" type="password" placeholder="密码" aria-label="密码" autocomplete="off" required>
+        <button>加入</button></form>`,
+        "pad",
       )!;
       $("form", d).onsubmit = (e) => {
         e.preventDefault();
@@ -49,8 +90,11 @@ export class Panels {
     }
     const input = $<HTMLInputElement>("#pw");
     input.setAttribute("aria-invalid", String(wrong));
+    if (wrong) {
+      input.value = "";
+      input.placeholder = "密码错误";
+    }
     input.focus();
-    input.select();
   }
 
   menu(at: HTMLElement, c: Channel, click: MouseEvent) {
@@ -63,7 +107,7 @@ export class Panels {
       voice && m.media !== "other" ? (here ? item("leave", "log-out", "离开") : item("join", "log-in", "加入")) : "";
     if (member) {
       menu += item("name", "pencil", "改名") + item("create", "message-square-plus", "新建频道");
-      if (voice) menu += item("edit", "settings-2", "频道设置");
+      if (voice) menu += item("edit", "settings", "频道设置");
     }
     if (c.id !== "hall" && admin) {
       if (voice) {
@@ -75,14 +119,10 @@ export class Panels {
     if (!menu) return;
     const el = pop(at, menu, "menu", click)!;
     el.onclick = (e) => {
-      const b = selectTarget(e);
+      const b = target(e);
       if (!b) return;
       const a = b.dataset.a;
-      if ((a === "delete" || a === "clear") && !b.classList.contains("sure")) {
-        b.classList.add("sure");
-        $("span", b).textContent = a === "delete" ? "确认删除" : "确认清除";
-        return;
-      }
+      if ((a === "delete" || a === "clear") && !sure(b, a === "delete" ? "确认删除" : "确认清除")) return;
       dismiss();
       switch (a) {
         case "join":
@@ -113,13 +153,14 @@ export class Panels {
     };
   }
 
-  private rename(at: HTMLElement, c: Channel) {
-    const input = document.createElement("input"),
-      label = $(".cut", at);
+  // A name edited where it stands: Enter or leaving it saves, Escape gives it up.
+  private naming(label: HTMLElement, name: string, words: string, save: (name: string) => void, done?: () => void) {
+    const input = document.createElement("input");
     input.id = "naming";
-    input.value = c.name;
+    input.className = "field";
+    input.value = name;
     input.maxLength = 64;
-    input.setAttribute("aria-label", c.type === 3 ? "频道名" : "分类名");
+    input.setAttribute("aria-label", words);
     label.replaceWith(input);
     input.focus();
     input.select();
@@ -129,29 +170,40 @@ export class Panels {
       if (e.isComposing) return;
       if (e.key === "Enter" || e.key === "Escape") {
         e.preventDefault();
-        if (e.key === "Escape") input.value = c.name;
+        if (e.key === "Escape") input.value = name;
         input.blur();
       }
     };
     input.onblur = () => {
-      const name = input.value.trim();
+      const next = input.value.trim();
       input.replaceWith(label);
-      this.view.tree();
-      if (name && name !== c.name) void this.api.update(c.id, { name }).catch(this.actions.fail);
+      done?.();
+      if (next && next !== name) save(next);
     };
+  }
+
+  private rename(at: HTMLElement, c: Channel) {
+    this.naming(
+      $(".cut", at),
+      c.name,
+      c.type === 3 ? "频道名" : "分类名",
+      (name) => void this.api.update(c.id, { name }).catch(this.actions.fail),
+      () => this.view.tree(),
+    );
   }
 
   private updatePassword(at: HTMLElement, c: Channel) {
     const el = pop(
       at,
-      `<form id="setpw">${line("新密码", '<input type="password" aria-label="新密码" autocomplete="new-password" maxlength="64" required>')}${submit("保存")}</form>`,
+      `<form id="setpw" class="ask"><input type="password" placeholder="新密码" aria-label="新密码" autocomplete="new-password" maxlength="64" required><button>保存</button></form>`,
+      "pad",
     )!;
-    const field = $<HTMLInputElement>("input", el);
-    field.focus();
+    const input = $<HTMLInputElement>("input", el);
+    input.focus();
     $("form", el).onsubmit = (e) => {
       e.preventDefault();
-      void this.api.update(c.id, { password: field.value }).catch(this.actions.fail);
-      field.value = "";
+      void this.api.update(c.id, { password: input.value }).catch(this.actions.fail);
+      input.value = "";
       dismiss();
     };
   }
@@ -164,7 +216,7 @@ export class Panels {
     );
     if (!d) return;
     d.onclick = (e) => {
-      const b = selectTarget(e);
+      const b = target(e);
       if (!b) return;
       dismiss();
       this.editor(at, b.dataset.a === "group" ? 2 : 3, this.m.selected?.parent_id ?? "");
@@ -175,32 +227,30 @@ export class Panels {
     const m = this.m,
       voice = type === 3,
       admin = can(m.user, "admin");
+    let kbps = c?.bitrate_kbps ?? 48;
     const name = voice ? "频道名" : "分类名";
-    let fields = line(
-      name,
-      `<input id="title" aria-label="${name}" maxlength="64" value="${esc(c?.name ?? "")}" required>`,
-    );
+    let fields = line("名字", field("title", name, c?.name, 'maxlength="64" required'));
     if (voice) {
-      fields +=
-        line("分类", select("category", "分类")) +
-        line("说明", `<input id="desc" aria-label="说明" maxlength="256" value="${esc(c?.desc ?? "")}">`);
-      if (admin) {
-        fields += line(
-          "成员上限",
-          `<input id="max" type="number" aria-label="成员上限" value="${c?.max_users ?? 12}" min="1" required>`,
-        );
-        fields += line(
-          "码率",
-          `<input id="bitrate" type="number" aria-label="码率" value="${c?.bitrate_kbps ?? 48}" min="8" required> kbps`,
-        );
-      }
+      fields += line("分类", chooser("category", "分类")) + line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
+      if (admin)
+        fields +=
+          line("上限", field("max", "上限", c?.max_users ?? 12, 'type="number" min="1" required')) +
+          line("码率", segments("bitrate", "码率", bitrates.indexOf(kbps), bitrates.map(String)));
     }
-    const el = pop(at, `<form>${fields}${submit(c ? "保存" : "新建")}</form>`, "wide")!;
+    const el = pop(at, `<form>${fields}${submit(c ? "保存" : "新建")}</form>`, "pad wide")!;
     if (voice) {
-      const select = $<HTMLSelectElement>("#category");
-      select.add(new Option("顶层", ""));
-      for (const group of m.channels.filter((c) => c.type === 2)) select.add(new Option(group.name, group.id));
-      select.value = parent;
+      const groups = [
+        { value: "", label: "无" },
+        ...m.channels.filter((c) => c.type === 2).map((c) => ({ value: c.id, label: c.name })),
+      ];
+      choose(
+        $("[data-choose=category]", el),
+        () => groups,
+        () => parent,
+        (id) => (parent = id),
+      );
+      const rate = $("[data-seg=bitrate]", el);
+      if (rate) this.segment(rate, (i) => (kbps = bitrates[i]));
     }
     $("#title").focus();
     $("form", el).onsubmit = (e) => {
@@ -210,16 +260,16 @@ export class Panels {
         name: value("title"),
         ...(voice
           ? {
-              parent_id: value("category"),
+              parent_id: parent,
               desc: value("desc"),
-              ...(admin ? { max_users: +value("max"), bitrate_kbps: +value("bitrate") } : {}),
+              ...(admin ? { max_users: +value("max"), bitrate_kbps: kbps } : {}),
             }
           : {}),
       };
       const result = c
         ? this.api.update(c.id, data)
         : this.api.create(m.selected?.guild_id ?? "default", { ...data, type });
-      const button = $<HTMLButtonElement>("button", el);
+      const button = $<HTMLButtonElement>(".solid", el);
       button.disabled = true;
       void result
         .then((next) => {
@@ -235,6 +285,15 @@ export class Panels {
     };
   }
 
+  private segment(group: HTMLElement, pick: (index: number) => void) {
+    group.onclick = (e) => {
+      const b = target(e);
+      if (!b || b.ariaChecked === "true") return;
+      for (const x of all("button", group)) x.setAttribute("aria-checked", String(b === x));
+      pick(+b.dataset.index!);
+    };
+  }
+
   routes(at: HTMLElement) {
     const m = this.m,
       current = m.route || (m.room ? m.me.route_id : m.settings.default_route_id);
@@ -244,15 +303,15 @@ export class Panels {
         .filter((r) => r.enabled)
         .map(
           (r) =>
-            `<button class="item" data-line="${esc(r.id)}">${esc(r.name)}<span class="end num">${r.id === current ? (m.ms ?? "—") + " ms" : ""}</span>
-      <span class="tick">${r.id === current ? icon("check", 15) : ""}</span></button>`,
+            `<button class="item" data-line="${esc(r.id)}"><span class="cut">${esc(r.name)}</span><span class="hint num">${r.id === current ? (m.ms ?? "—") + " ms" : ""}</span>
+      <span class="tick">${r.id === current ? icon("check", 14) : ""}</span></button>`,
         )
         .join("") + `<div class="media-network">${networkDetails(m)}</div>`,
       "menu network-panel",
     );
     if (d)
       d.onclick = (e) => {
-        const route = selectTarget(e)?.dataset.line;
+        const route = target(e)?.dataset.line;
         if (!route) return;
         dismiss();
         if (m.room) this.actions.join(m.room.id, "", route);
@@ -262,12 +321,12 @@ export class Panels {
   }
 
   facts(at: HTMLElement) {
-    const d = pop(at, "");
+    const d = pop(at, "", "pad");
     if (!d) return;
     this.view.facts(d);
     const c = this.m.view;
     d.onclick = (e) => {
-      const b = selectTarget(e);
+      const b = target(e);
       if (!b || this.m.me.channel_id !== c) return;
       const id = b.dataset.rec;
       if (!id && !b.dataset.sw) return;
@@ -283,14 +342,19 @@ export class Panels {
       to = m.room,
       admin = can(m.user, "admin");
     const pull = to && p.channel_id !== to.id && can(m.user, "member") && (!to.locked || admin);
+    const sub = `<span class="cut">${esc(m.channel(p.channel_id)?.name ?? "")}</span><span>${p.ms} ms</span>`;
     const d = pop(
       at,
-      `<div class="card-h">${face(p.id, p.seed)}<div class="cut"><div class="n cut">${esc(p.name)}</div>
-      <div class="xs num" style="color:var(--ink-3)">${esc(m.channel(p.channel_id)?.name ?? "")}　${p.ms} ms</div></div></div>
-      ${line("音量", slider("vol", "音量", volume, 200) + `<span class="v num">${volume}%</span>`)}
-      <div class="keys"><button id="hush">${hush ? "取消屏蔽" : "屏蔽"}</button>
-      ${pull ? `<button id="pull" class="solid">拉到${esc(to.name)}</button>` : ""}
-      ${admin && !p.master ? `<button id="gag">${p.gagged ? "解除禁言" : "禁言"}</button><button id="kick">移出</button>` : ""}</div>`,
+      card(
+        p,
+        `<span class="cut">${esc(p.name)}</span>`,
+        sub,
+        `${line("音量", `${slider("vol", "音量", volume, 200)}<span class="val num">${volume}%</span>`)}
+      <div class="keys">${cardKey("hush", hush ? "volume-2" : "volume-x", hush ? "取消屏蔽" : "屏蔽")}
+      ${pull ? cardKey("pull", "log-in", "移入") : ""}
+      ${admin && !p.master ? cardKey("gag", p.gagged ? "mic" : "mic-off", p.gagged ? "解禁" : "禁言") + cardKey("kick", "user-x", "移出") : ""}</div>`,
+      ),
+      "card",
     );
     if (!d) return;
     this.view.tracks.bind();
@@ -298,18 +362,13 @@ export class Panels {
     vol.oninput = () => {
       const volume = vol.valueAsNumber;
       vol.style.setProperty("--p", volume / 2 + "%");
-      $(".v", d).textContent = volume + "%";
+      $(".val", d).textContent = volume + "%";
       this.audio.set(p.id, { volume });
       this.view.draw();
     };
     d.onclick = (e) => {
-      const b = selectTarget(e);
-      if (!b) return;
-      if (b.id === "kick" && !b.classList.contains("sure")) {
-        b.classList.add("sure");
-        b.textContent = "确认移出";
-        return;
-      }
+      const b = target(e);
+      if (!b || (b.id === "kick" && !sure(b, "确认"))) return;
       dismiss();
       if (b.id === "hush") this.audio.set(p.id, { hush: !hush });
       if (b.id === "pull" && to) this.actions.move(p.id, to.id);
@@ -319,126 +378,120 @@ export class Panels {
     };
   }
 
+  /** One's own card: the name changed in place, then what is set in place. */
   devices(at: HTMLElement) {
     const a = this.audio,
       m = this.m;
-    const theme = document.documentElement.dataset.theme === "dark";
+    const looks = [icon("sun", 15), icon("moon", 15), icon("monitor", 15)];
     const d = pop(
       at,
-      line("麦克风", select("input", "麦克风")) +
-        line("扬声器", select("output", "扬声器")) +
-        line("模式", choices("mode", Number(a.echo), ["耳机通透", "外放防回声"])) +
-        line("回声消除", toggle("echo", a.echo, "回声消除")) +
-        line("降噪", choices("ns", Number(a.ns), ["关", "标准"])) +
-        line("说话", choices("ptt", Number(m.ptt), ["自动", "按住空格"])) +
-        line("门限", `<div class="gate"><i id="meter"></i>${slider("gate", "门限", a.threshold, 100)}</div>`) +
-        line("自动增益", toggle("agc", a.agc, "自动增益")) +
-        line("防爆限幅", toggle("limit", a.limit, "防爆限幅")) +
-        line("主题", choices("theme", Number(theme), ["浅色", "深色"])) +
-        `<form id="rename">${line("昵称", `<input class="edit" aria-label="昵称" maxlength="64" value="${esc(m.user.name)}" required><button class="act">保存</button>`)}</form>
-      <div class="line" style="justify-content:flex-end"><button class="act" id="out">退出会话</button></div>`,
-      "wide",
+      card(
+        m.user,
+        `<button class="rename" id="rename" aria-label="改名"><span class="cut">${esc(m.user.name)}</span>${icon("pencil-line", 13)}</button>`,
+        "",
+        rule +
+          line("麦克风", chooser("input", "麦克风"), "mic") +
+          line("扬声器", chooser("output", "扬声器"), "speaker") +
+          rule +
+          line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
+          line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
+          line("自动增益", toggle("agc", a.agc, "自动增益"), "trending-up") +
+          line("防爆音", toggle("limit", a.limit, "防爆音"), "chevrons-down-up") +
+          `<div class="not-phone">${line("说话", segments("ptt", "说话", Number(m.ptt), ["常开", "按住空格"]), "keyboard")}</div>` +
+          line(
+            "门限",
+            `<div class="gate"><i id="meter"></i>${slider("gate", "门限", a.threshold, 100)}</div>`,
+            "gauge",
+          ) +
+          rule +
+          line("主题", segments("theme", "主题", themes.indexOf(theme()), looks, ["浅色", "深色", "跟随系统"]), "sun-moon") +
+          `<button class="out" id="out">${icon("log-out", 14)}<span data-label>退出登录</span></button>`,
+      ),
+      "card wide",
     );
     if (!d) return;
-    $("#out", d).onclick = this.actions.logout;
-    $("#rename", d).onsubmit = (e) => {
-      e.preventDefault();
-      const value = $<HTMLInputElement>("#rename input", d).value.trim();
-      void this.api
-        .session(value)
-        .then(({ user }) => {
-          m.data.me = user;
-          const p = m.member(user.id);
-          if (p) Object.assign(p, user);
-          dismiss();
-          this.view.draw();
-        })
-        .catch(this.actions.fail);
+    this.view.tracks.bind();
+    const out = $("#out", d);
+    out.onclick = () => {
+      if (sure(out, "再次点击以退出")) this.actions.logout();
     };
+    const rename = $("#rename", d);
+    rename.onclick = () =>
+      this.naming(rename, m.user.name, "名字", (name) => {
+        void this.api
+          .session(name)
+          .then(({ user }) => {
+            m.data.me = user;
+            const p = m.member(user.id);
+            if (p) Object.assign(p, user);
+            $("span", rename).textContent = user.name;
+            this.view.draw();
+          })
+          .catch(this.actions.fail);
+      });
     const gate = $<HTMLInputElement>("#gate", d);
     gate.oninput = () => a.setGate(gate.valueAsNumber);
-    const syncMode = () => {
-      for (const opt of ["agc", "echo", "limit"] as const)
-        $(`[data-sw=${opt}]`, d).setAttribute("aria-checked", String(a[opt]));
-      for (const b of all("[data-pl=mode] button", d))
-        b.setAttribute("aria-checked", String(!a.agc && Number(b.dataset.index) === Number(a.echo)));
-    };
-    syncMode();
-    for (const opt of ["agc", "echo", "limit"] as const) {
-      $(`[data-sw=${opt}]`, d).onclick = () => {
-        if (opt === "limit") a.setLimit(!a.limit);
+    gate.onchange = () => this.keep();
+    for (const key of ["echo", "ns", "agc", "limit"] as const) {
+      const b = $(`[data-sw=${key}]`, d);
+      b.onclick = () => {
+        if (key === "limit") a.setLimit(!a.limit);
         else {
-          a[opt] = !a[opt];
+          a[key] = !a[key];
           void a.replaceMic();
         }
-        syncMode();
+        b.setAttribute("aria-checked", String(a[key]));
+        this.keep();
       };
     }
-    for (const group of all("[data-pl]", d)) {
-      group.onclick = (e) => {
-        const b = selectTarget(e);
-        if (!b) return;
-        const on = b.dataset.index === "1";
-        for (const x of all("button", group)) x.setAttribute("aria-checked", String(b === x));
-        switch (group.dataset.pl) {
-          case "theme": {
-            const value = on ? "dark" : "light";
-            document.documentElement.dataset.theme = value;
-            pref("theme", value);
-            this.view.tracks.bind();
-            break;
-          }
-          case "mode":
-            a.echo = on;
-            a.agc = false;
-            if (!on) {
-              gate.value = "0";
-              a.threshold = 0;
-            }
-            syncMode();
-            void a.replaceMic();
-            break;
-          case "ns":
-            a.ns = on;
-            void a.replaceMic();
-            break;
-          case "ptt":
-            this.actions.ptt(on);
-            break;
-        }
-      };
-    }
-    const input = $<HTMLSelectElement>("#input", d),
-      output = $<HTMLSelectElement>("#output", d);
-    this.devicesList([]);
+    this.segment($("[data-seg=ptt]", d), (i) => {
+      this.actions.ptt(i === 1);
+      this.keep();
+    });
+    this.segment($("[data-seg=theme]", d), (i) => {
+      setTheme(themes[i]);
+      this.view.tracks.bind();
+    });
+    const options = (kind: MediaDeviceKind): Option[] => {
+      const list = this.inputs.filter((i) => i.kind === kind && i.deviceId && i.deviceId !== "default");
+      return [
+        { value: "", label: "系统默认" },
+        ...list.map((i, n) => ({ value: i.deviceId, label: i.label || `设备 ${n + 1}` })),
+      ];
+    };
+    const output = $<HTMLButtonElement>("[data-choose=output]", d);
+    this.redraw = [
+      choose(
+        $("[data-choose=input]", d),
+        () => options("audioinput"),
+        () => a.device,
+        (id) => {
+          a.device = id;
+          this.keep();
+          void a.replaceMic();
+        },
+      ),
+      choose(
+        output,
+        () => options("audiooutput"),
+        () => a.output,
+        (id) =>
+          void a
+            .setOutput(id)
+            .then(() => this.keep())
+            .catch(this.actions.fail)
+            .finally(() => this.redraw.forEach((draw) => draw())),
+      ),
+    ];
+    output.disabled = !("setSinkId" in HTMLMediaElement.prototype);
     void navigator.mediaDevices
       ?.enumerateDevices()
       .then((list) => this.devicesList(list))
       .catch(() => {});
-    input.onchange = () => {
-      a.device = input.value;
-      void a.replaceMic();
-    };
-    output.onchange = () =>
-      void a.setOutput(output.value).catch((err) => {
-        output.value = a.output;
-        this.actions.fail(err);
-      });
   }
 
   devicesList(list: MediaDeviceInfo[]) {
-    const input = $<HTMLSelectElement>("#pop #input"),
-      output = $<HTMLSelectElement>("#pop #output");
-    if (!input || !output) return;
-    for (const el of [input, output]) el.replaceChildren(new Option("系统默认", ""));
-    for (const item of list) {
-      if (!item.deviceId || item.deviceId === "default" || item.kind === "videoinput") continue;
-      const el = item.kind === "audioinput" ? input : output;
-      el.add(new Option(item.label || "设备 " + el.options.length, item.deviceId));
-    }
-    input.value = this.audio.device;
-    output.value = this.audio.output;
-    input.disabled = !list.some((d) => d.kind === "audioinput");
-    output.disabled = !("setSinkId" in HTMLMediaElement.prototype);
+    this.inputs = list;
+    if ($("#pop [data-choose=input]")) this.redraw.forEach((draw) => draw());
   }
 }

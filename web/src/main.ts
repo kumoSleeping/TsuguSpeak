@@ -1,5 +1,5 @@
 import { api, can, Fault, subscribe, type Snapshot, type Settings } from "./api";
-import { $, dismiss, notice, phone } from "./ui";
+import { $, dismiss, notice, phone, sure } from "./ui";
 import { History } from "./history";
 import { Login } from "./login";
 import { Directory } from "./members";
@@ -9,7 +9,7 @@ import { Voice } from "./voice";
 import { Panels } from "./panels";
 import { gestures } from "./gestures";
 import { Updates } from "./updates";
-import { caps } from "./settings";
+import { bitrates } from "./settings";
 
 interface Bridge {
   Invoke?: (message: string) => void;
@@ -23,9 +23,14 @@ function painted() {
 requestAnimationFrame(painted);
 
 const m = new Model();
+// Drawn from what the tab kept until the server's first answer: seen, not yet used.
+let kept = m.restore();
 const history = new History(m, api, () => view.messages(), fail);
 const voice = new Voice(m, api, {
-  look,
+  look: (id) => {
+    // Found in its room again after a reload: the page is where it was.
+    if (!kept) look(id);
+  },
   fail,
   update: () => view.draw(),
   network: () => view.network(),
@@ -53,27 +58,35 @@ const panels = new Panels(m, view, voice.audio, api, {
   logout: () =>
     void api
       .logout()
-      .then(() => location.reload())
+      .then(restart)
       .catch(fail),
 });
 
 function fail(error: unknown) {
   if (error instanceof Fault && error.code === "unauthorized") {
-    if (!$("#app").hidden) {
-      voice.stop();
-      location.reload();
-    } else {
+    if (!$("#app").hidden) restart();
+    else {
       login.prompt();
     }
     return;
   }
-  notice(error instanceof Fault ? error.message : "连接失败，请重试");
-  if ($("#app").hidden && $("#session").hidden) $("#retry").hidden = false;
+  // Said in the field itself.
+  if (error instanceof Fault && error.code === "wrong_password") return;
+  notice(error instanceof Fault ? error.message : "连接失败");
+  if ($("#app").hidden && $("#session").hidden) $("#welcome").hidden = $("#retry").hidden = false;
+}
+
+/** Begin again as no one: nothing of this page is kept. */
+function restart() {
+  unsubscribe?.();
+  voice.stop();
+  m.data = undefined!;
+  location.reload();
 }
 
 function snapshot(state: Snapshot) {
   $("#welcome").hidden = true;
-  $("#app").hidden = false;
+  $("#app").hidden = $("#app").inert = false;
   const logs = m.data?.me.id === state.me.id ? m.data.logs : {};
   m.data = state;
   m.data.members ??= [];
@@ -81,6 +94,7 @@ function snapshot(state: Snapshot) {
   updates.snapshot();
   history.reset(logs);
   voice.sync(true);
+  kept = false;
   view.draw();
   history.load(m.view);
 }
@@ -89,10 +103,9 @@ let unsubscribe: (() => void) | undefined;
 async function start() {
   unsubscribe?.();
   $("#retry").hidden = true;
-  const button = $<HTMLButtonElement>("#session button");
-  button.disabled = true;
   try {
-    await api.me();
+    const user = await api.me();
+    if (m.data && user.id !== m.user.id) return restart();
     login.signedIn();
     unsubscribe = subscribe(
       (event) => {
@@ -142,10 +155,10 @@ async function start() {
             const { channel_id, by_name } = event.data;
             if (!channel_id) {
               voice.leave(true);
-              notice(`${by_name} 已将你移出频道`);
+              notice(`${by_name} 将你移出频道`);
             } else {
               void voice.join(channel_id, "", "", true);
-              notice(`${by_name} 已将你移至 ${m.channel(channel_id)?.name ?? "新频道"}`);
+              notice(`${by_name} 将你移至 ${m.channel(channel_id)?.name ?? "其他频道"}`);
             }
             return;
           }
@@ -158,16 +171,12 @@ async function start() {
       (ms) => {
         m.ms = ms;
         view.signal();
-        if (ms === null && !m.data) notice("连接中断，正在重试");
+        if (ms === null && !m.data) notice("连接中断，重试中");
       },
       async () => {
         try {
           const user = await api.me();
-          if (m.data && user.id !== m.user.id) {
-            unsubscribe?.();
-            voice.stop();
-            location.reload();
-          }
+          if (m.data && user.id !== m.user.id) restart();
         } catch (err) {
           if (err instanceof Fault && err.code === "unauthorized") {
             unsubscribe?.();
@@ -178,11 +187,15 @@ async function start() {
     );
   } catch (err) {
     fail(err);
-  } finally {
-    button.disabled = false;
+    if (!kept || !m.data) return;
+    // The page drawn is waiting for its server.
+    m.ms = null;
+    view.signal();
+    window.setTimeout(() => void start(), 2000);
   }
 }
 window.addEventListener("pagehide", () => {
+  m.save($("#app").classList.contains("in"));
   unsubscribe?.();
   voice.stop();
 });
@@ -267,7 +280,9 @@ function action(key: string, b: HTMLElement) {
       return panels.devices(b);
     case "set":
       if (!can(m.user, "admin")) return;
-      m.page = m.page ? "" : "net";
+      dismiss();
+      m.page = m.page ? "" : "members";
+      if (m.page && !phone.matches) void directory.refresh();
       $("#app").classList.remove("in");
       view.draw();
       if (m.page)
@@ -292,12 +307,15 @@ $("#app").onclick = (e) => {
   if (b.id === "add") return panels.add(b);
   if (d.page) return openPage(d.page);
   if (m.page === "members") return void directory.click(b);
-  if (m.page === "update") return updates.run(d.update ?? d.sw ?? "");
+  if (m.page === "update") {
+    if (d.update === "engine" && !sure(b, "通话会中断，确认重启")) return;
+    return updates.run(d.update ?? d.sw ?? "");
+  }
   if (m.page) {
     if (d.sw === "agent") return configure({ voice_agent_enabled: !m.settings.voice_agent_enabled });
     if (d.sw)
       return configure({ routes: m.settings.routes.map((r) => (r.id === d.sw ? { ...r, enabled: !r.enabled } : r)) });
-    if (d.index) return configure({ bitrate_cap_kbps: caps[+d.index] });
+    if (d.index) return configure({ bitrate_cap_kbps: bitrates[+d.index] });
     return;
   }
   if (d.cat) {
@@ -316,10 +334,6 @@ $("#app").oncontextmenu = (e) => {
   if (ch || cat) panels.menu(b, m.channel((ch || cat)!)!, e);
   if (who) panels.member(b, m.member(who)!);
 };
-$("#room").onchange = (e) => {
-  const el = e.target as HTMLSelectElement;
-  if (el.dataset.bind) m.bindings.set(el.dataset.bind, el.value);
-};
 $("#room").oninput = (e) => {
   const input = e.target as HTMLInputElement;
   if (input.id !== "txt") return;
@@ -333,7 +347,7 @@ $("#room").onsubmit = (e) => {
     id = m.view,
     value = input.value;
   if (!value.trim()) return;
-  if ([...value.trim()].length > 1000) return notice("消息不能超过 1000 字");
+  if ([...value.trim()].length > 1000) return notice("消息最多 1000 字");
   input.value = "";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.focus();
@@ -372,4 +386,11 @@ gestures({
     if (m.data && (m.room || !m.page)) voice.audio.unlock();
   },
 });
+if (kept) {
+  $("#app").inert = true;
+  $("#app").classList.toggle("in", m.inside);
+  $("#app").hidden = false;
+  view.draw();
+  view.messages(true);
+}
 login.start();

@@ -60,7 +60,7 @@ export class Updates {
       if (revision !== this.revision) return;
       if (error instanceof Fault && error.code === "unauthorized") return this.fail(error);
       if (!m.update?.error && m.update?.phase !== "restarting")
-        m.updateError = error instanceof Fault ? error.message : "请求失败，请重试";
+        m.updateError = error instanceof Fault ? error.message : "无法连接服务器";
     } finally {
       if (revision === this.revision) {
         m.updatePending = false;

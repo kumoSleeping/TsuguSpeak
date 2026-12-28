@@ -28,7 +28,7 @@ type Application struct {
 }
 
 type Queue struct {
-	Open     bool          `json:"open"`
+	Open     bool          `json:"open"` // Show live approval prompts. Requests always enter the queue.
 	Requests []Application `json:"requests"`
 }
 
@@ -62,15 +62,12 @@ func (s *SQLiteStore) Request(name, ip, device string, verifier []byte) (Applica
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Application{}, false, err
 	}
-	var open bool
 	var attempts, pending int
-	err = tx.QueryRow(`SELECT open, (SELECT count(*) FROM applications WHERE ip=? AND created_at>?),
- (SELECT count(*) FROM applications WHERE status='pending') FROM login_config`, ip, now.Add(-10*time.Minute).UnixMilli()).Scan(&open, &attempts, &pending)
+	err = tx.QueryRow(`SELECT
+ (SELECT count(*) FROM applications WHERE ip=? AND created_at>?),
+ (SELECT count(*) FROM applications WHERE status='pending')`, ip, now.Add(-10*time.Minute).UnixMilli()).Scan(&attempts, &pending)
 	if err != nil {
 		return Application{}, false, err
-	}
-	if !open {
-		return Application{}, false, fault.ApplicationsClosed
 	}
 	if attempts >= 3 {
 		return Application{}, false, fault.TooManyAttempts

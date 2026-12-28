@@ -68,7 +68,7 @@ func (s *SQLiteStore) migrate() error {
    CREATE UNIQUE INDEX device_session ON sessions(session_id);
    CREATE INDEX sessions_by_member ON sessions(user_id);
    CREATE TABLE login_config(id INTEGER PRIMARY KEY, open INTEGER NOT NULL, master_id TEXT REFERENCES users(id));
-   INSERT INTO login_config VALUES(1,1,NULL);
+   INSERT INTO login_config VALUES(1,0,NULL);
    CREATE TABLE applications(id TEXT PRIMARY KEY, name TEXT NOT NULL, verifier BLOB NOT NULL UNIQUE,
      ip TEXT NOT NULL, device TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
      expires_at INTEGER NOT NULL, user_id TEXT REFERENCES users(id));
@@ -82,7 +82,13 @@ func (s *SQLiteStore) migrate() error {
   `); err != nil {
 			return err
 		}
+		fallthrough
 	case 2:
+		// The old admission switch did not express consent to live prompts.
+		if _, err = tx.Exec(`UPDATE login_config SET open=0 WHERE open!=0; PRAGMA user_version=3;`); err != nil {
+			return err
+		}
+	case 3:
 	default:
 		return fmt.Errorf("unsupported database version %d", version)
 	}

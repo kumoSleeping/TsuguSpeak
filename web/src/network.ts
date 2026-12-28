@@ -76,7 +76,7 @@ export function metrics(network?: Network) {
   return [
     ["上行", display(network?.up, " kbps")],
     ["下行", display(network?.down, " kbps")],
-    ["接收丢包", display(network?.loss, "%")],
-    ["接收抖动", display(network?.jitter, " ms")],
+    ["丢包", display(network?.loss, "%")],
+    ["抖动", display(network?.jitter, " ms")],
   ];
 }

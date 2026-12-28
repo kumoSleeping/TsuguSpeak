@@ -24,6 +24,7 @@ export class Voice {
   private retries = 0;
   private restore = false;
   private joining = false;
+  private queued?: [string, string, string, boolean];
   private claiming = false;
   private previous?: Controls;
 
@@ -122,6 +123,7 @@ export class Voice {
   }
 
   stop() {
+    this.queued = undefined;
     this.resetMedia();
     this.slot = "";
     this.lease?.release();
@@ -129,6 +131,7 @@ export class Voice {
   }
 
   private passive() {
+    this.queued = undefined;
     this.resetMedia();
     this.lease.release();
     this.status(this.m.room ? "other" : "idle");
@@ -172,7 +175,15 @@ export class Voice {
     const me = m.member(m.user.id)!;
     m.controls = { mic: me.mic && !me.temp && !m.ptt && !m.room.afk, snd: me.snd, temp: false };
     this.set({});
-    this.reconnect();
+    this.drainJoin();
+    if (!this.joining) this.reconnect();
+  }
+
+  private drainJoin() {
+    if (!this.queued || this.joining || this.claiming) return;
+    const target = this.queued;
+    this.queued = undefined;
+    void this.join(...target);
   }
 
   reconnect() {
@@ -212,7 +223,7 @@ export class Voice {
     if (!ticket.livekit_url || !ticket.token) {
       prepared?.cancel();
       this.status("disabled");
-      notice("语音服务未开启，仍可聊天");
+      notice("语音服务未开启");
       return;
     }
     this.status("connecting");
@@ -223,10 +234,14 @@ export class Voice {
   async join(id: string, password = "", route = "", forced = false) {
     const m = this.m,
       c = m.channel(id);
-    if (!c || !can(m.user, "see", id) || this.joining || this.claiming) return;
+    if (!c || !can(m.user, "see", id)) return;
+    if (this.joining || this.claiming) {
+      this.queued = [id, password, route, forced];
+      return;
+    }
     if (m.media === "other") {
       if (m.room?.id === id) this.actions.look(id);
-      else if (!forced) notice("请先在此标签页接管通话");
+      else if (!forced) notice("通话在其他标签页");
       return;
     }
     if (this.slot === id && !route) {
@@ -240,10 +255,22 @@ export class Voice {
     this.joining = true;
     const revision = ++this.revision;
     const line = route || m.routeFor(c)?.id || "";
+    let closed = false;
     try {
       const held = await this.lease.claim();
       if (revision !== this.revision) return;
       if (!held) return this.passive();
+      // Transfer revokes the old media grant. Leave it cleanly first, unless
+      // admission still needs a password or the destination appears full.
+      if (
+        this.slot &&
+        (this.slot === id || ((!c.locked || can(m.user, "admin")) && m.participants(id).length < c.max_users))
+      ) {
+        clearTimeout(this.retry);
+        closed = true;
+        await this.audio.stop();
+        if (revision !== this.revision) return;
+      }
       const ticket = await this.api.join(id, password, line);
       if (revision !== this.revision) return;
       dismiss();
@@ -264,7 +291,7 @@ export class Voice {
     } catch (e) {
       if (revision !== this.revision) return;
       if (!this.slot) this.lease.release();
-      else if (m.media === "recovering" || m.media === "connecting") this.recover();
+      else if (!closed && (m.media === "recovering" || m.media === "connecting")) this.recover();
       if (e instanceof Fault && e.code === "wrong_password") {
         if (m.view !== id) this.actions.look(id);
         this.actions.password(id, !!password);
@@ -273,7 +300,11 @@ export class Voice {
       this.actions.fail(e);
     } finally {
       prepared?.cancel();
-      if (revision === this.revision) this.joining = false;
+      if (revision === this.revision) {
+        this.joining = false;
+        if (closed) this.reconnect();
+      }
+      this.drainJoin();
     }
   }
 
@@ -282,7 +313,7 @@ export class Voice {
       c = m.channel(to);
     if (!c || m.member(id)?.channel_id === to) return;
     if (id === m.user.id) return void this.join(to);
-    if (!can(m.user, c.locked ? "admin" : "member")) return notice("无权移动到该频道");
+    if (!can(m.user, c.locked ? "admin" : "member")) return notice("没有权限");
     void this.api.move(id, to).catch(this.actions.fail);
   }
 

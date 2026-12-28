@@ -11,6 +11,8 @@ import {
 } from "./api";
 import type { Network } from "./network";
 
+const keptKey = "tsuguspeak.page";
+
 export class Model {
   media: "idle" | "connecting" | "live" | "recovering" | "failed" | "disabled" | "other" = "idle";
   network?: Network;
@@ -18,9 +20,9 @@ export class Model {
   data!: Snapshot;
   queue?: Requests;
   accounts: Account[] = [];
-  alerts = false;
   directoryError = false;
   bindings = new Map<string, string>();
+  opened = new Set(["apply"]);
   initialBuild = "";
   update?: UpdateState;
   updatePending = false;
@@ -35,6 +37,43 @@ export class Model {
   get updateBusy() {
     const phase = this.update?.phase;
     return this.updatePending || phase === "checking" || phase === "downloading" || phase === "restarting";
+  }
+
+  // What this tab showed when it was reloaded, drawn again in its first frame: who and where, never
+  // more than the tab itself had. Gone with the tab.
+  inside = false;
+  save(inside: boolean) {
+    const { data, view, pane, page, route, ms, controls, queue, accounts, update } = this;
+    if (!data) return;
+    const kept = {
+      data: { ...data, logs: { [view]: this.logs } },
+      ...{ inside, view, pane, page, route, ms, queue, accounts, update },
+      controls: { ...controls, temp: false },
+      folded: [...this.folded],
+      opened: [...this.opened],
+      seen: [...this.seen],
+      drafts: [...this.drafts],
+    };
+    try {
+      sessionStorage.setItem(keptKey, JSON.stringify(kept));
+    } catch {}
+  }
+  restore() {
+    try {
+      const raw = sessionStorage.getItem(keptKey);
+      sessionStorage.removeItem(keptKey);
+      if (!raw) return false;
+      const { folded, opened, seen, drafts, ...rest } = JSON.parse(raw);
+      Object.assign(this, rest, {
+        folded: new Set(folded),
+        opened: new Set(opened),
+        seen: new Map(seen),
+        drafts: new Map(drafts),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   view = "";

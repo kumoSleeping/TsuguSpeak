@@ -4,6 +4,9 @@ import { $ } from "./ui";
 const pendingKey = "tsuguspeak.application";
 type Pending = { secret: string; id: string; name: string; expires_at: number };
 
+// The quiet waveform at the page's corner: the bars' heights.
+const wave = [5, 8, 13, 9, 17, 24, 15, 20, 11, 6, 4, 7, 14, 22, 16, 10, 18, 12, 7, 4];
+
 function base64url(data: Uint8Array) {
   return btoa(String.fromCharCode(...data))
     .replaceAll("+", "-")
@@ -37,7 +40,7 @@ export class Login {
     private api: typeof endpoints,
     private enter: () => void,
   ) {
-    this.form.insertAdjacentHTML("beforeend", '<p id="login-message" role="status"></p>');
+    $("#wave").innerHTML = wave.map((h, i) => `<i style="height:${h}px;animation-delay:${-i * 0.55}s"></i>`).join("");
     this.form.onsubmit = (e) => {
       e.preventDefault();
       void this.submit();
@@ -64,19 +67,26 @@ export class Login {
 
   prompt(message = "") {
     if (this.pending && !this.claim) return this.wait();
-    this.form.hidden = false;
-    $(".box", this.form).hidden = false;
-    $("h1", this.form).textContent = this.claim ? "认领 TsuguSpeak Master" : "申请登录 TsuguSpeak";
-    this.button.textContent = this.claim ? "认领 Master" : "申请登录";
-    this.button.disabled = false;
-    $("#login-message").textContent = message;
+    this.show(this.claim ? "首次登录" : "申请账号", this.claim ? "进入" : "申请", message);
     this.name.focus();
+  }
+
+  private show(title: string, action: string, message = "", waiting = false) {
+    $("#app").hidden = true;
+    $("#welcome").hidden = this.form.hidden = false;
+    $("h1", this.form).textContent = title;
+    this.name.readOnly = waiting;
+    this.button.disabled = waiting;
+    // Waiting is seen, not explained: five bars swaying where the key's word was.
+    if (waiting) this.button.innerHTML = '<span class="bars" role="img" aria-label="等待批准"><i></i><i></i><i></i><i></i><i></i></span>';
+    else this.button.textContent = action;
+    $("#login-message").textContent = message;
   }
 
   private async submit() {
     const name = this.name.value.trim();
     if (this.button.disabled || (this.pending && !this.claim)) return;
-    if (!name) return this.prompt("请填写昵称");
+    if (!name) return this.prompt("请填写名字");
     this.button.disabled = true;
     $("#login-message").textContent = "";
     try {
@@ -85,7 +95,7 @@ export class Login {
         this.signedIn();
         return this.enter();
       }
-      if (!crypto.subtle) return this.prompt("请用 HTTPS 打开页面再申请登录");
+      if (!crypto.subtle) return this.prompt("需要通过 HTTPS 打开");
       this.secret ??= base64url(crypto.getRandomValues(new Uint8Array(32)));
       // Ir hashes the encoded string, not the raw bytes.
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(this.secret));
@@ -94,22 +104,19 @@ export class Login {
       try {
         sessionStorage.setItem(pendingKey, JSON.stringify(this.pending));
       } catch {
-        return this.wait("浏览器未开启会话存储，请勿刷新页面");
+        return this.wait("浏览器禁用了存储，刷新后需重新申请");
       }
       this.wait();
     } catch (err) {
       if (err instanceof Fault && this.claim) this.claim = null;
-      const message = err instanceof Fault ? err.message : "提交失败，请重试";
+      const message = err instanceof Fault ? err.message : "无法连接服务器";
       this.prompt(message);
     }
   }
 
   private wait(message = "") {
-    this.form.hidden = false;
-    this.button.disabled = true;
-    $(".box", this.form).hidden = true;
-    $("h1", this.form).textContent = "等待管理成员批准";
-    $("#login-message").textContent = message || `${this.pending!.name}，请保留此标签页。批准后会自动进入。`;
+    this.name.value = this.pending!.name;
+    this.show("等待批准", "", message, true);
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => void this.poll(), 1000);
   }
@@ -124,17 +131,17 @@ export class Login {
         this.signedIn();
         return this.enter();
       }
-      if (status !== "pending") return this.end(status === "expired" ? "申请已过期，请重新申请" : "申请未通过");
-      $("#login-message").textContent = `${pending.name}，请保留此标签页。批准后会自动进入。`;
+      if (status !== "pending") return this.end(status === "expired" ? "申请已过期" : "申请已拒绝");
+      $("#login-message").textContent = "";
     } catch (err) {
       if (
         err instanceof Fault &&
         ["expired", "not_found", "unauthorized", "invalid_request", "no_permission"].includes(err.code)
       ) {
-        return this.end("申请已失效，请重新申请");
+        return this.end("申请已过期");
       }
-      if (Date.now() > pending.expires_at) return this.end("申请已过期，请重新申请");
-      $("#login-message").textContent = "暂时无法查询审批结果，正在重试";
+      if (Date.now() > pending.expires_at) return this.end("申请已过期");
+      $("#login-message").textContent = "连接中断，重试中";
       delay = 5000;
     }
     this.timer = window.setTimeout(() => void this.poll(), delay);

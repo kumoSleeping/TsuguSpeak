@@ -66,7 +66,7 @@ func TestLoginRequiredAndOneTimeApproval(t *testing.T) {
 	raw := owner.call("internal/auth.requests", nil, "", 200)
 	var list store.Queue
 	decode(t, raw, &list)
-	if !list.Open || len(list.Requests) != 1 || list.Requests[0].Device == "" || list.Requests[0].IP == "" || bytes.Contains(raw, []byte(verifier)) {
+	if list.Open || len(list.Requests) != 1 || list.Requests[0].Device == "" || list.Requests[0].IP == "" || bytes.Contains(raw, []byte(verifier)) {
 		t.Fatal("unexpected queue")
 	}
 	poll := obj{"id": a.ID, "secret": secret}
@@ -113,21 +113,26 @@ func TestMasterAndAdminBoundaries(t *testing.T) {
 	other.failure("internal/members", nil, 403, "no_permission")
 }
 
-func TestGateAndClientLimit(t *testing.T) {
+func TestPromptsDoNotGateOrResetApplications(t *testing.T) {
 	f := setup(t)
 	master := f.claim()
-	master.call("internal/auth.gate", obj{"open": false}, "", 200)
-	_, v := proof()
-	f.browser().failure("internal/auth.apply", obj{"name": "test", "verifier": v}, 403, "applications_closed")
-	master.call("internal/auth.gate", obj{"open": true}, "", 200)
-	for range 3 {
+	for i, open := range []bool{false, true, false} {
+		if i > 0 {
+			master.call("internal/auth.gate", obj{"open": open}, "", 200)
+		}
 		c := f.browser()
 		id, secret := c.apply("test")
+		var queue store.Queue
+		decode(t, master.call("internal/auth.requests", nil, "", 200), &queue)
+		if queue.Open != open || len(queue.Requests) != 1 || queue.Requests[0].ID != id {
+			t.Fatalf("prompts=%v: unexpected queue %+v", open, queue)
+		}
 		master.call("internal/auth.approve", obj{"id": id, "allow": false}, "", 200)
 		if !bytes.Contains(c.call("internal/auth.poll", obj{"id": id, "secret": secret}, "", 200), []byte("rejected")) {
 			t.Fatal("rejection not returned")
 		}
 	}
+	_, v := proof()
 	f.browser().failure("internal/auth.apply", obj{"name": "test", "verifier": v}, 429, "too_many")
 }
 

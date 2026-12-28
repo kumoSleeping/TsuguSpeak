@@ -1,6 +1,8 @@
 import { can, type Account, type LoginRequest, type api as endpoints } from "./api";
+import { icon } from "./icon";
 import type { Model } from "./model";
-import { $, dismiss, esc, face, pop, pref, toggle } from "./ui";
+import { block, field, settle } from "./settings";
+import { $, chooser, dismiss, esc, face, list, pop, sure, toggle, type Option } from "./ui";
 
 const date = (time: number) =>
   new Date(time).toLocaleString("zh-CN", {
@@ -10,57 +12,81 @@ const date = (time: number) =>
     minute: "2-digit",
     hour12: false,
   });
-const switchRow = (text: string, key: string, on: boolean) => `<div class="sr">${text}${toggle(key, on, text)}</div>`;
+const device = (name: string) => esc(name.replace("Macintosh", "macOS") || "未知设备");
+const disc = (name: string) =>
+  `<span class="disc">${icon(/iPhone|iPad|Android/.test(name) ? "smartphone" : "laptop", 18)}</span>`;
 
-function applicant(r: LoginRequest) {
-  return `<span class="member-label"><strong class="cut">${esc(r.name)}</strong><span class="cut">${esc(r.device || "未知设备")}　${esc(r.ip)}　${date(r.created_at)}</span></span>`;
+/** Ir's FoldCard. end: a control over its head's right end; no body: nothing to open. */
+function fold(m: Model, id: string, head: string, body: string, end = "") {
+  const open = !!body && m.opened.has(id);
+  return `<div class="fold${open ? " on" : ""}" data-fold="${esc(id)}">
+    <button class="fold-h" aria-expanded="${open}"${body ? "" : " disabled"}>${head}${body ? `<span class="chev">${icon("chevron-right", 14)}</span>` : ""}</button>${end}
+    <div class="fold-b"><div>${body}</div></div></div>`;
 }
+const words = (name: string, sub: string) =>
+  `<span class="two"><span class="cut">${name}</span><span class="cut xs num">${sub}</span></span>`;
 
-function buttons(r: LoginRequest) {
-  return `<span class="v"><button class="act" data-deny="${esc(r.id)}">拒绝</button><button class="solid" data-allow="${esc(r.id)}">批准</button></span>`;
+// An approved application is a new member, or one more device of a member.
+function identities(m: Model): Option[] {
+  const own = m.accounts.filter((a) => !a.admin || m.user.master || a.id === m.user.id);
+  const twice = (name: string) => own.filter((a) => a.name === name).length > 1;
+  return [
+    { value: "", label: "新成员" },
+    ...own.map((a) => ({
+      value: a.id,
+      label: a.name,
+      hint: twice(a.name) ? a.id.slice(-4) : a.master ? "Master" : a.admin ? "管理员" : "",
+    })),
+  ];
 }
 
 function application(r: LoginRequest, m: Model) {
-  const choices = m.accounts.filter((a) => !a.admin || m.user.master || a.id === m.user.id);
-  return `<div class="request-row" data-request="${esc(r.id)}">
-    <div class="sr">${applicant(r)}${buttons(r)}</div>
-    ${
-      choices.length
-        ? `<select aria-label="批准后的身份" data-bind="${esc(r.id)}">
-      <option value="">新建普通成员</option>${choices.map((a) => `<option value="${esc(a.id)}"${m.bindings.get(r.id) === a.id ? " selected" : ""}>添加设备至 ${esc(a.name)}　${a.master ? "Master　" : a.admin ? "管理成员　" : ""}${esc(a.id)}</option>`).join("")}</select>`
-        : ""
-    }
-    </div>`;
+  const open = !!m.queue?.open,
+    options = identities(m);
+  const picked = options.find((o) => o.value === (m.bindings.get(r.id) ?? "")) ?? options[0];
+  return `<div class="request-row" data-request="${esc(r.id)}">${face(r.id, r.id)}${words(esc(r.name), `${device(r.device)}　${date(r.created_at)}`)}
+    <span class="v">${open && options.length > 1 ? chooser(r.id, "批准为", picked.label) : ""}
+    <button class="act" data-deny="${esc(r.id)}">${open ? "拒绝" : "删除"}</button><button class="act go" data-allow="${esc(r.id)}"${open ? "" : " disabled"}>批准</button></span></div>`;
 }
 
 function account(a: Account, m: Model) {
-  const own = m.user.id === a.id;
-  const label = a.master ? "Master" : a.admin ? "管理成员" : "";
-  const role = m.user.master && !a.master && !own ? toggle("role", !!a.admin, "管理权限 " + a.name) : "";
-  return `<div data-account="${esc(a.id)}">
-    <div class="sr">${face(a.id, a.seed ?? a.id)}<span class="member-label"><strong class="cut">${esc(a.name)}${own ? "　自己" : ""}</strong><span class="cut">${esc(a.id)}</span></span>
-    <span class="v">${label ? `<span class="tag">${label}</span>` : role ? "管理权限" : ""}${role}</span></div>
-    ${(a.sessions ?? [])
-      .map(
-        (s) => `<div class="sr device-row">
-      <span class="member-label"><span class="cut">${esc(s.device || "未知设备")}</span>
-      <span class="cut">${s.last_seen ? "最近使用 " + date(s.last_seen) : "登录于 " + date(s.created_at)}</span></span>
-      <span class="v">${s.current ? "当前设备" : !a.master || own ? `<button class="act" data-revoke="${esc(s.id)}">踢下线</button>` : ""}</span></div>`,
-      )
-      .join("")}
-    </div>`;
+  const own = m.user.id === a.id,
+    sessions = a.sessions ?? [];
+  const label = a.master ? "Master" : a.admin ? "管理员" : "";
+  const role =
+    m.user.master && !a.master && !own ? field("设为管理员", toggle("role", !!a.admin, "设为管理员 " + a.name)) : "";
+  return `<div data-account="${esc(a.id)}">${fold(
+    m,
+    a.id,
+    face(a.id, a.seed ?? a.id) +
+      words(esc(a.name), sessions.length ? `${sessions.length} 台设备` : "未登录") +
+      (label ? `<span class="tag">${label}</span>` : ""),
+    role +
+      sessions
+        .map(
+          (s) => `<div class="device-row">${disc(s.device)}${words(device(s.device), date(s.last_seen || s.created_at))}
+      <span class="v">${s.current ? "当前设备" : !a.master || own ? `<button class="act" data-revoke="${esc(s.id)}">删除</button>` : ""}</span></div>`,
+        )
+        .join(""),
+  )}</div>`;
 }
 
 export function membersPage(m: Model) {
-  return `<section class="sec" id="requests">
-    ${m.queue ? switchRow("暂停接收新申请", "pause", !m.queue.open) : ""}
-    ${switchRow("新申请实时弹窗", "alerts", m.alerts)}
-    <h2>待审批　${m.queue?.requests.length ?? "—"}</h2>
-    ${m.queue?.requests.map((r) => application(r, m)).join("") ?? ""}
-    ${m.directoryError ? '<button class="act" data-sw="retry">重新加载</button>' : ""}
-  </section><section class="sec" id="accounts"><h2>成员与设备　${m.accounts.length}</h2>
-    ${m.accounts.map((a) => account(a, m)).join("")}
-  </section>`;
+  const q = m.queue;
+  const apply = fold(
+    m,
+    "apply",
+    `<span class="disc">${icon("user-plus", 18)}</span>` +
+      words("允许申请", q?.requests.length ? `${q.requests.length} 个申请` : "无申请"),
+    q?.requests.map((r) => application(r, m)).join("") ?? "",
+    toggle("apply", !!q?.open, "允许申请", !q),
+  );
+  const failed = m.directoryError ? field("读取失败", '<button class="act" data-sw="retry">重试</button>') : "";
+  const own = [...m.accounts].sort((a, b) => Number(b.id === m.user.id) - Number(a.id === m.user.id));
+  return (
+    `<div id="requests">${block(failed + apply)}</div>` +
+    `<div id="accounts">${m.accounts.length ? block(own.map((a) => account(a, m)).join(""), "成员", String(m.accounts.length)) : ""}</div>`
+  );
 }
 
 export class Directory {
@@ -74,25 +100,20 @@ export class Directory {
     private fail: (error: unknown) => void,
   ) {}
 
-  private get preference() {
-    return "alerts." + this.m.user.id;
-  }
-
   reset() {
     const m = this.m;
     clearTimeout(this.timer);
     this.memberVersion++;
     this.queueVersion++;
     m.bindings.clear();
-    m.queue = undefined;
-    m.accounts = [];
     m.directoryError = false;
+    // What is known stays drawn while it is asked for again.
     if (!can(m.user, "admin")) {
-      m.alerts = false;
+      m.queue = undefined;
+      m.accounts = [];
       if ($("#pop .review")) dismiss();
       return;
     }
-    m.alerts = pref(this.preference) === "1";
     void this.loadQueue();
     void this.refresh();
   }
@@ -160,12 +181,19 @@ export class Directory {
       else m.bindings.delete(r.id);
       this.expire();
     } else void this.loadQueue();
-    if (!added || !m.alerts || $("#pop")) return;
+    if (added) this.ask(r);
+  }
+
+  // While applications are taken, a new one asks at once.
+  private ask(r: LoginRequest) {
+    if (!this.m.queue?.open || $("#pop")) return;
     const at = $("#app.in .bar") ?? $("#gear");
     const panel = pop(
       at,
-      `<div class="review" data-request="${esc(r.id)}"><div class="sm">申请登录</div>${applicant(r)}<div class="sr">${buttons(r)}</div></div>`,
-      "wide",
+      `<div class="review" data-request="${esc(r.id)}"><div class="review-h"><b class="cut">${esc(r.name)}</b>${face(r.id, r.id)}</div>
+      <p>申请加入　${device(r.device)}</p>
+      <div class="pair"><button data-deny="${esc(r.id)}">拒绝</button><button class="go" data-allow="${esc(r.id)}">批准</button></div></div>`,
+      "pad",
     );
     if (panel)
       panel.onclick = (e) => {
@@ -174,20 +202,29 @@ export class Directory {
       };
   }
 
+  private toggleFold(b: HTMLElement, id: string) {
+    const open = !this.m.opened.delete(id);
+    if (open) this.m.opened.add(id);
+    b.parentElement!.classList.toggle("on", open);
+    b.setAttribute("aria-expanded", String(open));
+    settle(this.m);
+  }
+
   async click(b: HTMLButtonElement) {
     const m = this.m,
       d = b.dataset;
     if (!can(m.user, "admin")) return;
+    if (b.matches(".fold-h")) return this.toggleFold(b, b.parentElement!.dataset.fold!);
+    if (d.choose)
+      return list(b, identities(m), m.bindings.get(d.choose) ?? "", (id) => {
+        m.bindings.set(d.choose!, id);
+        this.draw();
+      });
+    if (d.revoke && !sure(b, "确认删除")) return;
     b.disabled = true;
     try {
       if (d.sw === "retry") return this.reset();
-      if (d.sw === "alerts") {
-        m.alerts = !m.alerts;
-        pref(this.preference, m.alerts ? "1" : "0");
-        this.draw();
-        return;
-      }
-      if (d.sw === "pause" && m.queue) {
+      if (d.sw === "apply" && m.queue) {
         const open = !m.queue.open;
         await this.api.gate(open);
         this.gate(open);
@@ -195,29 +232,19 @@ export class Directory {
       }
       const id = d.allow || d.deny;
       if (id) {
+        const review = !!b.closest(".review");
         const application = m.queue?.requests.find((r) => r.id === id);
-        const bound = d.allow && !b.closest(".review") ? m.bindings.get(id) || undefined : undefined;
-        await this.api.approve(id, !!d.allow, bound);
+        await this.api.approve(id, !!d.allow, (d.allow && !review && m.bindings.get(id)) || undefined);
         if (application) this.request(application);
-        else if (b.closest(".review")) dismiss();
+        else if (review) dismiss();
+        const next = m.queue?.requests.at(-1);
+        if (review && next) this.ask(next);
         return;
       }
       const target = b.closest<HTMLElement>("[data-account]")?.dataset.account;
       if (!target) return;
-      if (d.sw === "role" && m.user.master) {
-        await this.api.role(target, b.getAttribute("aria-checked") !== "true");
-      } else if (d.revoke) {
-        if (!b.classList.contains("sure")) {
-          b.classList.add("sure");
-          b.textContent = "确认踢下线";
-          window.setTimeout(() => {
-            b.classList.remove("sure");
-            b.textContent = "踢下线";
-          }, 4000);
-          return;
-        }
-        await this.api.revoke(target, d.revoke);
-      }
+      if (d.sw === "role" && m.user.master) await this.api.role(target, b.getAttribute("aria-checked") !== "true");
+      else if (d.revoke) await this.api.revoke(target, d.revoke);
       void this.refresh();
     } catch (err) {
       this.fail(err);

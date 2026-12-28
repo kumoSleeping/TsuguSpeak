@@ -43,7 +43,7 @@ export class Tracks {
   }
 
   bind() {
-    this.labels = all("#me .face,#tree .face,.tr .face,.live .face,.card-h .face,.talk");
+    this.labels = all("#me .face,#tree .face,.tr .face,.live .face,.card-f .face,.talk");
     this.canvases = all<HTMLCanvasElement>("[data-cv]");
     const s = getComputedStyle(document.documentElement);
     this.colors = {
