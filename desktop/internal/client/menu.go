@@ -57,6 +57,7 @@ func (d *desktop) menus() {
 			d.chooser("")
 			d.show()
 		}))
+		items = append(items, d.networkMenu())
 		if d.current != "" {
 			items = append(items, item("在浏览器中打开", "", func() { openLink(d.current) }))
 		}

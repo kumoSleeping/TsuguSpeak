@@ -15,13 +15,21 @@ func enableAudio(window uintptr) {
 	}
 }
 
-var webkit = sync.OnceValue(func() func(uintptr) {
+var webkitLib = sync.OnceValue(func() uintptr {
 	lib, err := purego.Dlopen("libwebkit2gtk-4.1.so.0", purego.RTLD_LAZY)
 	if err != nil {
 		lib, err = purego.Dlopen("libwebkit2gtk-4.0.so.37", purego.RTLD_LAZY)
 		if err != nil {
-			return nil
+			return 0
 		}
+	}
+	return lib
+})
+
+var webkit = sync.OnceValue(func() func(uintptr) {
+	lib := webkitLib()
+	if lib == 0 {
+		return nil
 	}
 	var containerType, viewType func() uintptr
 	var isA func(uintptr, uintptr) int32
@@ -39,7 +47,6 @@ var webkit = sync.OnceValue(func() func(uintptr) {
 		fn, err := purego.Dlsym(lib, symbol)
 		if err != nil {
 			log.Printf("WebKitGTK: %v", err)
-			purego.Dlclose(lib)
 			return nil
 		}
 		purego.RegisterFunc(to, fn)

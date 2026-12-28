@@ -24,7 +24,7 @@ var remoteScript string
 
 const (
 	name  = "TsuguSpeak"
-	paper = "light-dark(#fafafa, #19191b)"
+	paper = "light-dark(#fdfdfd, #121212)"
 )
 
 // The launcher is the only page with native bindings. Each server runs in
@@ -33,6 +33,9 @@ var homeState = mygo.NewEvent[status]("bookmarks")
 var mic = mygo.NewEvent[hotkey.Action]("mic")
 
 type status struct {
+	Network networkState
+	Home    bool
+	Current string
 	Servers []string
 	Pending string
 	Error   string
@@ -48,6 +51,7 @@ type request struct {
 
 // All desktop state belongs to the application thread.
 type desktop struct {
+	network              network
 	win                  *mygo.Window
 	tray                 *mygo.Tray
 	home, shown, holding *mygo.WebView
@@ -74,6 +78,7 @@ func Run(args []string, keys hotkey.Service) error {
 		log.Printf("read bookmarks: %v", err)
 	}
 	d := &desktop{bookmarks: book, pages: make(map[string]*mygo.WebView)}
+	d.setupNetwork(dir)
 	front, err := fs.Sub(assets, "home")
 	if err != nil {
 		return err
@@ -96,12 +101,21 @@ func Run(args []string, keys hotkey.Service) error {
 			d.show()
 		}
 	})
-	app.OnBeforeQuit(func(*mygo.QuitEvent) { d.quitting = true })
+	app.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		// Do not race exit cleanup against a pending DNS lookup or OS prompt.
+		if d.status.Network.Busy && !e.SessionEnding {
+			e.PreventDefault()
+			d.network.quitWhenIdle = true
+			return
+		}
+		d.quitting = true
+	})
 	app.OnQuitCanceled(func() { d.quitting = false })
 	app.OnWillQuit(func(*mygo.QuitEvent) {
 		if d.pending != nil {
 			d.pending.cancel()
 		}
+		d.clearOnQuit()
 		keys.Close()
 		if d.tray != nil {
 			d.tray.Destroy()
@@ -113,10 +127,17 @@ func Run(args []string, keys hotkey.Service) error {
 			d.status.Toggle, d.status.Hold = toggle, hold
 			d.publish()
 		})
-		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-			d.open(args[0])
-		} else if len(book.list) > 0 {
-			d.open(book.list[0])
+		connect := func() {
+			if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+				d.open(args[0])
+			} else if len(book.list) > 0 {
+				d.open(book.list[0])
+			}
+		}
+		if d.network.routes.Pending() {
+			d.route("", "", connect)
+		} else {
+			connect()
 		}
 	})
 	return app.Run()
@@ -144,6 +165,7 @@ func (d *desktop) start() {
 		log.Fatal(err)
 	}
 	d.home = home
+	d.status.Network.Policy = webProxy(d.status.Network.Direct, false)
 	p := home.Page()
 	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
@@ -189,6 +211,8 @@ func (d *desktop) publish() {
 	if d.home == nil || d.quitting {
 		return
 	}
+	d.status.Home = d.shown == d.home
+	d.status.Current = d.current
 	d.status.Servers = d.bookmarks.list
 	d.status.Pending = ""
 	if d.pending != nil {
@@ -215,10 +239,17 @@ func (d *desktop) chooser(msg string) {
 }
 
 func (d *desktop) open(raw string) {
+	if d.status.Network.Busy {
+		return
+	}
 	d.cancel()
 	origin, err := address(raw)
 	if err != nil {
 		d.chooser(err.Error())
+		return
+	}
+	if pinned := d.status.Network.RouteOrigin; pinned != "" && pinned != origin {
+		d.route("", "", func() { d.open(origin) })
 		return
 	}
 	if view := d.pages[origin]; view != nil {
@@ -240,8 +271,9 @@ func (d *desktop) open(raw string) {
 			})
 		}
 	})
+	direct := d.status.Network.Direct
 	go func() {
-		err := check(ctx, origin)
+		err := check(ctx, origin, direct)
 		mygo.RunOnMain(func() {
 			if d.pending != r || d.quitting {
 				return
@@ -277,10 +309,15 @@ func (d *desktop) retireIdle(origin string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		idle, err := v.Page().EvalContext(ctx, `!!document.querySelector("#me > [data-do=audio].key, #welcome:not([hidden]) #session:not([hidden])") && !document.querySelector("#me [data-do=leave]")`)
+		// The footer action changes in settings. A call owned by a
+		// different tab shows the handoff action instead of Leave.
+		idle, err := v.Page().EvalContext(ctx, `
+			!!document.querySelector("#me > [data-do=audio], #me > #self[data-do=set], #welcome:not([hidden]) #session:not([hidden])")
+			&& !document.querySelector("#me [data-do=leave], #me [data-do=take]")`)
 		if err == nil && idle == true {
 			mygo.RunOnMain(func() {
-				if d.pages[origin] == v && d.current != origin && !d.quitting && d.holding != v && !v.Page().IsAudible() {
+				if d.pages[origin] == v && d.current != origin && !d.quitting && d.holding != v &&
+					!v.Page().IsAudible() && v.Page().CaptureState(mygo.CaptureMicrophone) == mygo.CaptureNone {
 					delete(d.pages, origin)
 					v.Destroy()
 					d.menus()
@@ -328,6 +365,8 @@ func (l *launcher) Action(ctx context.Context, action, raw string) error {
 			d.open(raw)
 		case "cancel":
 			d.chooser("")
+		case "direct", "system":
+			d.setDirect(action == "direct")
 		case "forget":
 			if slices.Contains(d.bookmarks.list, raw) {
 				d.remember(raw, false)

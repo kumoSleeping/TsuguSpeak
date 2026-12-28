@@ -23,14 +23,14 @@ func TestServerSelection(t *testing.T) {
 	if err != nil || origin != s.URL {
 		t.Fatalf("local address: %q, %v", origin, err)
 	}
-	if err = check(t.Context(), origin); err != nil {
+	if err = check(t.Context(), origin, false); err != nil {
 		t.Fatal(err)
 	}
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.URL+"/_ir/health", http.StatusFound)
 	}))
 	defer other.Close()
-	if err = check(t.Context(), other.URL); err == nil {
+	if err = check(t.Context(), other.URL, true); err == nil {
 		t.Fatal("a redirect did not check the selected server")
 	}
 }

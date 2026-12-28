@@ -14,11 +14,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/netproxy"
 )
 
 const recentLimit = 8
 
-var errAddress = errors.New("请输入服务器地址，例如 https://voice.example.com")
+var errAddress = errors.New("地址无效")
 
 // A bookmark names the origin used by the web client for all of its API calls.
 func address(raw string) (string, error) {
@@ -58,23 +60,33 @@ func address(raw string) (string, error) {
 	return u.Scheme + "://" + host, nil
 }
 
-func check(ctx context.Context, origin string) error {
+var directHTTP = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}()
+
+func check(ctx context.Context, origin string, direct bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/_ir/health", nil)
 	if err != nil {
 		return err
 	}
-	c := http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	transport := directHTTP
+	if !direct {
+		transport = netproxy.Transport()
+	}
+	c := http.Client{Transport: transport, Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	res, err := c.Do(req)
 	if err != nil {
-		return errors.New("无法连接，请检查服务器地址或网络")
+		return errors.New("无法连接服务器")
 	}
 	defer res.Body.Close()
 	var health struct{ OK bool }
 	b, err := io.ReadAll(io.LimitReader(res.Body, 4097))
 	if res.StatusCode != http.StatusOK || err != nil || len(b) > 4096 || json.Unmarshal(b, &health) != nil || !health.OK {
-		return errors.New("服务器未就绪，请检查地址和协议")
+		return errors.New("服务器未就绪")
 	}
 	return nil
 }
@@ -117,21 +129,25 @@ func (b *bookmarks) update(origin string, keep bool) error {
 	if slices.Equal(b.list, next) {
 		return nil
 	}
-	f, err := os.CreateTemp(filepath.Dir(b.file), ".servers-*")
+	if err := saveJSON(b.file, next); err != nil {
+		return err
+	}
+	b.list = next
+	return nil
+}
+
+func saveJSON(path string, value any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(next)
+	err = json.NewEncoder(f).Encode(value)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), b.file); err != nil {
-		return err
-	}
-	b.list = next
-	return nil
+	return os.Rename(f.Name(), path)
 }
