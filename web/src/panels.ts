@@ -46,7 +46,7 @@ type Actions = {
 };
 
 // What is kept on this device of the sound settings.
-const kept = ["device", "output", "ns", "agc", "echo", "limit", "threshold"] as const;
+const kept = ["device", "output", "ns", "agc", "echo", "balance", "limit", "threshold"] as const;
 
 export class Panels {
   private redraw: (() => void)[] = [];
@@ -61,8 +61,8 @@ export class Panels {
   ) {
     try {
       const saved = JSON.parse(pref("audio") ?? "{}");
-      for (const key of kept)
-        if (typeof saved[key] === typeof audio[key]) Object.assign(audio, { [key]: saved[key] });
+      for (const key of kept) if (typeof saved[key] === typeof audio[key]) Object.assign(audio, { [key]: saved[key] });
+      if (!window.AudioWorkletNode) audio.balance = false;
       m.ptt = saved.ptt === true;
     } catch {}
   }
@@ -231,7 +231,8 @@ export class Panels {
     const name = voice ? "频道名" : "分类名";
     let fields = line("名字", field("title", name, c?.name, 'maxlength="64" required'));
     if (voice) {
-      fields += line("分类", chooser("category", "分类")) + line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
+      fields +=
+        line("分类", chooser("category", "分类")) + line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
       if (admin)
         fields +=
           line("上限", field("max", "上限", c?.max_users ?? 12, 'type="number" min="1" required')) +
@@ -396,7 +397,8 @@ export class Panels {
           line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
           line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
           line("自动增益", toggle("agc", a.agc, "自动增益"), "trending-up") +
-          line("防爆音", toggle("limit", a.limit, "防爆音"), "chevrons-down-up") +
+          line("自动音量平衡", toggle("balance", a.balance, "自动音量平衡", !window.AudioWorkletNode), "volume-2") +
+          line("防爆音", toggle("limit", a.balance || a.limit, "防爆音", a.balance), "chevrons-down-up") +
           `<div class="not-phone">${line("说话", segments("ptt", "说话", Number(m.ptt), ["常开", "按住空格"]), "keyboard")}</div>` +
           line(
             "门限",
@@ -404,7 +406,11 @@ export class Panels {
             "gauge",
           ) +
           rule +
-          line("主题", segments("theme", "主题", themes.indexOf(theme()), looks, ["浅色", "深色", "跟随系统"]), "sun-moon") +
+          line(
+            "主题",
+            segments("theme", "主题", themes.indexOf(theme()), looks, ["浅色", "深色", "跟随系统"]),
+            "sun-moon",
+          ) +
           `<button class="out" id="out">${icon("log-out", 14)}<span data-label>退出登录</span></button>`,
       ),
       "card wide",
@@ -432,6 +438,20 @@ export class Panels {
     const gate = $<HTMLInputElement>("#gate", d);
     gate.oninput = () => a.setGate(gate.valueAsNumber);
     gate.onchange = () => this.keep();
+    const balance = $<HTMLButtonElement>("[data-sw=balance]", d);
+    const limit = $<HTMLButtonElement>("[data-sw=limit]", d);
+    const syncLimit = () => {
+      limit.disabled = a.balance;
+      limit.setAttribute("aria-checked", String(a.balance || a.limit));
+      limit.title = a.balance ? "自动音量平衡已包含防爆音" : "";
+    };
+    syncLimit();
+    balance.onclick = () => {
+      a.setBalance(!a.balance);
+      balance.setAttribute("aria-checked", String(a.balance));
+      syncLimit();
+      this.keep();
+    };
     for (const key of ["echo", "ns", "agc", "limit"] as const) {
       const b = $(`[data-sw=${key}]`, d);
       b.onclick = () => {

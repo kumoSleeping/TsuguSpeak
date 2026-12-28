@@ -113,6 +113,7 @@ export class AudioEngine {
   agc = false;
   echo = true;
   limit = false;
+  balance = false;
   threshold = 0;
 
   constructor(
@@ -312,7 +313,12 @@ export class AudioEngine {
     const ctx = this.ctx!,
       stream = new MediaStream([track]);
     const source = ctx.createMediaStreamSource(stream);
-    const playback = new Playback(source, () => this.playback(true));
+    const playback = new Playback(
+      source,
+      id,
+      () => this.playback(true),
+      () => this.warn("自动音量平衡暂不可用，已恢复手动音量"),
+    );
     this.remotes.set(id, { source, playback, meter: new Meter(source), track });
     if (this.output) void playback.setOutput(this.output).catch(() => this.warn("扬声器不可用"));
     this.apply(id);
@@ -320,8 +326,13 @@ export class AudioEngine {
 
   private apply(id: string) {
     const { volume, hush } = this.get(id);
-    this.remotes.get(id)?.playback.mix(volume, !this.snd || hush, this.limit);
+    this.remotes.get(id)?.playback.mix(volume, !this.snd || hush, this.limit, this.balance);
   }
+  setBalance(enabled: boolean) {
+    this.balance = enabled;
+    for (const id of this.remotes.keys()) this.apply(id);
+  }
+
   setLimit(enabled: boolean) {
     this.limit = enabled;
     for (const id of this.remotes.keys()) this.apply(id);

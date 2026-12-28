@@ -1,21 +1,32 @@
+type Mode = "direct" | "limit" | "balance";
+
 type Effect = {
+  mode: Exclude<Mode, "direct">;
   element: HTMLAudioElement;
-  gain: GainNode;
   output: MediaStreamAudioDestinationNode;
-  ready: boolean;
+  input: AudioNode;
+  setVolume: (volume: number) => void;
+  close: () => void;
 };
 
 export class Playback {
-  // Leave the WebRTC track attached for its whole lifetime, even when it
-  // becomes the muted decoder behind the optional processing path.
+  // The native element stays attached even when it is the muted WebRTC decoder.
   readonly element = new Audio();
-  private effect?: Effect;
+  private active?: Effect;
+  private pending?: Effect;
+  private mode: Mode = "direct";
+  private revision = 0;
+  private bypass = false;
+  private volume = 100;
   private muted = false;
+  private limited = false;
   private sink = "";
 
   constructor(
     private source: MediaStreamAudioSourceNode,
+    private memberId: string,
     private blocked: () => void,
+    private unavailable: () => void,
   ) {
     this.element.muted = true;
     this.element.srcObject = source.mediaStream;
@@ -24,18 +35,16 @@ export class Playback {
     });
   }
 
-  private detach() {
-    const fx = this.effect;
+  private detach(fx?: Effect) {
     if (!fx) return;
-    this.effect = undefined;
     fx.element.pause();
     fx.element.srcObject = null;
-    this.source.disconnect(fx.gain);
-    fx.gain.disconnect();
+    this.source.disconnect(fx.input);
+    fx.close();
     fx.output.stream.getTracks().forEach((t) => t.stop());
   }
 
-  private process() {
+  private limiter(): Effect {
     const ctx = this.source.context as AudioContext;
     const gain = ctx.createGain();
     const output = ctx.createMediaStreamDestination();
@@ -49,55 +58,140 @@ export class Playback {
     ceiling.curve = softKnee;
     this.source.connect(gain).connect(limiter).connect(ceiling).connect(output);
     const element = new Audio();
-    element.muted = true;
-    element.srcObject = output.stream;
-    const fx: Effect = { element, gain, output, ready: false };
-    this.effect = fx;
+    return {
+      mode: "limit",
+      element,
+      output,
+      input: gain,
+      setVolume(volume) {
+        // Match the dry level below the compressor knee.
+        gain.gain.value = Math.max(1, volume / 100) * 0.925;
+        element.volume = Math.min(1, volume / 100);
+      },
+      close: () => gain.disconnect(),
+    };
+  }
+
+  private async balance(revision: number) {
+    try {
+      const { createLeveller } = await import("./leveller");
+      if (revision !== this.revision) return;
+      const ctx = this.source.context as AudioContext;
+      const level = await createLeveller(ctx, this.memberId, this.volume);
+      if (revision !== this.revision) return level.close();
+      const output = ctx.createMediaStreamDestination();
+      // One meter, manual trim and peak limiter, all inside the worklet.
+      this.source.connect(level.node).connect(output);
+      level.node.onprocessorerror = () => {
+        if (this.mode === "balance" && (this.active?.input === level.node || this.pending?.input === level.node))
+          this.fallback(this.revision);
+      };
+      this.prepare({
+        mode: "balance",
+        element: new Audio(),
+        output,
+        input: level.node,
+        setVolume: level.setVolume,
+        close: level.close,
+      });
+    } catch {
+      this.fallback(revision);
+    }
+  }
+
+  private fallback(revision: number) {
+    if (revision !== this.revision) return;
+    // Avoid retrying a failed processor on each volume change. A new
+    // subscription or an explicit off/on switch retries the worklet.
+    this.bypass = true;
+    this.mix(this.volume, this.muted, this.limited, true);
+    this.unavailable();
+  }
+
+  private prepare(fx: Effect) {
+    this.pending = fx;
+    fx.element.muted = true;
+    fx.element.srcObject = fx.output.stream;
+    fx.setVolume(this.volume);
     void this.playEffect(fx).catch(() => {
-      if (this.effect === fx) this.blocked();
+      if (this.pending === fx) this.blocked();
     });
-    return fx;
   }
 
   private async playEffect(fx: Effect) {
     if (this.sink && fx.element.sinkId !== this.sink) await fx.element.setSinkId(this.sink);
+    if (this.pending !== fx) return;
     await fx.element.play();
-    if (this.effect !== fx) return;
-    fx.ready = true;
+    // Chrome resolves play() before the first processed audio buffers reach
+    // the element. Keep the current path audible while the new stream primes.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    if (this.pending !== fx) return;
+    this.pending = undefined;
+    this.activate(fx);
+  }
+
+  private activate(next?: Effect) {
+    const old = this.active;
+    this.active = next;
     this.route();
+    this.detach(old);
   }
 
   private route() {
-    const fx = this.effect;
-    this.element.muted = this.muted || !!fx?.ready;
-    if (fx) fx.element.muted = this.muted || !fx.ready;
+    this.element.muted = this.muted || !!this.active;
+    if (this.active) this.active.element.muted = this.muted;
   }
 
-  mix(volume: number, muted: boolean, limited: boolean) {
+  mix(volume: number, muted: boolean, limited: boolean, balance: boolean) {
     this.muted = muted || volume === 0;
+    this.limited = limited;
     this.element.volume = Math.min(1, volume / 100);
-    if (limited || volume > 100) {
-      const fx = this.effect ?? this.process();
-      // Match the dry level below the compressor knee.
-      fx.gain.gain.value = 0.925 * Math.max(1, volume / 100);
-      fx.element.volume = this.element.volume;
-    } else this.detach();
+    if (volume !== this.volume) {
+      this.volume = volume;
+      this.active?.setVolume(volume);
+      this.pending?.setVolume(volume);
+    }
+    if (!balance) this.bypass = false;
+    const mode = balance && !this.bypass ? "balance" : limited || volume > 100 ? "limit" : "direct";
+    if (this.mode !== mode) {
+      this.mode = mode;
+      this.revision++;
+      this.detach(this.pending);
+      this.pending = undefined;
+      if (mode === "direct") {
+        return this.activate();
+      } else if (mode !== this.active?.mode) {
+        if (mode === "balance") void this.balance(this.revision);
+        else this.prepare(this.limiter());
+      }
+    }
     this.route();
   }
 
   async setOutput(id: string) {
     this.sink = id;
-    await Promise.all([this.element.setSinkId(id), this.effect?.element.setSinkId(id)]);
+    await Promise.all([
+      this.element.setSinkId(id),
+      this.active?.element.setSinkId(id),
+      this.pending?.element.setSinkId(id),
+    ]);
   }
 
   async resume() {
-    await Promise.all([this.element.play(), this.effect && this.playEffect(this.effect)]);
+    await Promise.all([
+      this.element.play(),
+      this.active?.element.play(),
+      this.pending && this.playEffect(this.pending),
+    ]);
   }
 
   close() {
+    this.revision++;
     this.element.pause();
     this.element.srcObject = null;
-    this.detach();
+    this.detach(this.pending);
+    this.detach(this.active);
+    this.pending = this.active = undefined;
   }
 }
 
