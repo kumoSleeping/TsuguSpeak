@@ -46,7 +46,7 @@ type Actions = {
 };
 
 // What is kept on this device of the sound settings.
-const kept = ["device", "output", "ns", "agc", "echo", "balance", "limit", "threshold"] as const;
+const kept = ["device", "output", "ns", "agc", "echo", "balance", "limit", "protection", "rnnoise"] as const;
 
 export class Panels {
   private redraw: (() => void)[] = [];
@@ -62,9 +62,15 @@ export class Panels {
     try {
       const saved = JSON.parse(pref("audio") ?? "{}");
       for (const key of kept) if (typeof saved[key] === typeof audio[key]) Object.assign(audio, { [key]: saved[key] });
-      if (!window.AudioWorkletNode) audio.balance = false;
       m.ptt = saved.ptt === true;
     } catch {}
+    if (!window.AudioWorkletNode) audio.balance = audio.protection = audio.rnnoise = false;
+    audio.onProcessingChange = () => {
+      for (const key of ["protection", "rnnoise"] as const) {
+        $(`#pop [data-sw=${key}]`)?.setAttribute("aria-checked", String(audio[key]));
+      }
+      this.keep();
+    };
   }
 
   private keep() {
@@ -396,15 +402,12 @@ export class Panels {
           rule +
           line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
           line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
+          line("强降噪", toggle("rnnoise", a.rnnoise, "强降噪", !window.AudioWorkletNode), "keyboard") +
+          line("防喷防爆", toggle("protection", a.protection, "防喷防爆", !window.AudioWorkletNode), "gauge") +
           line("自动增益", toggle("agc", a.agc, "自动增益"), "trending-up") +
           line("自动音量平衡", toggle("balance", a.balance, "自动音量平衡", !window.AudioWorkletNode), "volume-2") +
           line("防爆音", toggle("limit", a.balance || a.limit, "防爆音", a.balance), "chevrons-down-up") +
           `<div class="not-phone">${line("说话", segments("ptt", "说话", Number(m.ptt), ["常开", "按住空格"]), "keyboard")}</div>` +
-          line(
-            "门限",
-            `<div class="gate"><i id="meter"></i>${slider("gate", "门限", a.threshold, 100)}</div>`,
-            "gauge",
-          ) +
           rule +
           line(
             "主题",
@@ -435,9 +438,9 @@ export class Panels {
           })
           .catch(this.actions.fail);
       });
-    const gate = $<HTMLInputElement>("#gate", d);
-    gate.oninput = () => a.setGate(gate.valueAsNumber);
-    gate.onchange = () => this.keep();
+    for (const key of ["protection", "rnnoise"] as const) {
+      $(`[data-sw=${key}]`, d).onclick = () => a.setProcessing(key, !a[key]);
+    }
     const balance = $<HTMLButtonElement>("[data-sw=balance]", d);
     const limit = $<HTMLButtonElement>("[data-sw=limit]", d);
     const syncLimit = () => {

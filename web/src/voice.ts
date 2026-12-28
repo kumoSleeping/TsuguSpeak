@@ -20,6 +20,7 @@ export class Voice {
   private muteQueue = Promise.resolve();
   private revision = 0;
   private slot = "";
+  private restoredSlot: string;
   private retry = 0;
   private retries = 0;
   private restore = false;
@@ -33,6 +34,8 @@ export class Voice {
     private api: typeof endpoints,
     private actions: Actions,
   ) {
+    // main.ts restores this tab's view before constructing Voice.
+    this.restoredSlot = m.data ? m.me.channel_id : "";
     this.audio = new AudioEngine(notice, () => this.set({ mic: false, temp: false }), {
       connected: () => {
         clearTimeout(this.retry);
@@ -62,12 +65,12 @@ export class Voice {
     this.actions.update();
   }
 
-  private set(update: Partial<Controls>) {
+  private set(update: Partial<Controls>, gesture = false) {
     const m = this.m;
     if (m.room && !this.lease.held) return;
     const next = (m.controls = { ...m.controls, ...update });
     if (!can(m.me, "talk") || !next.snd) next.mic = next.temp = false;
-    this.audio.controls(next);
+    this.audio.controls(next, gesture && (m.media === "connecting" || m.media === "live"));
     this.actions.update();
     if (!m.room) return;
     // Close locally on release even if the temporary unmute is still in flight.
@@ -82,7 +85,7 @@ export class Voice {
     const m = this.m;
     if (!m.room || m.controls.temp) return;
     if (!can(m.me, "talk")) return notice("已禁言");
-    this.set({ mic: !m.controls.mic, snd: true });
+    this.set({ mic: !m.controls.mic, snd: true }, true);
   }
 
   sound() {
@@ -91,7 +94,7 @@ export class Voice {
     if (m.controls.snd) {
       this.restore = m.controls.mic;
       this.set({ snd: false, mic: false });
-    } else this.set({ snd: true, mic: this.restore });
+    } else this.set({ snd: true, mic: this.restore }, true);
   }
 
   temporary(on: boolean) {
@@ -99,7 +102,7 @@ export class Voice {
     if (on) {
       if (!m.room || !this.lease.held || !can(m.me, "talk")) return;
       this.previous = m.controls;
-      this.set({ temp: true, mic: true, snd: true });
+      this.set({ temp: true, mic: true, snd: true }, true);
     } else if (this.previous) {
       this.set({ ...this.previous, mic: false, temp: false });
       this.previous = undefined;
@@ -141,6 +144,8 @@ export class Voice {
   sync(snapshot = false) {
     const m = this.m,
       me = m.member(m.user.id);
+    const restoring = snapshot && !!this.restoredSlot && this.restoredSlot === me?.channel_id;
+    if (snapshot) this.restoredSlot = "";
     this.lease ??= new CallLease(m.user.id, () => this.passive());
     if (this.joining) return;
     if (!me?.channel_id) {
@@ -151,7 +156,7 @@ export class Voice {
       if (this.slot) this.resetMedia();
       this.slot = me.channel_id;
       this.actions.look(this.slot);
-      if (m.media !== "other") void this.adopt(false);
+      if (m.media !== "other") void this.adopt(false, restoring);
       return;
     }
     if (!this.lease.held) return;
@@ -163,18 +168,25 @@ export class Voice {
     if (m.room) this.audio.setBitrate(m.bitrate(m.room));
   }
 
-  async adopt(take: boolean) {
+  async adopt(take: boolean, restoring = false) {
     const m = this.m;
     if (!m.room || this.joining || this.claiming) return;
     this.claiming = true;
     const revision = ++this.revision;
-    const held = await this.lease.claim(take);
+    const automatic = !take && !this.lease.held;
+    const held = await this.lease.claim(take, restoring);
     if (revision !== this.revision) return;
-    this.claiming = false;
     if (!held) return this.passive();
     const me = m.member(m.user.id)!;
-    m.controls = { mic: me.mic && !me.temp && !m.ptt && !m.room.afk, snd: me.snd, temp: false };
-    this.set({});
+    const before = m.controls;
+    let mic = me.mic && me.snd && !me.temp && !m.ptt && !m.room.afk && can(me, "talk");
+    if (mic && automatic) {
+      mic = await this.audio.canRestoreMic();
+      if (revision !== this.revision) return;
+      if (!mic && before === m.controls) this.audio.promptMic();
+    }
+    this.claiming = false;
+    if (before === m.controls) this.set({ mic, snd: me.snd, temp: false });
     this.drainJoin();
     if (!this.joining) this.reconnect();
   }

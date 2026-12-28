@@ -54,7 +54,7 @@ export class CallLease {
     else if (this.candidate && (op === "busy" || from < this.id)) this.candidate(false);
   }
 
-  async claim(take = false): Promise<boolean> {
+  async claim(take = false, restoring = false): Promise<boolean> {
     if (this.held) return true;
     const generation = ++this.generation;
     if (take) this.send("take");
@@ -86,8 +86,15 @@ export class CallLease {
       this.send("busy");
       return true;
     }
-    // Serialize simultaneous page loads. On takeover, wait until the previous
-    // tab has stopped its microphone and released the lock.
+    if (await this.tryLock(generation, take)) return true;
+    if (!restoring || take || generation !== this.generation) return false;
+    // The old document can still own its lock for one turn during reload.
+    // Retry once without joining the wait queue or evicting another live tab.
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
+    return generation === this.generation && this.tryLock(generation, false);
+  }
+
+  private tryLock(generation: number, take: boolean) {
     return new Promise<boolean>((resolve) => {
       const options: LockOptions = take ? { signal: AbortSignal.timeout(3000) } : { ifAvailable: true };
       void navigator.locks

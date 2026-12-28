@@ -1052,8 +1052,7 @@ svg.i {
   white-space: nowrap;
 }
 .ln .field,
-.ln .rg,
-.gate {
+.ln .rg {
   flex: 0 1 204px;
   width: 204px;
   min-width: 0;
@@ -1277,33 +1276,6 @@ svg.i {
   box-shadow:
     0 0 0 0.5px oklch(0 0 0/0.14),
     0 1px 4px oklch(0 0 0/0.22);
-}
-.gate {
-  position: relative;
-  display: flex;
-}
-.gate .rg {
-  flex: 1;
-  position: relative;
-  background: none;
-}
-.gate i {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 10px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--fill-2);
-  overflow: hidden;
-}
-.gate i::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform-origin: 0 0;
-  transform: scaleX(var(--m, 0));
-  background: var(--c, var(--ink-4));
 }
 /* One thing asked for: the field and its key in one box. */
 .ask {

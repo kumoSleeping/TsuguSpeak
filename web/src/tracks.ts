@@ -99,12 +99,6 @@ export class Tracks {
         trail = this.trails.get(id);
       if (trail && c.clientWidth) this.paint(c, id, trail, (now % step) / step);
     }
-    const meter = $("#meter");
-    if (meter) {
-      const v = this.audio.meter();
-      meter.style.setProperty("--m", v.toFixed(3));
-      meter.style.setProperty("--c", v * 100 > this.audio.threshold ? "var(--run)" : "var(--ink-4)");
-    }
   };
 
   private paint(c: HTMLCanvasElement, id: string, t: Trail, frac: number) {
