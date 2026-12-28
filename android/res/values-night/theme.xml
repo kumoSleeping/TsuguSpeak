@@ -1,0 +1,15 @@
+<resources>
+    <color name="paper">#121212</color>
+    <color name="ink">#eeeeef</color>
+    <color name="muted">#b1b1b5</color>
+    <color name="fill">#29292b</color>
+    <color name="edge">#38383b</color>
+    <color name="error">#ff838a</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:navigationBarColor">@color/paper</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+</resources>
