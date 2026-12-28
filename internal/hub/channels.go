@@ -1,0 +1,212 @@
+package hub
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"strings"
+	"unicode/utf8"
+
+	"irspeak/internal/access"
+	"irspeak/internal/fault"
+	"irspeak/internal/media"
+	"irspeak/internal/store"
+)
+
+type Edit struct {
+	Name     *string `json:"name"`
+	Parent   *string `json:"parent_id"`
+	Type     *int    `json:"type"`
+	Position *int    `json:"position"`
+	Max      *int    `json:"max_users"`
+	Bitrate  *int    `json:"bitrate_kbps"`
+	Route    *string `json:"route_id"`
+	AFK      *bool   `json:"afk"`
+	Desc     *string `json:"desc"`
+	Password *string `json:"password"`
+	Clear    bool    `json:"clear_password"`
+}
+
+func set[T any](dst *T, src *T) {
+	if src != nil {
+		*dst = *src
+	}
+}
+
+func (h *Hub) Edit(u store.User, id string, q Edit) (store.Channel, error) {
+	create := id == ""
+	need := access.Member
+	password := q.Password != nil && *q.Password != ""
+	if q.Clear || password || q.Max != nil || q.Bitrate != nil || q.Route != nil || q.AFK != nil {
+		need = access.Admin
+	}
+	if err := access.Check(u, need, id); err != nil {
+		return store.Channel{}, err
+	}
+	var hash string
+	if password {
+		if q.Clear || len(*q.Password) > 1024 {
+			return store.Channel{}, fault.BadInput
+		}
+		hash = access.Hash(*q.Password)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.channels[id]
+	if create {
+		if q.Type == nil || (*q.Type != store.Category && *q.Type != store.Voice) {
+			return store.Channel{}, fault.BadInput
+		}
+		c = store.Channel{ID: "c_" + rand.Text(), GuildID: store.GuildID, Type: *q.Type, RouteID: h.settings.DefaultRoute, Trail: store.Trail{On: true, Except: []string{}}}
+		if c.Type == store.Voice {
+			c.MaxUsers, c.Bitrate = 12, 40
+		}
+		for _, ch := range h.channels {
+			c.Position = max(c.Position, ch.Position)
+		}
+		c.Position += 10
+	} else if !ok {
+		return store.Channel{}, fault.NotFound
+	} else if q.Type != nil && *q.Type != c.Type {
+		return store.Channel{}, fault.BadInput
+	}
+	set(&c.Name, q.Name)
+	set(&c.ParentID, q.Parent)
+	set(&c.Position, q.Position)
+	set(&c.MaxUsers, q.Max)
+	set(&c.Bitrate, q.Bitrate)
+	set(&c.Desc, q.Desc)
+	set(&c.RouteID, q.Route)
+	set(&c.AFK, q.AFK)
+	c.Name = strings.TrimSpace(c.Name)
+	if c.Name == "" || utf8.RuneCountInString(c.Name) > 80 || utf8.RuneCountInString(c.Desc) > 1000 {
+		return store.Channel{}, fault.BadInput
+	}
+	if c.ParentID != "" && (c.Type != store.Voice || h.channels[c.ParentID].Type != store.Category) {
+		return store.Channel{}, fault.BadInput
+	}
+	if c.Type == store.Category {
+		if q.Clear || password || q.Max != nil || q.Bitrate != nil || c.AFK {
+			return store.Channel{}, fault.BadInput
+		}
+	} else {
+		if c.MaxUsers < 1 || c.MaxUsers > 1000 || !bitrateOK(c.Bitrate) {
+			return store.Channel{}, fault.BadInput
+		}
+		if q.Route != nil {
+			if _, err := h.route("", *q.Route); err != nil {
+				return store.Channel{}, err
+			}
+		}
+	}
+	var logs []store.RoomLog
+	if q.Clear || password {
+		c.PasswordHash = hash
+		c.Locked = password
+		c.PassVersion++
+		text := "清除了频道密码"
+		if password {
+			text = "设置了频道密码"
+		}
+		e := entry(u, c.ID, "trail", text)
+		e.Meta["action"] = "password"
+		logs = []store.RoomLog{e}
+	}
+	return h.saveChannel(c, logs)
+}
+
+func (h *Hub) saveChannel(c store.Channel, logs []store.RoomLog) (store.Channel, error) {
+	err := h.db.Apply(store.Change{Channels: []store.Channel{c}, Logs: logs})
+	if err != nil {
+		return store.Channel{}, err
+	}
+	h.channels[c.ID] = c
+	h.broadcast("channels.updated", h.tree())
+	h.logEvents(logs)
+	return c, nil
+}
+
+func (h *Hub) Delete(u store.User, id string) error {
+	if err := access.Check(u, access.Admin, id); err != nil {
+		return err
+	}
+	if id == "hall" {
+		return fault.Forbidden
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.channels[id]; !ok {
+		return fault.NotFound
+	}
+	change := store.Change{DeleteID: id}
+	for _, c := range h.channels {
+		if c.ParentID == id {
+			c.ParentID = ""
+			change.Channels = append(change.Channels, c)
+		}
+	}
+	if err := h.db.Apply(change); err != nil {
+		return err
+	}
+	for _, c := range change.Channels {
+		h.channels[c.ID] = c
+	}
+	delete(h.channels, id)
+	for _, m := range h.members {
+		if m.ChannelID == id {
+			h.detach(m)
+			h.force(m, u)
+		}
+	}
+	h.presence()
+	h.broadcast("channels.updated", h.tree())
+	return nil
+}
+
+type SettingsPatch struct {
+	BitrateCap        *int               `json:"bitrate_cap_kbps"`
+	DefaultRoute      *string            `json:"default_route_id"`
+	Routes            *[]store.Route     `json:"routes"`
+	VoiceAgentEnabled *bool              `json:"voice_agent_enabled"`
+	IRLinks           *[]json.RawMessage `json:"ir_links"`
+}
+
+func bitrateOK(kbps int) bool { return kbps >= 6 && kbps <= 510 }
+func (h *Hub) Settings() store.Settings {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.settings
+}
+
+func (h *Hub) Configure(u store.User, q SettingsPatch) (store.Settings, error) {
+	if err := access.Check(u, access.Admin, ""); err != nil {
+		return store.Settings{}, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cfg := h.settings
+	set(&cfg.BitrateCap, q.BitrateCap)
+	set(&cfg.DefaultRoute, q.DefaultRoute)
+	set(&cfg.Routes, q.Routes)
+	set(&cfg.VoiceAgentEnabled, q.VoiceAgentEnabled)
+	set(&cfg.IRLinks, q.IRLinks)
+	seen := map[string]bool{}
+	enabled := false
+	for _, r := range cfg.Routes {
+		if seen[r.ID] || r.ID == "" || strings.TrimSpace(r.Name) == "" || r.LiveKitURL != "" && !media.ValidURL(r.LiveKitURL) {
+			return store.Settings{}, fault.BadInput
+		}
+		seen[r.ID] = true
+		if r.Enabled && r.ID == cfg.DefaultRoute {
+			enabled = true
+		}
+	}
+	if !enabled || !bitrateOK(cfg.BitrateCap) {
+		return store.Settings{}, fault.BadInput
+	}
+	if err := h.db.Apply(store.Change{Settings: &cfg}); err != nil {
+		return store.Settings{}, err
+	}
+	h.settings = cfg
+	h.broadcast("settings.updated", cfg)
+	return cfg, nil
+}

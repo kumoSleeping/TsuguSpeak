@@ -1,0 +1,87 @@
+import { can, type Snapshot, type Channel, type Member, type Log, type Controls } from "./api";
+
+export class Model {
+  data!: Snapshot;
+  view = "";
+  pane: "call" | "chat" = "call";
+  page = "";
+  route = "";
+  ms: number | null = null;
+  folded = new Set<string>();
+  seen = new Map<string, number>();
+  drafts = new Map<string, string>();
+  ptt = false;
+  controls: Controls = { mic: true, snd: true, temp: false };
+
+  get user() {
+    return this.data.me;
+  }
+  get settings() {
+    return this.data.settings;
+  }
+  get members() {
+    return this.data.members;
+  }
+  member(id: string) {
+    return this.members.find((m) => m.id === id);
+  }
+  get me(): Member {
+    return {
+      channel_id: "",
+      away: false,
+      route_id: "",
+      ms: 0,
+      ...this.user,
+      ...this.member(this.user.id),
+      ...this.controls,
+    };
+  }
+  get channels() {
+    if (can(this.user, "member")) return this.data.channels;
+    const visible = this.data.channels.filter((c) => c.type === 3 && can(this.user, "see", c.id));
+    return this.data.channels.filter((c) =>
+      c.type === 3 ? visible.includes(c) : visible.some((v) => v.parent_id === c.id),
+    );
+  }
+  channel(id: string) {
+    return this.channels.find((c) => c.id === id);
+  }
+  get room() {
+    return this.channel(this.me.channel_id);
+  }
+  get selected() {
+    return this.channel(this.view);
+  }
+  get joined() {
+    return !!this.view && this.me.channel_id === this.view;
+  }
+  participants(id: string) {
+    return this.members.filter((m) => m.channel_id === id).map((p) => (p.id === this.user.id ? this.me : p));
+  }
+  get logs() {
+    return this.data.logs[this.view] ?? [];
+  }
+  append(item: Log) {
+    const list = (this.data.logs[item.channel_id] ??= []);
+    if (list.some((m) => m.id === item.id)) return;
+    list.push(item);
+    if (list.length > 200) list.shift();
+  }
+  get unread() {
+    const last = this.seen.get(this.view) ?? 0;
+    return this.logs.filter((m) => m.kind === "chat" && m.user_id !== this.user.id && m.id > last);
+  }
+  read() {
+    this.seen.set(this.view, this.logs.at(-1)?.id ?? 0);
+  }
+  routeFor(c: Channel) {
+    const id = this.route || (c.id === this.me.channel_id && this.me.route_id) || c.route_id;
+    return (
+      this.settings.routes.find((r) => r.enabled && r.id === id) ??
+      this.settings.routes.find((r) => r.enabled && r.id === this.settings.default_route_id)
+    );
+  }
+  bitrate(c: Channel) {
+    return Math.min(c.bitrate_kbps || 32, this.settings.bitrate_cap_kbps || 32);
+  }
+}

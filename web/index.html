@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>IrSpeak</title>
+    <script>
+      (() => {
+        const q = new URLSearchParams(location.search).get("theme");
+        let k = null;
+        try {
+          k = localStorage.getItem("irspeak.theme");
+        } catch {}
+        const t = q || k || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.dataset.theme = t === "dark" ? "dark" : "light";
+      })();
+    </script>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app" hidden>
+      <aside id="side" aria-label="频道">
+        <div class="head">
+          <svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true">
+            <rect width="64" height="64" rx="14" fill="var(--ink)" />
+            <path d="M19 18h6v28h-6z" fill="var(--paper)" />
+            <path
+              d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.500 0-6.200-1.500-7.300-4.300"
+              transform="translate(0 -1.500)"
+              fill="none"
+              stroke="var(--paper)"
+              stroke-width="5"
+            />
+          </svg>
+          <b>IrSpeak</b>
+          <button class="sig num" id="sig" aria-label="线路"></button>
+          <span style="flex: 1"></span>
+          <button class="key" id="gear" data-do="set" aria-label="服务器设置" title="服务器设置"></button>
+          <button class="key" id="add" aria-label="新建" title="新建"></button>
+        </div>
+        <div id="tree" class="nobar" role="tree" aria-label="频道树"></div>
+        <div id="me"></div>
+      </aside>
+      <main id="room"></main>
+    </div>
+    <section id="welcome">
+      <form id="session" hidden>
+        <h1>输入昵称进入语音频道</h1>
+        <div class="box">
+          <input id="nick" aria-label="昵称" placeholder="昵称" autocomplete="nickname" maxlength="24" required />
+          <button class="solid">进入</button>
+        </div>
+      </form>
+      <button class="solid" id="retry" hidden>重新连接</button>
+    </section>
+    <div id="notice" role="status" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

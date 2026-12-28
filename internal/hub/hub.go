@@ -1,0 +1,335 @@
+package hub
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"irspeak/internal/access"
+	"irspeak/internal/fault"
+	"irspeak/internal/media"
+	"irspeak/internal/store"
+)
+
+const Grace = 10 * time.Second
+
+type Presence struct {
+	store.User
+	ChannelID string `json:"channel_id"`
+	Mic       bool   `json:"mic"`
+	Snd       bool   `json:"snd"`
+	Temp      bool   `json:"temp"`
+	Away      bool   `json:"away"`
+	MS        int    `json:"ms"`
+	RouteID   string `json:"route_id"`
+}
+
+type Snapshot struct {
+	Me       store.User                 `json:"me"`
+	Channels []store.Channel            `json:"channels"`
+	Members  []Presence                 `json:"members"`
+	Settings store.Settings             `json:"settings"`
+	Logs     map[string][]store.RoomLog `json:"logs"`
+}
+
+type Peer struct {
+	Events chan []byte
+	Done   chan struct{}
+	userID string
+}
+
+type member struct {
+	Presence
+	peers map[*Peer]bool
+	timer *time.Timer
+}
+
+// The mutex orders commits, membership changes, snapshots and event delivery.
+// A slow connection must never block other members.
+type Hub struct {
+	mu       sync.Mutex
+	db       store.Store
+	backend  media.Backend
+	ctx      context.Context
+	cancel   context.CancelFunc
+	members  map[string]*member
+	channels map[string]store.Channel
+	settings store.Settings
+	limiter  access.Limiter
+}
+
+func New(parent context.Context, db store.Store, backend media.Backend) (*Hub, error) {
+	channels, settings, err := db.Load()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	h := &Hub{db: db, backend: backend, ctx: ctx, cancel: cancel, members: map[string]*member{}, channels: map[string]store.Channel{}, settings: settings}
+	for _, c := range channels {
+		h.channels[c.ID] = c
+	}
+	go h.reconcile()
+	return h, nil
+}
+
+func (h *Hub) Close() {
+	h.cancel()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, m := range h.members {
+		if m.timer != nil {
+			m.timer.Stop()
+		}
+		for p := range m.peers {
+			close(p.Done)
+		}
+	}
+	clear(h.members)
+}
+
+func (h *Hub) Channels() []store.Channel {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.tree()
+}
+
+func (h *Hub) tree() []store.Channel {
+	cs := make([]store.Channel, 0, len(h.channels))
+	for _, c := range h.channels {
+		cs = append(cs, c)
+	}
+	slices.SortFunc(cs, func(a, b store.Channel) int {
+		if a.Position == b.Position {
+			return cmp.Compare(a.ID, b.ID)
+		}
+		return cmp.Compare(a.Position, b.Position)
+	})
+	return cs
+}
+
+func (h *Hub) list() []Presence {
+	ps := make([]Presence, 0, len(h.members))
+	for _, m := range h.members {
+		ps = append(ps, m.Presence)
+	}
+	slices.SortFunc(ps, func(a, b Presence) int { return cmp.Compare(a.ID, b.ID) })
+	return ps
+}
+
+func (h *Hub) State(u store.User) (Snapshot, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.snapshot(u)
+}
+
+func (h *Hub) snapshot(u store.User) (Snapshot, error) {
+	logs, err := h.db.Logs()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for id := range logs {
+		if !h.canRead(u.ID, id) {
+			delete(logs, id)
+		}
+	}
+	return Snapshot{u, h.tree(), h.list(), h.settings, logs}, nil
+}
+
+func (h *Hub) canRead(userID, id string) bool {
+	m := h.members[userID]
+	return !h.channels[id].Locked || m != nil && m.ChannelID == id
+}
+
+func (h *Hub) ensure(u store.User) *member {
+	m := h.members[u.ID]
+	if m == nil {
+		m = &member{Presence: Presence{User: u, Mic: true, Snd: true, RouteID: h.settings.DefaultRoute}, peers: map[*Peer]bool{}}
+		h.members[u.ID] = m
+	}
+	return m
+}
+
+func (h *Hub) Connect(u store.User) (*Peer, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ctx.Err() != nil {
+		return nil, fault.Unavailable
+	}
+	if err := access.Check(u, access.Channel, ""); err != nil {
+		return nil, err
+	}
+	m := h.ensure(u)
+	snap, err := h.snapshot(m.User)
+	if err != nil {
+		h.expireLater(m)
+		return nil, err
+	}
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
+	p := &Peer{Events: make(chan []byte, 64), Done: make(chan struct{}), userID: u.ID}
+	p.Events <- event("snapshot", snap)
+	h.broadcast("presence.updated", snap.Members)
+	m.peers[p] = true
+	return p, nil
+}
+
+func (h *Hub) Disconnect(p *Peer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m := h.members[p.userID]; m != nil && m.peers[p] {
+		h.drop(m, p)
+	}
+}
+
+func (h *Hub) drop(m *member, p *Peer) {
+	delete(m.peers, p)
+	close(p.Done)
+	h.expireLater(m)
+}
+
+func (h *Hub) expireLater(m *member) {
+	if len(m.peers) != 0 || m.timer != nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(Grace, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.members[m.ID] == m && m.timer == timer {
+			h.offline(m)
+		}
+	})
+	m.timer = timer
+}
+
+func (h *Hub) offline(m *member) {
+	delete(h.members, m.ID)
+	if m.timer != nil {
+		m.timer.Stop()
+	}
+	for p := range m.peers {
+		close(p.Done)
+	}
+	if m.ChannelID != "" {
+		logs := []store.RoomLog{entry(m.User, m.ChannelID, "leave", "离开了频道")}
+		if err := h.db.Apply(store.Change{Logs: logs}); err != nil {
+			slog.Error("record disconnect", "error", err)
+		} else {
+			h.logEvents(logs)
+		}
+		h.updateMedia(m.ChannelID, m.ID)
+	}
+	h.presence()
+}
+
+func (h *Hub) Logout(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m := h.members[id]; m != nil {
+		h.offline(m)
+	}
+}
+
+func (h *Hub) Rename(u store.User) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m := h.members[u.ID]; m != nil {
+		m.User = u
+		h.presence()
+	}
+}
+
+func (h *Hub) RTT(p *Peer, ms int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m := h.members[p.userID]; m != nil && m.peers[p] && ms >= 0 && ms <= 60000 && m.MS != ms {
+		m.MS = ms
+		h.presence()
+	}
+}
+
+func event(op string, data any) []byte {
+	b, _ := json.Marshal(map[string]any{"op": op, "data": data})
+	return b
+}
+
+func (h *Hub) send(m *member, b []byte) {
+	for p := range m.peers {
+		select {
+		case p.Events <- b:
+		default:
+			h.drop(m, p)
+		}
+	}
+}
+
+func (h *Hub) broadcast(op string, data any) {
+	b := event(op, data)
+	for _, m := range h.members {
+		h.send(m, b)
+	}
+}
+
+func (h *Hub) presence() { h.broadcast("presence.updated", h.list()) }
+
+func entry(u store.User, id, kind, text string) store.RoomLog {
+	return store.RoomLog{ChannelID: id, Kind: kind, Text: text, UserID: u.ID, UserName: u.Name, CreatedAt: time.Now().Unix(), Meta: map[string]any{}}
+}
+
+func (h *Hub) logEvents(logs []store.RoomLog) {
+	for _, e := range logs {
+		b := event("log.appended", e)
+		for _, m := range h.members {
+			if h.canRead(m.ID, e.ChannelID) {
+				h.send(m, b)
+			}
+		}
+	}
+}
+
+func (h *Hub) Permission(room, id string) media.Permission {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := h.members[id]
+	if m == nil || m.ChannelID == "" || room != "ch_"+m.ChannelID || access.Check(m.User, access.Channel, m.ChannelID) != nil {
+		return media.Absent
+	}
+	return permission(m)
+}
+
+func permission(m *member) media.Permission {
+	if access.Check(m.User, access.Speak, m.ChannelID) != nil {
+		return media.Listen
+	}
+	return media.Publish
+}
+
+func (h *Hub) updateMedia(channel, id string) {
+	room := "ch_" + channel
+	go func() {
+		if err := h.backend.Set(h.ctx, room, id, h.Permission(room, id)); err != nil && h.ctx.Err() == nil {
+			slog.Warn("update LiveKit member", "error", err)
+		}
+	}()
+}
+
+func (h *Hub) reconcile() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-ticker.C:
+			if err := h.backend.Reconcile(h.ctx, h.Permission); err != nil && h.ctx.Err() == nil {
+				slog.Warn("reconcile LiveKit", "error", err)
+			}
+		}
+	}
+}

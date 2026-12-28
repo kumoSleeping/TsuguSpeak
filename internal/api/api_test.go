@@ -1,0 +1,310 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"irspeak/internal/agent"
+	"irspeak/internal/api"
+	"irspeak/internal/auth"
+	"irspeak/internal/hub"
+	"irspeak/internal/media"
+	"irspeak/internal/store"
+)
+
+type fixture struct {
+	url, key string
+	t        *testing.T
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	b := media.DisabledMedia{}
+	h, err := hub.New(t.Context(), db, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	key := rand.Text()
+	s := api.Server{Auth: auth.NickProvider{Sessions: db, AdminToken: key}, Hub: h, Media: b, Agents: agent.NullProvider{}}
+	server := httptest.NewServer(s.Handler(fstest.MapFS{"index.html": {Data: []byte("IrSpeak")}}))
+	t.Cleanup(server.Close)
+	return fixture{server.URL, key, t}
+}
+
+type client struct {
+	fixture
+	http *http.Client
+	user store.User
+}
+
+func (f fixture) login(name string, admin bool) *client {
+	f.t.Helper()
+	jar, _ := cookiejar.New(nil)
+	c := &client{fixture: f, http: &http.Client{Jar: jar}}
+	var token string
+	if admin {
+		token = f.key
+	}
+	var session struct{ User store.User }
+	decode(f.t, c.call("internal/session", map[string]any{"name": name}, token, 200), &session)
+	c.user = session.User
+	if c.user.ID == "" || c.user.Admin != admin || !c.user.All {
+		f.t.Fatalf("unexpected session %+v", session)
+	}
+	return c
+}
+
+func decode(t *testing.T, b []byte, dest any) {
+	t.Helper()
+	if err := json.Unmarshal(b, dest); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+}
+
+type obj = map[string]any
+
+func (c *client) call(path string, q obj, token string, status int) []byte {
+	c.t.Helper()
+	method := "POST"
+	if q == nil {
+		method = "GET"
+	}
+	data, _ := json.Marshal(q)
+	req, err := http.NewRequest(method, c.url+"/v1/"+path, bytes.NewReader(data))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if resp.StatusCode != status {
+		c.t.Fatalf("%s: %d, want %d: %.200s", path, resp.StatusCode, status, b)
+	}
+	return b
+}
+
+func (c *client) voice(name string, q obj) []byte {
+	c.t.Helper()
+	return c.call("internal/voice."+name, q, "", 200)
+}
+
+func (c *client) failure(path string, q obj, status int, code string) {
+	c.t.Helper()
+	var result struct{ Error, Message string }
+	decode(c.t, c.call(path, q, "", status), &result)
+	if result.Error != code || result.Message == "" {
+		c.t.Fatalf("%s error: %+v", path, result)
+	}
+}
+
+func TestSessionAndChannelPermissions(t *testing.T) {
+	f := setup(t)
+	member := f.login("member", false)
+	admin := f.login("admin", true)
+	member.call("internal/session", obj{"name": "new"}, "", 200)
+	var me store.User
+	decode(t, member.call("internal/me", nil, "", 200), &me)
+	if me.ID != member.user.ID || me.Name != "new" || me.Admin {
+		t.Fatalf("rename: %+v", me)
+	}
+	var group, room store.Channel
+	decode(t, member.call("channel.create", obj{"guild_id": "default", "data": obj{"type": 2, "name": "group"}}, "", 200), &group)
+	decode(t, member.call("channel.create", obj{"guild_id": "default", "data": obj{"type": 3, "parent_id": group.ID, "name": "room"}}, "", 200), &room)
+	if room.ParentID != group.ID || room.ID == "" {
+		t.Fatal("wrong parent")
+	}
+	update := func(data obj) obj { return obj{"channel_id": room.ID, "data": data} }
+	member.failure("channel.update", update(obj{"password": "something"}), 403, "no_permission")
+	member.failure("channel.update", update(obj{"parent_id": room.ID}), 400, "bad_input")
+	member.call("channel.update", update(obj{"position": 1, "name": "first"}), "", 200)
+	var list struct{ Data []store.Channel }
+	decode(t, member.call("channel.list", obj{"guild_id": "default"}, "", 200), &list)
+	if list.Data[0].ID != room.ID || list.Data[0].Name != "first" {
+		t.Fatal("order or rename lost")
+	}
+	member.voice("join", obj{"channel_id": room.ID})
+	member.failure("channel.delete", obj{"channel_id": room.ID}, 403, "no_permission")
+	admin.call("channel.delete", obj{"channel_id": group.ID}, "", 200)
+	admin.call("channel.delete", obj{"channel_id": room.ID}, "", 200)
+	member.failure("internal/voice.token.refresh", obj{}, 409, "not_joined")
+	member.failure("internal/voice.join", obj{"channel_id": room.ID}, 404, "not_found")
+	member.failure("internal/voice.settings.update", obj{"bitrate_cap_kbps": 24}, 403, "no_permission")
+	admin.voice("settings.update", obj{"bitrate_cap_kbps": 24})
+	var ticket hub.Joined
+	decode(t, member.voice("join", obj{"channel_id": "one"}), &ticket)
+	if ticket.Kbps != 24 || ticket.Room != "ch_one" || ticket.Token != "" {
+		t.Fatalf("ticket: %+v", ticket)
+	}
+	member.call("internal/session.logout", obj{}, "", 200)
+	member.failure("internal/me", nil, 401, "unauthorized")
+}
+
+func TestLockedRoomCapacityRememberAndRotate(t *testing.T) {
+	f := setup(t)
+	a, b, c := f.login("admin", true), f.login("member", false), f.login("other", false)
+	password := rand.Text()
+	set := func(p string) {
+		t.Helper()
+		out := a.call("channel.update", obj{"channel_id": "one", "data": obj{"max_users": 1, "password": p}}, "", 200)
+		if bytes.Contains(out, []byte(p)) || bytes.Contains(out, []byte("password")) || !bytes.Contains(out, []byte(`"locked":true`)) {
+			t.Fatal("incorrect public lock state")
+		}
+	}
+	set(password)
+	room := obj{"channel_id": "one"}
+	a.voice("join", room)
+	b.failure("internal/voice.join", room, 403, "wrong_password")
+	b.failure("internal/voice.join", obj{"channel_id": "one", "password": "wrong"}, 403, "wrong_password")
+	b.failure("internal/voice.join", obj{"channel_id": "one", "password": password}, 409, "channel_full")
+	a.voice("leave", obj{})
+	b.voice("join", obj{"channel_id": "one", "password": password})
+	b.voice("chat.send", obj{"channel_id": "one", "text": "room-only"})
+	if bytes.Contains(c.voice("state", obj{}), []byte("room-only")) {
+		t.Fatal("locked history visible outside room")
+	}
+	b.voice("leave", obj{})
+	b.voice("join", room)
+	set(rand.Text())
+	b.voice("token.refresh", room)
+	b.voice("leave", obj{})
+	b.failure("internal/voice.join", room, 403, "wrong_password")
+	a.call("channel.update", obj{"channel_id": "one", "data": obj{"clear_password": true}}, "", 200)
+	b.voice("join", room)
+}
+
+func TestTrailAndAudit(t *testing.T) {
+	f := setup(t)
+	a, b := f.login("A", false), f.login("B", false)
+	for _, c := range []*client{a, b} {
+		c.voice("join", obj{"channel_id": "one"})
+	}
+	toggle := obj{"channel_id": "one", "toggle_user_id": b.user.ID}
+	var room store.Channel
+	decode(t, a.voice("trail.set", toggle), &room)
+	if room.Trail.Records(b.user.ID) || !room.Trail.Records(a.user.ID) {
+		t.Fatal("exception not applied")
+	}
+	decode(t, a.voice("trail.set", obj{"channel_id": "one", "on": false}), &room)
+	if room.Trail.Records(b.user.ID) || room.Trail.Records("new") {
+		t.Fatal("master switch did not reset exceptions")
+	}
+	a.voice("trail.set", toggle)
+	var state hub.Snapshot
+	decode(t, b.voice("state", obj{}), &state)
+	logs := state.Logs["one"]
+	last := logs[len(logs)-1]
+	if last.Kind != "trail" || last.UserID != a.user.ID || last.Meta["target_id"] != b.user.ID || last.Meta["on"] != true {
+		t.Fatalf("audit: %+v", last)
+	}
+	b.failure("internal/voice.chat.send", obj{"channel_id": "one", "text": strings.Repeat("字", 1001)}, 400, "bad_input")
+	b.voice("chat.send", obj{"channel_id": "one", "text": strings.Repeat("字", 1000)})
+}
+
+func (c *client) connect(ctx context.Context) *websocket.Conn {
+	c.t.Helper()
+	conn, _, err := websocket.Dial(ctx, c.url+"/v1/internal/voice.ws", &websocket.DialOptions{HTTPClient: c.http})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(func() { conn.CloseNow() })
+	return conn
+}
+
+func TestRealtime(t *testing.T) {
+	f := setup(t)
+	a, b := f.login("A", true), f.login("B", false)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	conn := b.connect(ctx)
+	read := func(op string, dest any) {
+		t.Helper()
+		for {
+			var ev struct {
+				Op   string
+				TS   int
+				Data json.RawMessage
+			}
+			if err := wsjson.Read(ctx, conn, &ev); err != nil {
+				t.Fatal(err)
+			}
+			if op != ev.Op {
+				continue
+			}
+			if op == "pong" {
+				if ev.TS != 123 {
+					t.Fatal("incorrect pong")
+				}
+				return
+			}
+			decode(t, ev.Data, dest)
+			return
+		}
+	}
+	var state hub.Snapshot
+	read("snapshot", &state)
+	if state.Me.ID != b.user.ID {
+		t.Fatal("unexpected snapshot")
+	}
+	if err := wsjson.Write(ctx, conn, obj{"op": "ping", "ts": 123}); err != nil {
+		t.Fatal(err)
+	}
+	read("pong", nil)
+	if err := wsjson.Write(ctx, conn, obj{"op": "rtt", "ms": 23}); err != nil {
+		t.Fatal(err)
+	}
+	var ps []hub.Presence
+	read("presence.updated", &ps)
+	if len(ps) != 1 || ps[0].MS != 23 {
+		t.Fatalf("rtt: %+v", ps)
+	}
+	for _, c := range []*client{a, b} {
+		c.voice("join", obj{"channel_id": "one"})
+	}
+	a.voice("chat.send", obj{"channel_id": "one", "text": "hello"})
+	var e store.RoomLog
+	for e.Kind != "chat" {
+		read("log.appended", &e)
+	}
+	if e.Text != "hello" || e.UserID != a.user.ID || e.ID == 0 {
+		t.Fatalf("broadcast: %+v", e)
+	}
+	a.voice("move", obj{"user_id": b.user.ID, "target_channel_id": "two"})
+	var move map[string]string
+	read("force.move", &move)
+	if move["channel_id"] != "two" || move["by_name"] != "A" {
+		t.Fatalf("move: %+v", move)
+	}
+	b.voice("token.refresh", obj{"channel_id": "two"})
+	a.voice("gag", obj{"user_id": b.user.ID, "gagged": true})
+	b.failure("internal/voice.chat.send", obj{"channel_id": "two", "text": "hello"}, 403, "no_permission")
+	a.voice("kick", obj{"user_id": b.user.ID})
+	b.failure("internal/voice.token.refresh", obj{}, 409, "not_joined")
+}

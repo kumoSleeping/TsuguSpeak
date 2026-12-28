@@ -1,0 +1,205 @@
+export interface User {
+  id: string;
+  name: string;
+  seed: string;
+  role?: "admin" | "member";
+  admin?: boolean;
+  all?: boolean;
+  channels?: string[];
+  gagged?: boolean;
+}
+
+export function can(user: User, action: "admin" | "member" | "see" | "talk", channel?: string) {
+  const admin = user.admin ?? user.role === "admin";
+  if (action === "admin") return admin;
+  if (action === "talk") return !user.gagged;
+  if (admin || (user.all ?? true)) return true;
+  return action === "see" && !!channel && !!user.channels?.includes(channel);
+}
+
+export interface Controls {
+  mic: boolean;
+  snd: boolean;
+  temp: boolean;
+}
+
+export interface Member extends User, Controls {
+  channel_id: string;
+  away: boolean;
+  route_id: string;
+  ms: number;
+}
+
+export interface Channel {
+  id: string;
+  guild_id: string;
+  parent_id: string;
+  name: string;
+  type: 2 | 3;
+  position: number;
+  max_users: number;
+  bitrate_kbps: number;
+  desc: string;
+  route_id: string;
+  locked: boolean;
+  afk: boolean;
+  voice_trail: { on: boolean; except: string[] };
+}
+
+export function records(channel: Channel, id: string) {
+  const { on, except } = channel.voice_trail;
+  return on !== (except ?? []).includes(id);
+}
+
+export interface Log {
+  id: number;
+  channel_id: string;
+  user_id: string;
+  user_name: string;
+  kind: "chat" | "join" | "leave" | "move" | "trail";
+  text: string;
+  meta: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface Settings {
+  bitrate_cap_kbps: number;
+  default_route_id: string;
+  routes: { id: string; name: string; enabled: boolean; livekit_url: string }[];
+  voice_agent_enabled: boolean;
+  ir_links: unknown[];
+}
+
+export interface Snapshot {
+  me: User;
+  channels: Channel[];
+  members: Member[];
+  settings: Settings;
+  logs: Record<string, Log[]>;
+}
+
+export interface Ticket {
+  channel: Channel;
+  effective_kbps: number;
+  room_name: string;
+  livekit_url: string;
+  token: string;
+}
+
+type Event =
+  | { op: "snapshot"; data: Snapshot }
+  | { op: "channels.updated"; data: Channel[] }
+  | { op: "presence.updated"; data: Member[] | Member }
+  | { op: "log.appended"; data: Log }
+  | { op: "force.move"; data: { channel_id: string; by_name: string } }
+  | { op: "settings.updated"; data: Settings }
+  | { op: "pong"; ts: number };
+
+export class Fault extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, data?: object): Promise<T> {
+  const response = await fetch("/v1/" + path, {
+    signal: AbortSignal.timeout(12000),
+    ...(data && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
+  });
+  const result = await response.json();
+  if (!response.ok || result.error) throw new Fault(result.error, result.message);
+  return result;
+}
+
+type Edit = Partial<
+  Pick<Channel, "name" | "parent_id" | "max_users" | "bitrate_kbps" | "position" | "desc" | "afk">
+> & { password?: string; clear_password?: boolean };
+
+const voice = <T = void>(name: string, body: object = {}) => request<T>("internal/voice." + name, body);
+export const api = {
+  me: () => request<User>("internal/me"),
+  session: (name: string) => request<{ user: User }>("internal/session", { name }),
+  logout: () => request("internal/session.logout", {}),
+  guilds: () => request<{ data: { id: string; name: string }[] }>("guild.list", {}),
+  channels: (guild_id: string) => request<{ data: Channel[] }>("channel.list", { guild_id }),
+  create: (guild_id: string, data: Edit & { type: 2 | 3; name: string }) =>
+    request<Channel>("channel.create", { guild_id, data }),
+  update: (channel_id: string, data: Edit) => request<Channel>("channel.update", { channel_id, data }),
+  delete: (channel_id: string) => request("channel.delete", { channel_id }),
+  state: () => voice<Snapshot>("state"),
+  join: (channel_id: string, password: string, route_id: string) =>
+    voice<Ticket>("join", { channel_id, password, route_id }),
+  refresh: () => voice<Ticket>("token.refresh"),
+  leave: () => voice("leave"),
+  kick: (user_id: string) => voice("kick", { user_id }),
+  gag: (user_id: string, gagged: boolean) => voice("gag", { user_id, gagged }),
+  move: (user_id: string, target_channel_id: string) => voice("move", { user_id, target_channel_id }),
+  mute: ({ mic, snd, temp }: Controls) => voice("mute", { mic, snd, temp }),
+  trail: (channel_id: string, change: { on: boolean } | { toggle_user_id: string }) =>
+    voice("trail.set", { channel_id, ...change }),
+  chat: (channel_id: string, text: string) => voice<Log>("chat.send", { channel_id, text }),
+  settings: () => voice<Settings>("settings.get"),
+  configure: (settings: Partial<Settings>) => voice<Settings>("settings.update", settings),
+};
+
+export function subscribe(
+  receive: (event: Exclude<Event, { op: "pong" }>) => void,
+  status: (ms: number | null) => void,
+  verify: () => Promise<void>,
+) {
+  let ws: WebSocket,
+    retry = 0,
+    timer = 0,
+    heartbeat = 0,
+    closed = false;
+  function connect() {
+    const url = new URL("/v1/internal/voice.ws", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(url);
+    let pending = 0;
+    function ping() {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (pending && Date.now() - pending > 9000) return ws.close();
+      if (!pending) ws.send(JSON.stringify({ op: "ping", ts: (pending = Date.now()) }));
+    }
+    ws.onopen = () => {
+      ping();
+      heartbeat = window.setInterval(ping, 5000);
+    };
+    ws.onmessage = (e) => {
+      if (closed) return;
+      const event: Event = JSON.parse(e.data);
+      if (event.op === "pong") {
+        const ms = Math.max(0, Date.now() - event.ts);
+        pending = 0;
+        status(ms);
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op: "rtt", ms }));
+      } else {
+        if (event.op === "snapshot") retry = 0;
+        receive(event);
+      }
+    };
+    ws.onclose = () => {
+      clearInterval(heartbeat);
+      if (closed) return;
+      status(null);
+      timer = window.setTimeout(
+        async () => {
+          await verify();
+          if (!closed) connect();
+        },
+        Math.min(5000, 400 * 2 ** retry++),
+      );
+    };
+  }
+  connect();
+  return () => {
+    closed = true;
+    clearInterval(heartbeat);
+    clearTimeout(timer);
+    ws.close();
+  };
+}
