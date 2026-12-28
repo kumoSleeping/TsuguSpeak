@@ -1,12 +1,14 @@
 import processorURL from "./tx-audio.worklet.js?url&no-inline";
 import modelURL from "./rnnoise/rnnoise.wasm?url&no-inline";
 
-export type TxOptions = {
-  protection?: boolean;
-  rnnoise?: boolean;
+export type Expander = { enabled: boolean; auto: boolean; thresholdDb: number };
+export type TxMeter = { rawDb: number; outDb: number; floorDb: number; thresholdDb: number; open: boolean };
+
+type TxOptions = {
+  expander: Expander;
   muted?: boolean;
   onOverload?: () => void;
-  onFallback?: (reason: "sample-rate" | "wasm") => void;
+  onFallback: () => void;
 };
 
 const processors = new WeakMap<BaseAudioContext, Promise<void>>();
@@ -27,78 +29,71 @@ function loadProcessor(ctx: BaseAudioContext) {
 
 async function loadModel() {
   // A proxy error or a truncated response can itself be cached.
-  const response = await fetch(modelURL, { cache: retry ? "reload" : "force-cache" });
-  if (!response.ok) throw new Error("RNNoise download failed");
-  return response.arrayBuffer();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(modelURL, { cache: retry ? "reload" : "force-cache", signal: controller.signal });
+    if (!response.ok) throw new Error("RNNoise download failed");
+    return await response.arrayBuffer();
+  } catch (error) {
+    // A failed download must be retryable even if its first track has closed.
+    retry = true;
+    model = undefined;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-// Import this module dynamically when a send effect is requested. Connect the
-// microphone to node and node to a mono MediaStreamAudioDestinationNode.
-export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions = {}) {
-  async function prepare() {
-    if (ctx.sampleRate !== 48000) {
-      options.onFallback?.("sample-rate");
-      return;
-    }
-    try {
-      return await (model ??= loadModel().catch((error) => {
-        retry = true;
-        model = undefined;
-        throw error;
-      }));
-    } catch {
-      options.onFallback?.("wasm");
-    }
-  }
-  const [, initial] = await Promise.all([loadProcessor(ctx), options.rnnoise ? prepare() : undefined]);
-  let compiled: WebAssembly.Module | undefined;
-  if (initial) {
-    try {
-      compiled = await WebAssembly.compile(initial);
-    } catch {
-      model = undefined;
-      retry = true;
-      options.onFallback?.("wasm");
-    }
-  }
+// Start the protected stream without waiting for the model download.
+export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions) {
+  await loadProcessor(ctx);
   const node = new AudioWorkletNode(ctx, "tsuguspeak-tx", {
     channelCount: 1,
     channelCountMode: "explicit",
     outputChannelCount: [1],
-    processorOptions: { protection: !!options.protection, muted: !!options.muted, module: compiled },
+    processorOptions: { expander: options.expander, muted: !!options.muted },
   });
   let closed = false,
     revision = 0,
     muteId = 0;
-  let sent = !!compiled;
+  let sent = false;
+  let meter: TxMeter | undefined;
+  function fallback() {
+    sent = false;
+    model = undefined;
+    retry = true;
+    options.onFallback();
+  }
   let finish: ((current: boolean) => void) | undefined;
   node.port.onmessage = ({ data }) => {
     if (closed) return;
     if (data === "overload") options.onOverload?.();
-    if (data === "unavailable") {
-      sent = false;
-      model = undefined;
-      retry = true;
-      options.onFallback?.("wasm");
-    }
+    if (data === "unavailable") fallback();
+    if (typeof data?.rawDb === "number") meter = data;
     if (data === muteId) finish?.(true);
   };
 
   return {
     node,
-    setProtection(enabled: boolean) {
-      if (!closed) node.port.postMessage({ op: "protect", enabled });
+    get meter() {
+      return meter;
+    },
+    setExpander(options: Expander) {
+      if (!closed) node.port.postMessage({ op: "expander", options });
     },
     async setRNNoise(enabled: boolean) {
-      if (closed) return false;
+      if (closed) return;
       const ticket = ++revision;
-      const bytes = enabled && !sent ? await prepare() : undefined;
-      if (closed || ticket !== revision || (enabled && !sent && !bytes)) return false;
-      // A compiled WebAssembly.Module can trigger messageerror on the
-      // worklet port even though the same module works in processorOptions.
-      node.port.postMessage({ op: "noise", enabled, bytes });
-      if (bytes) sent = true;
-      return true;
+      try {
+        // Sending bytes avoids a WebAssembly.Module clone error on some ports.
+        const bytes = enabled && !sent ? await (model ??= loadModel()) : undefined;
+        if (closed || ticket !== revision) return;
+        node.port.postMessage({ op: "noise", enabled, bytes });
+        if (bytes) sent = true;
+      } catch {
+        if (!closed && ticket === revision) fallback();
+      }
     },
     // Fade before disabling the raw track. A newer command cancels a pending
     // mute. Do not wait indefinitely for an inactive audio graph.
@@ -106,6 +101,7 @@ export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions = 
       finish?.(false);
       if (closed) return Promise.resolve(false);
       node.port.postMessage({ op: "mute", muted, id: ++muteId });
+      if (muted) meter = undefined;
       if (!muted || ctx.state !== "running") return Promise.resolve(true);
       return new Promise((resolve) => {
         const timeout = setTimeout(() => finish?.(true), 50);

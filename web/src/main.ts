@@ -373,12 +373,6 @@ gestures({
   temporary: (on) => voice.temporary(on),
   muted: () => !!m.data && !!m.room && !m.me.mic,
   ptt: () => m.ptt && !!m.room,
-  toggle: () => {
-    if (m.data) voice.mic();
-  },
-  sound: () => {
-    if (m.data) voice.sound();
-  },
   chat: () => pane("chat"),
   enter: (id) => void voice.join(id),
   move: (id, to) => voice.move(id, to),

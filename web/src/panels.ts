@@ -4,6 +4,7 @@ import type { Model } from "./model";
 import type { View } from "./view";
 import { bitrates, networkDetails } from "./settings";
 import { icon, type Icon } from "./icon";
+import { bindScope, scope } from "./scope";
 import {
   $,
   all,
@@ -46,7 +47,7 @@ type Actions = {
 };
 
 // What is kept on this device of the sound settings.
-const kept = ["device", "output", "ns", "agc", "echo", "balance", "limit", "protection", "rnnoise"] as const;
+const kept = ["device", "output", "ns", "echo"] as const;
 
 export class Panels {
   private redraw: (() => void)[] = [];
@@ -62,20 +63,19 @@ export class Panels {
     try {
       const saved = JSON.parse(pref("audio") ?? "{}");
       for (const key of kept) if (typeof saved[key] === typeof audio[key]) Object.assign(audio, { [key]: saved[key] });
+      // Two kinds of noise suppression were kept apart once: either of them on is this one on.
+      if (saved.rnnoise) audio.ns = true;
       m.ptt = saved.ptt === true;
+      const { enabled, auto, thresholdDb } = saved.expander ?? {};
+      if (typeof enabled === "boolean" && typeof auto === "boolean" && Number.isFinite(thresholdDb))
+        audio.setExpander({ enabled, auto, thresholdDb: Math.max(-60, Math.min(-12, thresholdDb)) });
     } catch {}
-    if (!window.AudioWorkletNode) audio.balance = audio.protection = audio.rnnoise = false;
-    audio.onProcessingChange = () => {
-      for (const key of ["protection", "rnnoise"] as const) {
-        $(`#pop [data-sw=${key}]`)?.setAttribute("aria-checked", String(audio[key]));
-      }
-      this.keep();
-    };
   }
 
   private keep() {
     const { m, audio } = this;
-    pref("audio", JSON.stringify({ ...Object.fromEntries(kept.map((key) => [key, audio[key]])), ptt: m.ptt }));
+    const values = Object.fromEntries(kept.map((key) => [key, audio[key]]));
+    pref("audio", JSON.stringify({ ...values, expander: audio.expander, ptt: m.ptt }));
   }
 
   password(c: Channel, wrong: boolean) {
@@ -402,12 +402,8 @@ export class Panels {
           rule +
           line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
           line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
-          line("强降噪", toggle("rnnoise", a.rnnoise, "强降噪", !window.AudioWorkletNode), "keyboard") +
-          line("防喷防爆", toggle("protection", a.protection, "防喷防爆", !window.AudioWorkletNode), "gauge") +
-          line("自动增益", toggle("agc", a.agc, "自动增益"), "trending-up") +
-          line("自动音量平衡", toggle("balance", a.balance, "自动音量平衡", !window.AudioWorkletNode), "volume-2") +
-          line("防爆音", toggle("limit", a.balance || a.limit, "防爆音", a.balance), "chevrons-down-up") +
           `<div class="not-phone">${line("说话", segments("ptt", "说话", Number(m.ptt), ["常开", "按住空格"]), "keyboard")}</div>` +
+          (window.AudioWorkletNode ? rule + scope(a) : "") +
           rule +
           line(
             "主题",
@@ -420,6 +416,7 @@ export class Panels {
     );
     if (!d) return;
     this.view.tracks.bind();
+    if ($("#scope", d)) bindScope(d, a, () => this.keep());
     const out = $("#out", d);
     out.onclick = () => {
       if (sure(out, "再次点击以退出")) this.actions.logout();
@@ -438,31 +435,11 @@ export class Panels {
           })
           .catch(this.actions.fail);
       });
-    for (const key of ["protection", "rnnoise"] as const) {
-      $(`[data-sw=${key}]`, d).onclick = () => a.setProcessing(key, !a[key]);
-    }
-    const balance = $<HTMLButtonElement>("[data-sw=balance]", d);
-    const limit = $<HTMLButtonElement>("[data-sw=limit]", d);
-    const syncLimit = () => {
-      limit.disabled = a.balance;
-      limit.setAttribute("aria-checked", String(a.balance || a.limit));
-      limit.title = a.balance ? "自动音量平衡已包含防爆音" : "";
-    };
-    syncLimit();
-    balance.onclick = () => {
-      a.setBalance(!a.balance);
-      balance.setAttribute("aria-checked", String(a.balance));
-      syncLimit();
-      this.keep();
-    };
-    for (const key of ["echo", "ns", "agc", "limit"] as const) {
+    for (const key of ["echo", "ns"] as const) {
       const b = $(`[data-sw=${key}]`, d);
       b.onclick = () => {
-        if (key === "limit") a.setLimit(!a.limit);
-        else {
-          a[key] = !a[key];
-          void a.replaceMic();
-        }
+        a[key] = !a[key];
+        void a.replaceMic();
         b.setAttribute("aria-checked", String(a[key]));
         this.keep();
       };

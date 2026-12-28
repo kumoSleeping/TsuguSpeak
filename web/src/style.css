@@ -1248,6 +1248,62 @@ svg.i {
 .sw:disabled {
   opacity: 0.4;
 }
+/* The microphone drawn as a track, with the line a voice has to pass: taken anywhere, up or down. */
+.scope {
+  position: relative;
+  height: 64px;
+  margin: 2px 8px 4px;
+  outline-offset: 4px;
+  border-radius: 4px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.scope canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 14%);
+  mask-image: linear-gradient(90deg, transparent, #000 14%);
+}
+.scope i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  margin-top: -0.75px;
+  border-radius: 1px;
+  background: var(--ink-2);
+  transition: opacity var(--fade) var(--ease);
+}
+.scope i::after {
+  content: "";
+  position: absolute;
+  right: -5px;
+  top: -5.25px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: oklch(1 0 0);
+  box-shadow:
+    0 0 0 0.5px oklch(0 0 0/0.14),
+    0 1px 4px oklch(0 0 0/0.22);
+}
+/* By itself it moves with the room's noise: thinner, no handle, until it is taken. */
+.scope.auto:not(:hover, .on) i {
+  background: var(--ink-4);
+}
+.scope.auto:not(:hover, .on) i::after {
+  opacity: 0;
+}
+.scope.off i {
+  opacity: 0;
+}
+.scope.off:hover i {
+  opacity: 0.4;
+}
+.ln .val#gate-db {
+  width: auto;
+}
 .rg {
   appearance: none;
   -webkit-appearance: none;

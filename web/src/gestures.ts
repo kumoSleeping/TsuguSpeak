@@ -17,8 +17,6 @@ type Actions = {
   temporary: (on: boolean) => void;
   muted: () => boolean;
   ptt: () => boolean;
-  toggle: () => void;
-  sound: () => void;
   chat: () => void;
   enter: (id: string) => void;
   move: (id: string, to: string) => void;
@@ -170,10 +168,6 @@ export function gestures(action: Actions) {
       e.preventDefault();
       if (!e.repeat) hold();
       return;
-    }
-    if (!e.repeat) {
-      if (e.key.toLowerCase() === "m") action.toggle();
-      if (e.key.toLowerCase() === "d") action.sound();
     }
     const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
     if (dir && el.id === "split") {

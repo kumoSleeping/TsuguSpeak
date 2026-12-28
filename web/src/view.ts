@@ -13,8 +13,8 @@ const avatar = (p: Member, mark = false) => {
   const muted = mark && (!p.mic || !p.snd || p.gagged);
   return face(p.id, p.seed, muted ? `<span class="bdg">${icon(p.snd ? "mic-off" : "headphone-off", 11)}</span>` : "");
 };
-const key = (action: string, text: string, i: Icon, off = false, shortcut = "") =>
-  `<button class="key" data-do="${action}" aria-label="${text}" aria-pressed="${off}" title="${text}${shortcut}">${icon(i, 17)}</button>`;
+const key = (action: string, text: string, i: Icon, off = false) =>
+  `<button class="key" data-do="${action}" aria-label="${text}" aria-pressed="${off}" title="${text}">${icon(i, 17)}</button>`;
 
 // A log line as it is said: 进入, 离开, 从 X 移入, 移至 X, 被 X 移出.
 function passing({ kind, text }: Log) {
@@ -130,8 +130,8 @@ export class View {
         (m.room
           ? m.media === "other"
             ? key("take", "移到这里", "log-in")
-            : key("mic", p.mic ? "静音" : "取消静音", p.mic ? "mic" : "mic-off", !p.mic, " M") +
-              key("snd", p.snd ? "关闭声音" : "打开声音", p.snd ? "headphones" : "headphone-off", !p.snd, " D") +
+            : key("mic", p.mic ? "静音" : "取消静音", p.mic ? "mic" : "mic-off", !p.mic) +
+              key("snd", p.snd ? "关闭声音" : "打开声音", p.snd ? "headphones" : "headphone-off", !p.snd) +
               key("leave", "离开", "log-out")
           : "") +
         (can(m.user, "admin")
@@ -371,7 +371,7 @@ export class View {
       el.classList.toggle("mute", !p.mic);
       el.setAttribute("aria-pressed", String(p.mic));
       el.setAttribute("aria-label", p.mic ? "静音" : "取消静音");
-      el.title = p.mic ? "静音 M" : "取消静音 M，按住临时说话";
+      el.title = p.mic ? "静音" : "取消静音，按住临时说话";
       html(el, icon(p.mic ? "mic" : "mic-off", 21));
     }
     const snd = $(".calls [data-do=snd]");

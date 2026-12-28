@@ -2,7 +2,7 @@ import { Playback } from "./playback";
 import { monitor, type Network } from "./network";
 import type { CoreRoom, LocalAudioTrack } from "livekit-client/core";
 import type { Controls, Ticket } from "./api";
-import type { TxAudio } from "./tx-audio";
+import type { Expander, TxAudio, TxMeter } from "./tx-audio";
 
 class Meter {
   private samples = new Float32Array(1024);
@@ -12,11 +12,14 @@ class Meter {
     this.analyser.fftSize = this.samples.length;
     from.connect(this.analyser);
   }
-  level() {
+  rms() {
     this.analyser.getFloatTimeDomainData(this.samples);
     let e = 0;
     for (const v of this.samples) e += v * v;
-    return Math.min(1, Math.sqrt(e / this.samples.length) * 8);
+    return Math.sqrt(e / this.samples.length);
+  }
+  level() {
+    return Math.min(1, this.rms() * 8);
   }
 }
 
@@ -123,13 +126,12 @@ export class AudioEngine {
     this.sink = typeof HTMLMediaElement.prototype.setSinkId === "function" ? id : "";
   }
   ns = true;
-  agc = false;
   echo = true;
-  limit = false;
-  balance = false;
-  protection = true;
-  rnnoise = false;
-  onProcessingChange?: () => void;
+  readonly txProtect = true;
+  readonly balance = true;
+  expander: Expander = { enabled: true, auto: true, thresholdDb: -42 };
+  private workletFailed = false;
+  private modelFailed = false;
 
   constructor(
     private warn: (message: string) => void,
@@ -201,6 +203,7 @@ export class AudioEngine {
   }
 
   requestMic(automatic = false): MicRequest {
+    if (!this.ctx) this.unlock();
     // getUserMedia has no abort signal. Settle the caller on cancellation
     // and stop any stream the browser grants after that point.
     let cancel!: () => void;
@@ -251,8 +254,8 @@ export class AudioEngine {
       sampleRate: 48000,
       channelCount: 1,
       echoCancellation: flag(this.echo),
-      noiseSuppression: flag(this.ns),
-      autoGainControl: flag(this.agc),
+      noiseSuppression: flag(this.ns && !this.useModel),
+      autoGainControl: flag(false),
     };
   }
 
@@ -268,6 +271,7 @@ export class AudioEngine {
     if (this.mic) this.prepared = prepared;
     else prepared?.cancel();
     this.id = id;
+    this.workletFailed = this.modelFailed = false;
 
     const generation = this.current;
     try {
@@ -409,18 +413,9 @@ export class AudioEngine {
       ?.playback.mix(
         running ? volume : Math.min(volume, 100),
         !this.snd || hush,
-        running && this.limit,
-        running && this.balance,
+        false,
+        running && this.balance && !!this.ctx?.audioWorklet,
       );
-  }
-  setBalance(enabled: boolean) {
-    this.balance = enabled;
-    for (const id of this.remotes.keys()) this.apply(id);
-  }
-
-  setLimit(enabled: boolean) {
-    this.limit = enabled;
-    for (const id of this.remotes.keys()) this.apply(id);
   }
 
   get(id: string) {
@@ -519,6 +514,7 @@ export class AudioEngine {
   // Keep the latest settings during capture or a processing change.
   // Never unpublish the working microphone to edit it.
   async replaceMic() {
+    if (!this.ns || this.input?.device !== this.device) this.modelFailed = false;
     if (!this.room || !this.ready) return;
     if (this.loading) {
       this.restartMic = true;
@@ -561,7 +557,7 @@ export class AudioEngine {
       if (this.input !== input) return;
       next.local = input.local;
       next.sender = input.sender;
-      this.input = next;
+      this.adopt(next);
       this.dispose(input);
       this.syncMic();
     } catch (err) {
@@ -611,7 +607,14 @@ export class AudioEngine {
     return input;
   }
 
-  private finishMic(capture: number) {
+  private adopt(input: Input) {
+    // A device may ignore the requested capture rate even with a 48 kHz graph.
+    const expected = this.useModel;
+    this.input = input;
+    if (expected !== this.useModel) this.restartMic = true;
+  }
+
+  private finishMic(capture: number, updateEffects = true) {
     if (capture !== this.capture) return;
     this.loading = false;
     this.applyRate();
@@ -619,7 +622,7 @@ export class AudioEngine {
       this.restartMic = false;
       void this.replaceMic();
     } else if (!this.input && this.mic) this.syncMic();
-    else void this.switchProcessing();
+    else if (updateEffects) void this.switchProcessing();
   }
 
   private async openMic() {
@@ -643,7 +646,7 @@ export class AudioEngine {
       if (capture !== this.capture || !this.mic) return raw.stop();
       raw.enabled = true;
       const input = this.makeInput(stream, device);
-      this.input = input;
+      this.adopt(input);
       await this.attach(input);
       if (input !== this.input) return;
       this.syncMic();
@@ -676,30 +679,47 @@ export class AudioEngine {
     }
   }
 
+  setExpander(patch: Partial<Expander>) {
+    const value = this.expander,
+      threshold = patch.thresholdDb ?? value.thresholdDb;
+    this.expander = {
+      enabled: typeof patch.enabled === "boolean" ? patch.enabled : value.enabled,
+      auto: typeof patch.auto === "boolean" ? patch.auto : value.auto,
+      thresholdDb: Number.isFinite(threshold) ? Math.min(-12, Math.max(-60, threshold)) : value.thresholdDb,
+    };
+    this.input?.effects?.tx.setExpander(this.expander);
+  }
+
+  txMeter(): TxMeter {
+    const input = this.input;
+    const active = this.mic && input?.raw.enabled && input.track.enabled;
+    const meter = active && input.effects?.tx.meter;
+    if (meter) return meter;
+    const level = active && !input.effects ? Math.min(0, 20 * Math.log10(Math.max(0.001, input.level.rms()))) : -60;
+    return {
+      rawDb: level,
+      outDb: level,
+      floorDb: -60,
+      thresholdDb: this.expander.auto ? -42 : this.expander.thresholdDb,
+      open: level > -60,
+    };
+  }
+
   private get processing() {
-    return this.ctx?.state === "running" && (this.protection || this.rnnoise);
+    return this.txProtect && this.ctx?.state === "running" && !this.workletFailed;
   }
 
-  setProcessing(key: "protection" | "rnnoise", enabled: boolean) {
-    this[key] = enabled;
-    if (!this.checkRate()) this.onProcessingChange?.();
-    void this.switchProcessing();
-  }
-
-  private checkRate() {
-    if (this.rnnoise && this.ctx && this.ctx.sampleRate !== 48000) {
-      this.rnnoise = false;
-      this.warn("强降噪需要 48 kHz，已跳过");
-      this.onProcessingChange?.();
-      return true;
-    }
-    return false;
+  private get useModel() {
+    if (!this.ns || this.modelFailed || this.workletFailed || !this.ctx?.audioWorklet || this.ctx.sampleRate !== 48000)
+      return false;
+    const rate = this.input?.device === this.device ? this.input.raw.getSettings().sampleRate : undefined;
+    return !rate || rate === 48000;
   }
 
   private unavailable() {
-    this.protection = this.rnnoise = false;
-    this.onProcessingChange?.();
-    this.warn("麦克风处理不可用，已切回原声");
+    this.workletFailed = true;
+    this.warn("麦克风处理暂不可用");
+    if (this.ns && this.input?.raw.getSettings().noiseSuppression !== true) void this.replaceMic();
   }
 
   private detach(input: Input, effect?: SendEffects) {
@@ -710,7 +730,6 @@ export class AudioEngine {
   }
 
   private async prepare(input: Input): Promise<SendEffects | undefined> {
-    this.checkRate();
     if (!this.processing) return;
     const ctx = this.ctx!;
     let tx: TxAudio | undefined;
@@ -719,7 +738,7 @@ export class AudioEngine {
       const { createTxAudio } = await import("./tx-audio");
       if (input.raw.readyState !== "live" || !this.processing) return;
       tx = await createTxAudio(ctx, {
-        protection: this.protection,
+        expander: this.expander,
         muted: !this.mic,
         onOverload: () => {
           if (
@@ -732,10 +751,11 @@ export class AudioEngine {
           this.lastOverload = performance.now();
           this.warn("麦克风输入过载，建议调低系统音量");
         },
-        onFallback: (reason) => {
-          if (this.input !== input || input.effects?.tx !== tx || !this.rnnoise) return;
-          this.warn(reason === "sample-rate" ? "强降噪需要 48 kHz，已跳过" : "强降噪加载失败");
-          this.setProcessing("rnnoise", false);
+        onFallback: () => {
+          if (this.input !== input || input.effects?.tx !== tx || !this.useModel) return;
+          this.modelFailed = true;
+          this.warn("已改用浏览器降噪");
+          void this.replaceMic();
         },
       });
       if (!this.processing || input.raw.readyState !== "live") {
@@ -767,15 +787,13 @@ export class AudioEngine {
 
   private configureProcessing(input: Input) {
     const effect = input.effects!;
-    effect.tx.setProtection(this.protection);
-    if (effect.noise === this.rnnoise) return;
-    // Do not hold the sender or the microphone lock while downloading the model.
-    effect.noise = this.rnnoise;
-    void effect.tx.setRNNoise(effect.noise).catch(() => {
-      if (this.input !== input || input.effects !== effect || !this.rnnoise) return;
-      this.warn("强降噪加载失败");
-      this.setProcessing("rnnoise", false);
-    });
+    effect.tx.setExpander(this.expander);
+    const settings = input.raw.getSettings();
+    const noise = this.useModel && settings.noiseSuppression !== true;
+    if (effect.noise === noise) return;
+    // Never wait for the model download while holding the microphone lock.
+    effect.noise = noise;
+    void effect.tx.setRNNoise(noise);
   }
 
   private async switchProcessing() {
@@ -786,6 +804,7 @@ export class AudioEngine {
     const capture = this.capture;
     this.loading = true;
     let next: SendEffects | undefined;
+    let switched = true;
     try {
       next = await this.prepare(input);
       if (input !== this.input || !!next !== this.processing) return;
@@ -800,13 +819,11 @@ export class AudioEngine {
       this.syncMic();
     } catch {
       if (input !== this.input) return;
-      this.protection = !!input.effects;
-      this.rnnoise = false;
-      this.onProcessingChange?.();
+      switched = false;
       this.warn("切换麦克风处理失败，已保留原音轨");
     } finally {
       if (next && input.effects !== next) this.detach(input, next);
-      this.finishMic(capture);
+      this.finishMic(capture, switched);
     }
   }
 

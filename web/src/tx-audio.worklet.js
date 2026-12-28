@@ -53,6 +53,132 @@ class Denoiser {
   }
 }
 
+// Keep a fixed 4 ms of lookahead even in bypass, so moving the divider
+// cannot skip or replay samples. Detect on the signal that will be expanded.
+const tick = Math.round(sampleRate / 1000);
+const anticipation = 4 * tick;
+const db = (power) => Math.min(0, 10 * Math.log10(Math.max(1e-6, power)));
+
+class Expander {
+  delay = new Float32Array(anticipation);
+  position = 0;
+  reductions = new Float64Array(220);
+  cursor = 0;
+  sum = 0;
+  filled = 0;
+  goal = 1;
+  floor = -54;
+  reference = -36;
+  quiet = 0;
+  open = false;
+  hold = 0;
+  gain = 1;
+  delta = 0;
+  power = 0;
+  energy = 0;
+  count = 0;
+  detectedSum = 0;
+  rawSum = 0;
+  outSum = 0;
+  meterCount = 0;
+
+  configure(options) {
+    this.enabled = options.enabled;
+    this.auto = options.auto;
+    this.manual = options.thresholdDb;
+  }
+
+  get threshold() {
+    if (!this.auto) return this.manual;
+    return Math.max(-48, Math.min(-32, this.floor + 12), Math.min(-28, this.reference - 10));
+  }
+
+  detect(power) {
+    // Give a weak initial consonant a head start after sustained silence.
+    const instant = db(power);
+    const onset = this.auto && this.reference < -32 && power > this.power * 4;
+    const first = this.auto && this.quiet >= 450 && instant >= -51;
+    this.quiet = instant < -51 ? this.quiet + 1 : 0;
+    this.detectedSum += power;
+    // A 4:1 ratio of down/up steps tracks the lower fifth of quiet frames.
+    this.power += (power - this.power) * 0.12;
+    const level = db(this.power);
+    if (level < -34)
+      this.floor = Math.max(-60, Math.min(-34, this.floor + (level < this.floor ? -0.016 : 0.004)));
+
+    const threshold = this.threshold;
+    // A strong onset gets a fast path before the smoothed detector catches up.
+    if (first || level >= threshold - (this.open ? 5 : 0) || instant > threshold + (onset ? -3 : 5))
+      this.hold = 300;
+    else if (this.hold) this.hold--;
+    this.open = this.hold > 0;
+    const distance = threshold - level;
+    // Continuous 8 dB knee, then 2:1 below it. Never mute a quiet voice.
+    const cut = distance <= -4 ? 0 : distance < 4 ? (distance + 4) ** 2 / 16 : Math.min(18, distance);
+    if (this.open || !this.enabled) {
+      // The lookahead covers one detector tick and the full 3 ms opening ramp.
+      if (this.goal !== 1) this.delta = (1 - this.gain) / (3 * tick);
+      this.goal = 1;
+      this.cursor = this.sum = this.filled = 0;
+      return;
+    }
+    // A moving average fades down over 220 ms even when the target varies
+    // from frame to frame. An onset discards all preceding attenuation.
+    const history = this.reductions;
+    if (this.filled === history.length) this.sum -= history[this.cursor];
+    else this.filled++;
+    history[this.cursor] = 1 - 10 ** (-cut / 20);
+    this.sum += history[this.cursor];
+    if (++this.cursor === history.length) this.cursor = 0;
+    this.goal = 1 - this.sum / history.length;
+    this.delta = (this.goal - this.gain) / tick;
+  }
+
+  sample(x) {
+    const y = this.delay[this.position];
+    this.delay[this.position] = x;
+    if (++this.position === anticipation) this.position = 0;
+    this.energy += x * x;
+    if (++this.count === tick) {
+      this.detect(this.energy / tick);
+      this.count = this.energy = 0;
+    }
+    if (this.delta) {
+      const next = this.gain + this.delta;
+      this.gain = this.delta > 0 ? Math.min(this.goal, next) : Math.max(this.goal, next);
+      if (this.gain === this.goal) this.delta = 0;
+    }
+    return y * this.gain;
+  }
+
+  meter(raw, out, port) {
+    this.rawSum += raw * raw;
+    this.outSum += out * out;
+    if (++this.meterCount < 40 * tick) return;
+    // Track typical strong syllables after denoising, before expansion.
+    // Ignore quiet frames and cap each 40 ms adjustment to reject spikes.
+    const level = db(this.detectedSum / 40);
+    if (level > -32 && level < -10) this.reference += level > this.reference ? 0.2 : -0.08;
+    port.postMessage({
+      rawDb: db(this.rawSum / this.meterCount),
+      outDb: db(this.outSum / this.meterCount),
+      floorDb: this.floor,
+      thresholdDb: this.threshold,
+      open: !this.enabled || this.open,
+    });
+    this.detectedSum = this.rawSum = this.outSum = this.meterCount = 0;
+  }
+
+  clear() {
+    this.delay.fill(0);
+    this.open = false;
+    this.quiet = this.hold = this.power = this.energy = this.count = this.delta = 0;
+    this.detectedSum = this.rawSum = this.outSum = this.meterCount = 0;
+    this.cursor = this.sum = this.filled = 0;
+    this.gain = this.goal = 1;
+  }
+}
+
 // Fourfold true-peak detection (BS.1770 Annex 2). Long, Blackman-windowed
 // sinc phases reduce under-reading on sharp transients. The 3/4 phase is
 // the time reverse of 1/4; the original samples supply the fourth phase.
@@ -86,11 +212,10 @@ class Limiter {
   attack = 0;
   hold = 0;
 
-  peak(x, mix) {
+  peak(x) {
     const h = this.history;
     h[this.head] = h[this.head + taps] = x;
     if (++this.head === taps) this.head = 0;
-    if (mix === 0) return 0;
     let a = 0,
       b = 0,
       c = 0;
@@ -105,11 +230,11 @@ class Limiter {
     return Math.max(Math.abs(x), Math.abs(a), Math.abs(b), Math.abs(c));
   }
 
-  sample(x, mix) {
+  sample(x) {
     const y = this.delay[this.index];
     this.delay[this.index] = x;
     if (++this.index === lookahead) this.index = 0;
-    const peak = this.peak(x, mix);
+    const peak = this.peak(x);
     if (peak > knee) {
       // Leave headroom for inter-sample estimation error. Finish the attack
       // before the oldest supporting sample reaches the output.
@@ -129,8 +254,7 @@ class Limiter {
       this.goal = this.gain;
       this.attack = 0;
     }
-    const limited = Math.max(-ceiling, Math.min(ceiling, y * this.gain));
-    return y + mix * (limited - y);
+    return Math.max(-ceiling, Math.min(ceiling, y * this.gain));
   }
 
   clear() {
@@ -144,6 +268,7 @@ class Limiter {
 class TxAudio extends AudioWorkletProcessor {
   hp = new HighPass();
   limiter = new Limiter();
+  expander = new Expander();
   gain = 0;
   wet = 0;
   noise = false;
@@ -160,15 +285,13 @@ class TxAudio extends AudioWorkletProcessor {
 
   constructor({ processorOptions: options }) {
     super();
-    this.protect = options.protection;
-    this.mix = Number(this.protect);
+    this.expander.configure(options.expander);
     this.muted = options.muted;
-    if (options.module) this.setNoise(true, options.module);
     this.port.onmessageerror = () => this.port.postMessage("unavailable");
     this.port.onmessage = ({ data }) => {
       switch (data.op) {
-        case "protect":
-          this.protect = data.enabled;
+        case "expander":
+          this.expander.configure(data.options);
           break;
         case "noise":
           this.requestNoise(data.enabled, data.bytes);
@@ -235,6 +358,7 @@ class TxAudio extends AudioWorkletProcessor {
 
   clear() {
     this.hp.z1 = this.hp.z2 = 0;
+    this.expander.clear();
     this.limiter.clear();
     this.denoiser?.reset();
     this.priming = this.noise ? frame * 3 : 0;
@@ -260,22 +384,22 @@ class TxAudio extends AudioWorkletProcessor {
       if (this.drained) {
         this.drained = false;
         this.wet = Number(this.noise);
-        this.warmup = lookahead + this.priming;
+        this.warmup = anticipation + lookahead + this.priming;
       }
       const raw = input && Number.isFinite(input[i]) ? input[i] : 0;
       this.observe(raw);
-      this.mix = step(this.mix, Number(this.protect));
-      let y = raw + this.mix * (this.hp.sample(raw) - raw);
+      let y = this.hp.sample(raw);
       if (this.noise || this.wet) {
         const clean = this.denoiser.sample(y);
         if (this.priming > 0) this.priming--;
         else this.wet = step(this.wet, Number(this.noise));
         y += this.wet * (clean - y);
       }
-      y = this.limiter.sample(y, this.mix);
+      y = this.limiter.sample(this.expander.sample(y));
       if (this.warmup > 0) this.warmup--;
       else this.gain = step(this.gain, Number(!this.muted));
       out[i] = y * this.gain;
+      this.expander.meter(raw, out[i], this.port);
     }
     return true;
   }

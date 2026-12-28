@@ -4,6 +4,8 @@ const energyAt = (lufs) => 10 ** ((lufs + 0.691) / 10);
 const loudness = (energy) => -0.691 + 10 * Math.log10(energy);
 const clamp = (db) => Math.max(-12, Math.min(12, db));
 const floor = energyAt(-50);
+const learningFloor = -36; // LUFS. Affects calibration only, never playback.
+const referenceGap = 13;
 const shout = energyAt(-6);
 const ceiling = 10 ** (-3 / 20);
 const knee = 0.60;
@@ -32,6 +34,39 @@ class Biquad {
   }
 }
 
+// P70 of the last 90 seconds of trusted 100 ms hops. Quarter-LU bins
+// keep the work per update bounded and avoid sorting on the audio thread.
+class SpeechReference {
+  history = new Uint8Array(900);
+  bins = new Uint16Array(181);
+  count = 0;
+
+  constructor(lufs) {
+    this.lufs = lufs;
+    this.minimum = energyAt(Math.max(learningFloor, lufs - referenceGap));
+  }
+
+  add(energy) {
+    const index = this.count % this.history.length;
+    const bin = Math.min(this.bins.length - 1, Math.round((loudness(energy) - learningFloor) * 4));
+    if (this.count >= this.history.length) this.bins[this.history[index]]--;
+    this.history[index] = bin;
+    this.bins[bin]++;
+    this.count++;
+
+    // Wait for two seconds of credible speech before replacing a saved reference.
+    if (this.count < 20) return;
+    let rank = Math.ceil(0.7 * Math.min(this.count, this.history.length));
+    let i = 0;
+    while (rank > this.bins[i]) {
+      rank -= this.bins[i];
+      i++;
+    }
+    this.lufs = learningFloor + i / 4;
+    this.minimum = energyAt(Math.max(learningFloor, this.lufs - referenceGap));
+  }
+}
+
 class SpeechMeter {
   shelf = new Biquad(1681.974450955533, 0.7071752369554196, true);
   rlb = new Biquad(38.13547087602444, 0.5003270373238773);
@@ -51,6 +86,8 @@ class SpeechMeter {
   phase = 0;
   partial = 0;
   position = 0;
+  recent = new Float64Array(4);
+  cursor = 0;
   hops = new Float64Array(4);
   blocks = new Float64Array(100);
   hop = 0;
@@ -60,10 +97,17 @@ class SpeechMeter {
   target = 0;
   settled = 0;
   saved = NaN;
+  savedReference = NaN;
+  quantumEnergy = 0;
+
+  constructor(reference) {
+    this.reference = new SpeechReference(reference);
+  }
 
   sample(raw) {
     const y = this.rlb.filter(this.shelf.filter(raw));
     this.sum += y * y;
+    this.quantumEnergy += y * y;
     if ((raw < 0) !== (this.previous < 0)) this.crossings++;
     this.previous = raw;
     this.partial += raw;
@@ -108,7 +152,13 @@ class SpeechMeter {
   }
 
   update(mean, peak, voiced) {
-    if (!voiced) {
+    // Check 400 ms of consecutive input, including quiet gaps. Isolated
+    // syllables must not accumulate into a false calibration over minutes.
+    const recent = this.recent;
+    recent[this.cursor++ % 4] = mean;
+    const sustained = (recent[0] + recent[1] + recent[2] + recent[3]) / 4;
+    // Reject before either trusted history advances.
+    if (!voiced || Math.min(mean, sustained) < this.reference.minimum) {
       this.burst = 0;
       return false;
     }
@@ -118,6 +168,7 @@ class SpeechMeter {
       if (++this.burst <= 10) return false;
     } else this.burst = 0;
 
+    this.reference.add(mean);
     // 400 ms windows, advanced by 100 ms of active audio. The absolute
     // gate is voice-specific. Recompute the relative gate over the last 10 s.
     const h = this.hops, b = this.blocks;
@@ -138,7 +189,8 @@ class SpeechMeter {
       included++;
     }
     this.power = sum / included;
-    this.target = clamp(-18 - loudness(this.power));
+    const desired = clamp(-18 - loudness(this.power));
+    this.target = Number.isFinite(this.reference.lufs) ? desired : Math.min(0, desired);
     return true;
   }
 
@@ -147,9 +199,12 @@ class SpeechMeter {
     if (Math.abs(this.target - db) > 0.2) this.settled = 0;
     else if (++this.settled >= 20 && this.count >= 40) {
       this.settled = 0;
-      if (!Number.isFinite(this.saved) || Math.abs(this.saved - db) >= 0.15) {
+      const referenceLufs = this.reference.lufs;
+      if (!Number.isFinite(this.saved) || Math.abs(this.saved - db) >= 0.15 ||
+          Math.abs(this.savedReference - referenceLufs) >= 0.5) {
         this.saved = db;
-        port.postMessage({ gainDb: db, loudness: loudness(this.power) });
+        this.savedReference = referenceLufs;
+        port.postMessage({ gainDb: db, referenceLufs });
       }
     }
   }
@@ -198,14 +253,15 @@ class Leveller extends AudioWorkletProcessor {
     return [{ name: "volume", defaultValue: 1, minValue: 0, maxValue: 2 }];
   }
 
-  meter = new SpeechMeter();
   limiter = new PeakLimiter();
   stopped = false;
 
   constructor(options) {
     super();
     const initial = options.processorOptions?.gainDb;
-    this.db = Number.isFinite(initial) ? clamp(initial) : 0;
+    const reference = options.processorOptions?.referenceLufs;
+    this.meter = new SpeechMeter(Number.isFinite(reference) ? reference : -Infinity);
+    this.db = Number.isFinite(initial) && Number.isFinite(reference) ? clamp(initial) : 0;
     this.port.onmessage = () => { this.stopped = true; };
   }
 
@@ -213,6 +269,7 @@ class Leveller extends AudioWorkletProcessor {
     if (this.stopped) return false;
     const input = inputs[0][0], out = outputs[0][0], n = out.length;
     let power = 0, peak = 0;
+    this.meter.quantumEnergy = 0;
     for (let i = 0; i < n; i++) {
       const x = input ? input[i] : 0;
       const e = x * x;
@@ -224,7 +281,10 @@ class Leveller extends AudioWorkletProcessor {
     // Freeze immediately on silence or an impulse, even between meter hops.
     if (power < floor * 0.3 || peak > power * 16) this.meter.active = false;
     const duration = n / sampleRate;
-    const delta = this.meter.active && power < this.meter.power * 8
+    // A hop decision can be 100 ms old. Stop an unfinished ramp even
+    // when the first quiet render quantum arrives between decisions.
+    const eligible = this.meter.quantumEnergy / n >= this.meter.reference.minimum;
+    const delta = this.meter.active && eligible && power < this.meter.power * 8
       ? Math.max(-2.5 * duration, Math.min(duration, this.meter.target - this.db))
       : 0;
     let gain = 10 ** (this.db / 20);
