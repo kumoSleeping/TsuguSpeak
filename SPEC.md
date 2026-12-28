@@ -57,10 +57,11 @@
 │   └── main.go                    # 【Backend Codex 负责】CLI 入口、配置、优雅退出
 ├── internal/
 │   ├── fault/                     # 【Backend Codex 负责】统一错误 Kind 注册与 HTTP 映射
+│   ├── access/                    # 【Backend Codex 负责】单点判权入口（access.Check）与防爆破限速
 │   ├── config/                    # 【Backend Codex 负责】配置与环境变量
 │   ├── auth/                      # 【Backend Codex 负责】auth.Provider 接口 + v1 NickProvider
 │   ├── store/                     # 【Backend Codex 负责】store.Store 接口 + SQLiteStore 迁移与默认种子
-│   ├── media/                     # 【Backend Codex 负责】media.Backend 接口 + HS256 JWT + Embedded/External/Disabled LiveKit
+│   ├── media/                     # 【Backend Codex 负责】media.Backend 接口 + HS256 JWT + Embedded/External/Disabled LiveKit + 主动踢人对账
 │   ├── agent/                     # 【Backend Codex 负责】agent.Provider 接口 + v1 NullProvider（预留语音 Agent 注入）
 │   ├── hub/                       # 【Backend Codex 负责】实时麦位/在线状态、WS 广播、RTT 心跳
 │   └── api/                       # 【Backend Codex 负责】HTTP/Satori/Voice/Ir-APP 路由（纯接口依赖注入，无模式分支）
@@ -110,8 +111,8 @@
 
 - `voice_trail.on`（`bool`）：频道默认是否记录声轨（含新加入者）。
 - `voice_trail.except`（`[]string`）：例外用户 ID 列表。实际是否记录某人：`effective = on != contains(except, user_id)`。
-- 密码仅由服务端/管理员设置并存不可逆哈希（`password_hash`），绝不返回前端，**管理员也看不到原密码**（#141）；前端只看到 `locked: boolean`。
-- **管理员免密自由进锁房**（#141）；仅非管理层级进入锁定频道需输入密码并由服务端校验（带基础防爆破限速）。
+- 密码仅由服务端/管理成员设置，采用 Go 标准库 `crypto/pbkdf2`（SHA-256、600000 次、16 字节随机盐、常数时间比对，零新增依赖），绝不返回前端，**管理成员也看不到原密码**（#141）；前端只看到 `locked: boolean`。
+- **管理成员免密自由进锁房**（#141）；仅非管理层级进入锁定频道需输入密码。防爆破照 Ir 规范：**先查次数再算哈希**（避免 1 核被 PBKDF2 打满），同客户端（IPv6 按 `/64`）及同成员 10 分钟内错 20 次返回 `429 too_many` 并封 10 分钟；输对后记录 `(channel_id, user_id, pass_ver)`，换密码（`pass_ver++`）前不再重复询问。
 
 ### 3.2 成员与麦位状态（Presence）
 ```json
@@ -187,7 +188,7 @@
 - `POST /v1/internal/session`
   - 请求：`{"name": "kumo"}`（可重复调用修改昵称）
   - 响应：`200 {"user": {id, name, seed, role}}`，同时下发 `Set-Cookie: irspeak_sid=<token>; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`。
-  - 首位创建会话的用户（或持有 `--admin-token` 者）自动赋予 `role: "admin"`，其余为 `"member"`；若请求携带有效 Cookie 且已有会话则复用原 `id`。
+  - **严禁「首位进来的自动成为管理员」**（#156 安全修正，防公网被陌生人抢占管理员）：v1 免登录阶段默认普通成员（`admin: false, all: true`），仅持有显式 `--admin-token`（后续登录阶段为本机 `irspeak master`）才授予管理权限；所有判权必须收口到单一 `internal/access` 函数（参考 `design/权限.md`）。
 - `POST /v1/internal/session.logout` -> 清除 Cookie。
 
 ### 4.3 Satori 风格频道树接口
@@ -203,7 +204,8 @@
 - `POST /v1/internal/voice.join`
   - 请求：`{"channel_id": "one", "password": "", "route_id": "hk"}`
   - 校验：人数上限、密码（错误返回 `403 {"error": "wrong_password"}`）。
-  - 行为：若用户原在别的频道，先记 `move` 事件并移出；签发短期（10 分钟）LiveKit HS256 JWT（room = `ch_<channel_id>`，identity = `user.id`，name = `user.name`，仅允许 `microphone` 发布）。
+  - 行为：若用户原在别的频道，先记 `move` 事件并移出；签发**短期（1 分钟）** LiveKit HS256 JWT（room = `ch_<channel_id>`，identity = `user.id`，name = `user.name`，仅允许 `microphone` 发布）。
+  - **踢出/收回权限主动对账（#156 安全修正）**：自建 LiveKit 不会因停发令牌而作废旧令牌；踢出/移出/禁言时必须用纯 Go HTTP POST JSON 调用 LiveKit `RemoveParticipant` / `UpdateParticipant`（HS256 `roomAdmin: true`，零新增依赖），并配合 30 秒定时对账循环与 webhook 回调防旧令牌回连。
   - 响应：`{"livekit_url": "ws://...", "token": "<jwt>", "room_name": "ch_one", "effective_kbps": 32, "channel": Channel}`
 - `POST /v1/internal/voice.token.refresh` -> 仅当前已在房成员可刷新短期 JWT，防被踢后长期复用旧 Token。
 - `POST /v1/internal/voice.leave` -> 离开当前语音频道并广播。
