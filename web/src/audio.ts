@@ -32,6 +32,7 @@ type Remote = {
 
 type MicResult = { stream: MediaStream } | { error: unknown };
 export type MicRequest = { result: Promise<MicResult | undefined>; cancel: () => void };
+const cues = { in: [587, 880], out: [880, 587], on: [784], off: [523] };
 const opus = { dtx: true, red: true, forceStereo: false };
 
 function micError(error: unknown) {
@@ -127,6 +128,7 @@ export class AudioEngine {
   }
   ns = true;
   echo = true;
+  cues = true;
   readonly txProtect = true;
   readonly balance = true;
   expander: Expander = { enabled: true, auto: true, thresholdDb: -42 };
@@ -154,6 +156,44 @@ export class AudioEngine {
       };
     }
     if (this.ctx.state !== "running") void this.ctx.resume().catch(() => this.playback(true));
+  }
+
+  /** A soft sound of the page's own, through the chosen speaker: someone in or out, a key on or off. */
+  cue(kind: keyof typeof cues) {
+    const ctx = this.ctx;
+    if (!this.cues || ctx?.state !== "running" || (!this.snd && kind !== "off")) return;
+    const out = ctx.createGain();
+    out.gain.value = 0.06;
+    let at = ctx.currentTime + 0.02,
+      end = () => out.disconnect();
+    if (this.sink) {
+      const to = ctx.createMediaStreamDestination(),
+        element = new Audio();
+      element.srcObject = to.stream;
+      out.connect(to);
+      void element
+        .setSinkId(this.sink)
+        .then(() => element.play())
+        .catch(() => {});
+      at += 0.15;
+      end = () => {
+        out.disconnect();
+        element.srcObject = null;
+      };
+    } else out.connect(ctx.destination);
+    for (const note of cues[kind]) {
+      const tone = ctx.createOscillator(),
+        gain = ctx.createGain();
+      tone.frequency.value = note;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(1, at + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.001, at + 0.18);
+      tone.connect(gain).connect(out);
+      tone.start(at);
+      tone.stop(at + 0.2);
+      at += 0.09;
+    }
+    window.setTimeout(end, 1000);
   }
 
   private playback(blocked: boolean) {

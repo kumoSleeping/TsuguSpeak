@@ -142,31 +142,30 @@ func (h *Hub) canRead(userID, id string) bool {
 	return ok && (!c.Locked || m != nil && m.ChannelID == id)
 }
 
-func (h *Hub) Logs(u store.User, id string) ([]store.RoomLog, error) {
+func (h *Hub) readableRoom(u store.User, id string) (bool, error) {
 	if err := access.Check(u, access.Channel, id); err != nil {
-		return nil, err
+		return false, err
 	}
 	h.mu.Lock()
-	c, ok := h.channels[id]
-	allowed := h.canRead(u.ID, id)
-	h.mu.Unlock()
-	if !ok || c.Type != store.Voice {
-		return nil, fault.NotFound
+	defer h.mu.Unlock()
+	if h.channels[id].Type != store.Voice {
+		return false, fault.NotFound
 	}
-	if !allowed {
-		return []store.RoomLog{}, nil
-	}
+	return h.canRead(u.ID, id), nil
+}
 
+func (h *Hub) Logs(u store.User, id string) ([]store.RoomLog, error) {
+	allowed, err := h.readableRoom(u, id)
+	if err != nil || !allowed {
+		return []store.RoomLog{}, err
+	}
 	logs, err := h.db.Logs(id)
 	if err != nil {
 		return nil, err
 	}
 	// A member may leave or a room may be locked while SQLite is reading.
-	h.mu.Lock()
-	allowed = h.canRead(u.ID, id)
-	h.mu.Unlock()
-	if !allowed {
-		return []store.RoomLog{}, nil
+	if allowed, err = h.readableRoom(u, id); err != nil || !allowed {
+		return []store.RoomLog{}, err
 	}
 	return logs, nil
 }
@@ -302,17 +301,21 @@ func (h *Hub) broadcast(op string, data any) {
 func (h *Hub) presence(m *member) { h.broadcast("presence.updated", m.Presence) }
 
 func entry(u store.User, id, kind, text string) store.RoomLog {
-	return store.RoomLog{ChannelID: id, Kind: kind, Text: text, UserID: u.ID, UserName: u.Name, CreatedAt: time.Now().Unix(), Meta: map[string]any{}}
+	return store.RoomLog{ChannelID: id, Kind: kind, Text: text, UserID: u.ID, UserName: u.Name, UserAvatar: u.Avatar, CreatedAt: time.Now().Unix(), Meta: map[string]any{}}
+}
+
+func (h *Hub) roomEvent(id, op string, data any) {
+	b := event(op, data)
+	for _, m := range h.members {
+		if h.canRead(m.ID, id) {
+			h.send(m, b)
+		}
+	}
 }
 
 func (h *Hub) logEvents(logs []store.RoomLog) {
 	for _, e := range logs {
-		b := event("log.appended", e)
-		for _, m := range h.members {
-			if h.canRead(m.ID, e.ChannelID) {
-				h.send(m, b)
-			}
-		}
+		h.roomEvent(e.ChannelID, "log.appended", e)
 	}
 }
 

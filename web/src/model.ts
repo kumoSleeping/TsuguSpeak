@@ -43,15 +43,14 @@ export class Model {
   // more than the tab itself had. Gone with the tab.
   inside = false;
   save(inside: boolean) {
-    const { data, view, pane, page, route, ms, controls, queue, accounts, update } = this;
+    const { data, view, page, route, ms, controls, queue, accounts, update } = this;
     if (!data) return;
     const kept = {
       data: { ...data, logs: { [view]: this.logs } },
-      ...{ inside, view, pane, page, route, ms, queue, accounts, update },
+      ...{ inside, view, page, route, ms, queue, accounts, update },
       controls: { ...controls, temp: false },
       folded: [...this.folded],
       opened: [...this.opened],
-      seen: [...this.seen],
       drafts: [...this.drafts],
     };
     try {
@@ -63,11 +62,10 @@ export class Model {
       const raw = sessionStorage.getItem(keptKey);
       sessionStorage.removeItem(keptKey);
       if (!raw) return false;
-      const { folded, opened, seen, drafts, ...rest } = JSON.parse(raw);
+      const { folded, opened, drafts, ...rest } = JSON.parse(raw);
       Object.assign(this, rest, {
         folded: new Set(folded),
         opened: new Set(opened),
-        seen: new Map(seen),
         drafts: new Map(drafts),
       });
       return true;
@@ -77,12 +75,10 @@ export class Model {
   }
 
   view = "";
-  pane: "call" | "chat" = "call";
   page = "";
   route = "";
   ms: number | null = null;
   folded = new Set<string>();
-  seen = new Map<string, number>();
   drafts = new Map<string, string>();
   ptt = false;
   controls: Controls = { mic: true, snd: true, temp: false };
@@ -143,14 +139,6 @@ export class Model {
     if (list.some((m) => m.id === item.id)) return;
     list.push(item);
     if (list.length > 200) list.shift();
-  }
-  get unread() {
-    const last = this.seen.get(this.view) ?? 0;
-    return this.logs.filter((m) => m.kind === "chat" && m.user_id !== this.user.id && m.id > last);
-  }
-  read() {
-    const last = this.logs.at(-1);
-    if (last) this.seen.set(this.view, last.id);
   }
   routeFor(c: Channel) {
     const id = this.route || (c.id === this.me.channel_id && this.me.route_id) || c.route_id;

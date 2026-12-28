@@ -23,6 +23,7 @@ import (
 )
 
 type Provider interface {
+	Update(store.User, string) (store.User, error)
 	Current(*http.Request) (store.User, error)
 	Session(http.ResponseWriter, *http.Request, string) (store.User, error)
 	Logout(http.ResponseWriter, *http.Request, store.User) error
@@ -138,16 +139,21 @@ func (p *BrowserProvider) Current(r *http.Request) (store.User, error) {
 	return p.Lookup(digest(c.Value))
 }
 
+func (p *BrowserProvider) Update(u store.User, name string) (store.User, error) {
+	name = strings.TrimSpace(name)
+	if !validName(name) {
+		return store.User{}, fault.BadInput
+	}
+	next, err := p.Rename(u.ID, name)
+	next.SessionID = u.SessionID
+	return next, err
+}
+
 func (p *BrowserProvider) Session(w http.ResponseWriter, r *http.Request, name string) (store.User, error) {
 	u, err := p.Current(r)
 	name = strings.TrimSpace(name)
 	if err == nil {
-		if !validName(name) {
-			return store.User{}, fault.BadInput
-		}
-		next, err := p.Rename(u.ID, name)
-		next.SessionID = u.SessionID
-		return next, err
+		return p.Update(u, name)
 	}
 	if !errors.Is(err, fault.Unauthorized) {
 		return store.User{}, err

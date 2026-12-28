@@ -2,6 +2,7 @@ export interface User {
   id: string;
   name: string;
   seed: string;
+  avatar?: string;
   role?: "admin" | "member";
   admin?: boolean;
   master?: boolean;
@@ -79,6 +80,11 @@ export interface Log {
   kind: "chat" | "join" | "leave" | "move" | "trail";
   text: string;
   meta: Record<string, unknown>;
+  user_avatar?: string;
+  image_url?: string;
+  image_width?: number;
+  image_height?: number;
+  reply_to?: number;
   created_at: number;
 }
 
@@ -87,6 +93,8 @@ export interface Settings {
   default_route_id: string;
   routes: { id: string; name: string; enabled: boolean; livekit_url: string }[];
   voice_agent_enabled: boolean;
+  server_name?: string;
+  face?: string;
 }
 
 export interface UpdateState {
@@ -131,6 +139,7 @@ type Event =
   | { op: "channels.updated"; data: Channel[] }
   | { op: "presence.updated"; data: Member[] | Member }
   | { op: "log.appended"; data: Log }
+  | { op: "log.deleted"; data: { channel_id: string; id: number } }
   | { op: "force.move"; data: { channel_id: string; by_name: string } }
   | { op: "update.changed"; data: UpdateState }
   | { op: "settings.updated"; data: Settings }
@@ -145,11 +154,18 @@ export class Fault extends Error {
   }
 }
 
-async function request<T>(path: string, data?: object, timeout = 12000): Promise<T> {
-  const response = await fetch("/v1/" + path, {
-    signal: AbortSignal.timeout(timeout),
-    ...(data && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
-  });
+const request = <T>(path: string, data?: object, timeout?: number) =>
+  call<T>(
+    path,
+    data && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) },
+    timeout,
+  );
+/** A picture sent as it is; none: the one there is taken away. */
+const picture = <T>(path: string, body?: Blob, method = body ? "PUT" : "DELETE") =>
+  call<T>("internal/" + path, { method, body, headers: body && { "Content-Type": body.type } }, 60_000);
+
+async function call<T>(path: string, init?: RequestInit, timeout = 12000): Promise<T> {
+  const response = await fetch("/v1/" + path, { signal: AbortSignal.timeout(timeout), ...init });
   const result = await response.json();
   if (!response.ok || (result.error && result.message)) throw new Fault(result.error, result.message);
   return result;
@@ -177,7 +193,9 @@ export const api = {
   role: (user_id: string, admin: boolean) => request("internal/members.role", { user_id, admin }),
   revoke: (user_id: string, session_id: string) => request("internal/members.revoke", { user_id, session_id }),
   me: () => request<User>("internal/me"),
-  session: (name: string) => request<{ user: User }>("internal/session", { name }),
+  rename: (name: string) => request<{ user: User }>("internal/me.update", { name }),
+  avatar: (image?: Blob) => picture<{ user: User }>("me.avatar", image),
+  face: (image?: Blob) => picture<{ face: string }>("face", image),
   logout: () => request("internal/session.logout", {}),
   guilds: () => request<{ data: { id: string; name: string }[] }>("guild.list", {}),
   channels: (guild_id: string) => request<{ data: Channel[] }>("channel.list", { guild_id }),
@@ -196,7 +214,11 @@ export const api = {
   mute: ({ mic, snd, temp }: Controls) => voice("mute", { mic, snd, temp }),
   trail: (channel_id: string, change: { on: boolean } | { toggle_user_id: string }) =>
     voice("trail.set", { channel_id, ...change }),
-  chat: (channel_id: string, text: string) => voice<Log>("chat.send", { channel_id, text }),
+  chat: (channel_id: string, message: { text: string; image_url?: string; reply_to?: number }) =>
+    voice<Log>("chat.send", { channel_id, ...message }),
+  withdraw: (channel_id: string, id: number) => voice("chat.delete", { channel_id, id }),
+  upload: (channel_id: string, image: Blob) =>
+    picture<{ url: string }>("voice.upload?channel_id=" + encodeURIComponent(channel_id), image, "POST"),
   settings: () => voice<Settings>("settings.get"),
   configure: (settings: Partial<Settings>) => voice<Settings>("settings.update", settings),
 };

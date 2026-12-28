@@ -17,7 +17,6 @@ type Actions = {
   temporary: (on: boolean) => void;
   muted: () => boolean;
   ptt: () => boolean;
-  chat: () => void;
   enter: (id: string) => void;
   move: (id: string, to: string) => void;
   unlock: () => void;
@@ -26,9 +25,10 @@ type Actions = {
 export function gestures(action: Actions) {
   let pointer: number | undefined,
     timer = 0,
+    pressing = 0,
     held = false,
-    swipe: number | undefined,
     skip = false;
+  let press = { x: 0, y: 0 };
   let drag: { row: HTMLElement; x: number; y: number; ghost?: HTMLElement; target?: HTMLElement | null } | undefined;
   function hold() {
     if (action.muted()) {
@@ -60,7 +60,7 @@ export function gestures(action: Actions) {
     skip = true;
     release();
     drop(false);
-    swipe = undefined;
+    clearTimeout(pressing);
   }
   window.addEventListener("blur", cancel);
   document.addEventListener("visibilitychange", () => {
@@ -82,7 +82,17 @@ export function gestures(action: Actions) {
       if (action.muted()) timer = window.setTimeout(hold, 200);
       return;
     }
-    if (el.closest(".calls")) swipe = e.clientY;
+    // A finger held on what has a menu opens it; where the browser says so itself (Android), it does.
+    const menu = e.pointerType === "touch" && el.closest<HTMLElement>(".m,[data-ch],[data-cat],[data-who]");
+    clearTimeout(pressing);
+    if (menu) {
+      const { clientX, clientY } = e;
+      press = { x: clientX, y: clientY };
+      pressing = window.setTimeout(() => {
+        skip = true;
+        menu.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY }));
+      }, 550);
+    }
     const split = el.closest<HTMLElement>("#split");
     if (split) {
       e.preventDefault();
@@ -101,7 +111,9 @@ export function gestures(action: Actions) {
     const row = el.closest<HTMLElement>("#tree .who");
     if (row && e.pointerType !== "touch") drag = { row, x: e.clientX, y: e.clientY };
   });
+  document.addEventListener("contextmenu", () => clearTimeout(pressing), true);
   window.addEventListener("pointermove", (e) => {
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) clearTimeout(pressing);
     if (!drag || !e.isPrimary) return;
     if (!drag.ghost) {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
@@ -124,7 +136,7 @@ export function gestures(action: Actions) {
   window.addEventListener(
     "touchend",
     (e) => {
-      const back = (e.target as Element).closest<HTMLButtonElement>(".live,.bar .back");
+      const back = (e.target as Element).closest<HTMLButtonElement>(".bar .back");
       const touch = e.changedTouches[0];
       if (back && e.cancelable && back.contains(document.elementFromPoint(touch.clientX, touch.clientY))) {
         e.preventDefault();
@@ -136,12 +148,8 @@ export function gestures(action: Actions) {
   window.addEventListener("pointerup", (e) => {
     if (pointer === e.pointerId) release();
     if (!e.isPrimary) return;
+    clearTimeout(pressing);
     drop(true);
-    if (swipe !== undefined && swipe - e.clientY > 44) {
-      skip = true;
-      action.chat();
-    }
-    swipe = undefined;
   });
   document.addEventListener(
     "click",

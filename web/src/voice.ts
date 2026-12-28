@@ -86,6 +86,7 @@ export class Voice {
     if (!m.room || m.controls.temp) return;
     if (!can(m.me, "talk")) return notice("已禁言");
     this.set({ mic: !m.controls.mic, snd: true }, true);
+    this.audio.cue(m.controls.mic ? "on" : "off");
   }
 
   sound() {
@@ -95,6 +96,7 @@ export class Voice {
       this.restore = m.controls.mic;
       this.set({ snd: false, mic: false });
     } else this.set({ snd: true, mic: this.restore }, true);
+    this.audio.cue(m.controls.snd ? "on" : "off");
   }
 
   temporary(on: boolean) {

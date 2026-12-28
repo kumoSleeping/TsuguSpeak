@@ -47,6 +47,9 @@ type queryer interface{ QueryRow(string, ...any) *sql.Row }
 
 func (u *User) profile() {
 	u.Seed = u.ID
+	if u.Avatar != "" {
+		u.Avatar = AvatarURL(u.ID, u.Avatar)
+	}
 	u.All = true
 	u.Admin = u.Master || u.Role == Admin
 	if u.Admin {
@@ -54,11 +57,11 @@ func (u *User) profile() {
 	}
 }
 
-const profileColumns = "u.id,u.name,u.role,u.gagged,coalesce(u.id=c.master_id,0)"
+const profileColumns = "u.id,u.name,u.role,u.gagged,coalesce(u.id=c.master_id,0),coalesce((SELECT version FROM avatars WHERE owner=u.id),'')"
 
 func profile(q queryer, id string) (User, error) {
 	var u User
-	err := q.QueryRow("SELECT "+profileColumns+" FROM users u CROSS JOIN login_config c WHERE u.id=? AND u.approved", id).Scan(&u.ID, &u.Name, &u.Role, &u.Gagged, &u.Master)
+	err := q.QueryRow("SELECT "+profileColumns+" FROM users u CROSS JOIN login_config c WHERE u.id=? AND u.approved", id).Scan(&u.ID, &u.Name, &u.Role, &u.Gagged, &u.Master, &u.Avatar)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fault.NotFound
 	}
@@ -77,7 +80,7 @@ func (s *SQLiteStore) Lookup(hash string) (User, error) {
 	var seen int64
 	now := time.Now()
 	err := s.db.QueryRow("SELECT "+profileColumns+`,s.session_id,s.last_seen FROM sessions s JOIN users u ON s.user_id=u.id CROSS JOIN login_config c
- WHERE s.token_hash=? AND s.session_id IS NOT NULL AND u.approved AND s.expires>?`, hash, now.Unix()).Scan(&u.ID, &u.Name, &u.Role, &u.Gagged, &u.Master, &u.SessionID, &seen)
+ WHERE s.token_hash=? AND s.session_id IS NOT NULL AND u.approved AND s.expires>?`, hash, now.Unix()).Scan(&u.ID, &u.Name, &u.Role, &u.Gagged, &u.Master, &u.Avatar, &u.SessionID, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fault.Unauthorized
 	}
@@ -163,7 +166,7 @@ func (s *SQLiteStore) Members(current string) ([]MemberInfo, error) {
 	for rows.Next() {
 		var u User
 		var d Device
-		if err = rows.Scan(&u.ID, &u.Name, &u.Role, &u.Gagged, &u.Master, &d.ID, &d.Name, &d.Created, &d.LastSeen); err != nil {
+		if err = rows.Scan(&u.ID, &u.Name, &u.Role, &u.Gagged, &u.Master, &u.Avatar, &d.ID, &d.Name, &d.Created, &d.LastSeen); err != nil {
 			return nil, err
 		}
 		if len(list) == 0 || list[len(list)-1].ID != u.ID {

@@ -1,15 +1,19 @@
 import { api, can, Fault, subscribe, type Snapshot, type Settings } from "./api";
-import { $, dismiss, notice, phone, sure } from "./ui";
+import { $, app, dismiss, notice, phone, sure } from "./ui";
 import { History } from "./history";
 import { Login } from "./login";
+import { copy, jump } from "./chat";
+import { Compose } from "./compose";
 import { Directory } from "./members";
 import { Model } from "./model";
 import { View } from "./view";
 import { Voice } from "./voice";
 import { Panels } from "./panels";
 import { gestures } from "./gestures";
+import { view as enlarge } from "./picture";
 import { Updates } from "./updates";
 import { bitrates } from "./settings";
+import { icon } from "./icon";
 
 interface Bridge {
   Invoke?: (message: string) => void;
@@ -44,7 +48,16 @@ const voice = new Voice(m, api, {
     view.draw();
   },
 });
-const view = new View(m, voice.audio);
+const compose = new Compose(
+  m,
+  api,
+  (item) => {
+    history.append(item);
+    if (item.channel_id === m.view) view.messages(true);
+  },
+  fail,
+);
+const view = new View(m, voice.audio, compose);
 const login = new Login(api, () => void start());
 const directory = new Directory(m, api, () => view.directory(), fail);
 const updates = new Updates(m, api, () => view.updates(), fail);
@@ -55,6 +68,7 @@ const panels = new Panels(m, view, voice.audio, api, {
   move: (id, to) => voice.move(id, to),
   leave: () => voice.leave(),
   ptt: (on) => voice.ptt(on),
+  quote: (id) => compose.answer(id),
   logout: () =>
     void api
       .logout()
@@ -151,6 +165,8 @@ async function start() {
           }
           case "log.appended":
             return history.append(event.data);
+          case "log.deleted":
+            return history.remove(event.data.channel_id, event.data.id);
           case "force.move": {
             const { channel_id, by_name } = event.data;
             if (!channel_id) {
@@ -207,23 +223,9 @@ $("#retry").onclick = () => void start();
 function look(id: string) {
   m.page = "";
   m.view = id;
-  m.pane = "call";
   if (phone.matches) $("#app").classList.add("in");
   view.draw();
   history.load(id);
-}
-function pane(next: "call" | "chat") {
-  if (!m.joined || m.page) return;
-  m.pane = next;
-  view.draw();
-  if (next === "chat") view.messages(true);
-  if (!matchMedia("(prefers-reduced-motion:reduce)").matches)
-    for (const el of $("#room").children)
-      if (!el.matches(".bar"))
-        el.animate([{ transform: `translateX(${next === "chat" ? 28 : -28}px)` }, { transform: "none" }], {
-          duration: 200,
-          easing: "cubic-bezier(.25,.85,.35,1)",
-        });
 }
 phone.onchange = () => {
   if (!m.data) return;
@@ -258,12 +260,8 @@ function action(key: string, b: HTMLElement) {
     case "updates":
       return openPage("update");
     case "back":
-      if (!m.page && m.pane === "chat" && m.joined) return pane("call");
       $("#app").classList.remove("in");
       return;
-    case "chat":
-    case "call":
-      return pane(key);
     case "take":
       return void voice.adopt(true);
     case "reconnect":
@@ -302,6 +300,15 @@ $("#app").onclick = (e) => {
   const d = b.dataset;
   if (d.do) return action(d.do, b);
   if (b.classList.contains("talk")) return voice.mic();
+  if (d.pic) return enlarge(d.pic);
+  if (d.to) return jump(d.to);
+  if ("copy" in d) {
+    return void copy(b.previousElementSibling!.textContent!, () => {
+      b.innerHTML = icon("check", 14);
+      window.setTimeout(() => (b.innerHTML = icon("copy", 14)), 1500);
+    });
+  }
+  if (b.id === "server-face") return panels.server(b);
   if (b.id === "sig") return panels.routes(b);
   if (b.id === "facts") return panels.facts(b);
   if (b.id === "add") return panels.add(b);
@@ -326,7 +333,21 @@ $("#app").onclick = (e) => {
   if (d.ch) look(d.ch);
   if (d.who) panels.member(b, m.member(d.who)!);
 };
+$("#app").onchange = (e) => {
+  const input = e.target as HTMLInputElement;
+  if (input.id !== "server-name") return;
+  const server_name = input.value.trim();
+  if (server_name) configure({ server_name });
+  else input.value = m.settings.server_name || app;
+};
 $("#app").oncontextmenu = (e) => {
+  const line = (e.target as HTMLElement).closest<HTMLElement>(".m");
+  // Words chosen, or an address, keep the browser's own menu.
+  if (line) {
+    if (getSelection()?.toString() || (e.target as Element).closest("a")) return;
+    e.preventDefault();
+    return panels.message(line, e);
+  }
   const b = (e.target as HTMLElement).closest("button");
   if (!b) return;
   const { ch, cat, who } = b.dataset;
@@ -334,46 +355,22 @@ $("#app").oncontextmenu = (e) => {
   if (ch || cat) panels.menu(b, m.channel((ch || cat)!)!, e);
   if (who) panels.member(b, m.member(who)!);
 };
-$("#room").oninput = (e) => {
-  const input = e.target as HTMLInputElement;
-  if (input.id !== "txt") return;
-  m.drafts.set(m.view, input.value);
-  $<HTMLButtonElement>(".send").disabled = !input.value.trim();
-};
 $("#room").onsubmit = (e) => {
   e.preventDefault();
-  if ((e.target as HTMLElement).id === "enter") return void voice.join(m.view);
-  const input = $<HTMLInputElement>("#txt"),
-    id = m.view,
-    value = input.value;
-  if (!value.trim()) return;
-  if ([...value.trim()].length > 1000) return notice("消息最多 1000 字");
-  input.value = "";
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.focus();
-  void api
-    .chat(id, value.trim())
-    .then((item) => {
-      history.append(item);
-      if (id === m.view) view.messages(true);
-    })
-    .catch((err) => {
-      if (!m.drafts.get(id)) {
-        m.drafts.set(id, value);
-        if (input.isConnected) {
-          input.value = value;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      }
-      fail(err);
-    });
+  if ((e.target as HTMLElement).id === "enter") void voice.join(m.view);
 };
+// Safari lays its keyboard over the page: the page ends where the keyboard begins.
+const seen = window.visualViewport;
+seen?.addEventListener("resize", () => {
+  const covered = seen.scale === 1 && innerHeight - seen.height > 120;
+  $("#app").style.height = covered ? seen.height + "px" : "";
+  if (covered) scrollTo(0, 0);
+});
 
 gestures({
   temporary: (on) => voice.temporary(on),
   muted: () => !!m.data && !!m.room && !m.me.mic,
   ptt: () => m.ptt && !!m.room,
-  chat: () => pane("chat"),
   enter: (id) => void voice.join(id),
   move: (id, to) => voice.move(id, to),
   unlock: () => {

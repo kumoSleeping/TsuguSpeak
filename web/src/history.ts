@@ -27,7 +27,6 @@ export class History {
     for (const id of new Set([...this.requests.keys(), ...Object.keys(this.m.data.logs)])) {
       if (this.readable(id)) continue;
       delete this.m.data.logs[id];
-      this.m.seen.delete(id);
       this.requests.delete(id);
     }
   }
@@ -40,6 +39,14 @@ export class History {
       return;
     this.m.append(item);
     if (item.channel_id === this.m.view) this.changed();
+  }
+
+  remove(channel: string, id: number) {
+    const logs = this.m.data.logs[channel];
+    const at = logs?.findIndex((item) => item.id === id) ?? -1;
+    if (at < 0) return;
+    logs.splice(at, 1);
+    if (channel === this.m.view) this.changed();
   }
 
   load(id: string) {
@@ -57,7 +64,6 @@ export class History {
         for (const item of live) byID.set(item.id, item);
         const merged = [...byID.values()].sort((a, b) => a.id - b.id).slice(-200);
         m.data.logs[id] = merged;
-        if (!m.seen.get(id)) m.seen.set(id, live.length ? live[0].id - 1 : (merged.at(-1)?.id ?? 0));
         if (id === m.view) this.changed();
       })
       .catch((err) => {

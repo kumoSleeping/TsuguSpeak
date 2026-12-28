@@ -1,6 +1,8 @@
-import { can, records, type Channel, type Log, type Member } from "./api";
+import { can, records, type Channel, type Member } from "./api";
+import { conversation } from "./chat";
+import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
-import { $, all, draw as html, esc, face, line, phone, toggle } from "./ui";
+import { $, all, app, brand, draw as html, esc, face, line, phone, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { networkDetails, settings } from "./settings";
 import { Tracks } from "./tracks";
@@ -11,27 +13,37 @@ const channelIcon = (c: Channel): Icon => (c.locked ? "lock" : c.afk ? "moon" : 
 const bad = (text: string) => `<span class="bad">${text}</span>`;
 const avatar = (p: Member, mark = false) => {
   const muted = mark && (!p.mic || !p.snd || p.gagged);
-  return face(p.id, p.seed, muted ? `<span class="bdg">${icon(p.snd ? "mic-off" : "headphone-off", 11)}</span>` : "");
+  return face(p, muted ? `<span class="bdg">${icon(p.snd ? "mic-off" : "headphone-off", 11)}</span>` : "");
 };
 const key = (action: string, text: string, i: Icon, off = false) =>
   `<button class="key" data-do="${action}" aria-label="${text}" aria-pressed="${off}" title="${text}">${icon(i, 17)}</button>`;
-
-// A log line as it is said: 进入, 离开, 从 X 移入, 移至 X, 被 X 移出.
-function passing({ kind, text }: Log) {
-  if (kind === "join") return text.startsWith("来自 ") ? `从 ${text.slice(3)} 移入` : "进入";
-  return text === "离开了频道" ? "离开" : text.replace(/ 移出频道$/, " 移出");
-}
 
 export class View {
   tracks: Tracks;
   private layout = "";
   private lastLog = "";
   private lastTree = "";
+  private low = true;
+  private resized = new ResizeObserver(([{ target }]) => {
+    if (this.low) target.scrollTop = target.scrollHeight;
+  });
+  private circle: { room: string; ids: string[] } = { room: "", ids: [] };
   constructor(
     private m: Model,
     private audio: AudioEngine,
+    private compose: Compose,
   ) {
     this.tracks = new Tracks(audio);
+    // The newest stays in sight while the box or the keyboard takes room.
+    const room = $("#room");
+    room.addEventListener(
+      "scroll",
+      (e) => {
+        const log = e.target as HTMLElement;
+        if (log.id === "log") this.low = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+      },
+      true,
+    );
     $("#add").innerHTML = icon("plus", 18);
   }
 
@@ -40,7 +52,9 @@ export class View {
     if (!m.selected) m.view = m.room?.id ?? m.channels.find((c) => c.type === 3)?.id ?? "";
     if (!can(m.user, "admin")) m.page = "";
     $("#add").hidden = !!m.page || !can(m.user, "member");
+    this.head();
     this.self();
+    this.heed();
     if (m.page) {
       this.layout = this.lastTree = "";
       settings(m);
@@ -53,6 +67,25 @@ export class View {
     this.network();
     this.tracks.update(m.room, m.room ? m.participants(m.room.id) : []);
     if ($("#pop .recs") && m.joined) this.facts($("#pop"));
+  }
+
+  private head() {
+    const { face, server_name } = this.m.settings,
+      name = server_name || app;
+    html($("#brand"), brand(face, 20));
+    $("#server").textContent = document.title = name;
+  }
+
+  // Someone coming into the call or going from it is heard.
+  private heed() {
+    const m = this.m,
+      was = this.circle;
+    const room = m.media === "other" ? "" : (m.room?.id ?? "");
+    const ids = room ? m.participants(room).map((p) => p.id) : [];
+    this.circle = { room, ids };
+    if (room !== was.room) this.audio.cue(room ? "in" : "out");
+    else if (ids.some((id) => !was.ids.includes(id))) this.audio.cue("in");
+    else if (was.ids.some((id) => !ids.includes(id))) this.audio.cue("out");
   }
 
   directory() {
@@ -131,8 +164,7 @@ export class View {
           ? m.media === "other"
             ? key("take", "移到这里", "log-in")
             : key("mic", p.mic ? "静音" : "取消静音", p.mic ? "mic" : "mic-off", !p.mic) +
-              key("snd", p.snd ? "关闭声音" : "打开声音", p.snd ? "headphones" : "headphone-off", !p.snd) +
-              key("leave", "离开", "log-out")
+              this.held(p)
           : "") +
         (can(m.user, "admin")
           ? `<button class="key" id="gear" data-do="set" aria-label="${m.page ? "返回" : "设置"}" title="${m.page ? "返回" : "设置"}">${icon(m.page ? "chevron-left" : "settings", 17)}${waiting && !m.page ? `<span id="request-count" class="num">${waiting}</span>` : ""}</button>`
@@ -289,24 +321,17 @@ export class View {
       room.innerHTML =
         `<div class="bar"><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
         <span class="chi" style="color:var(--ink-2)"></span><b class="cut"></b>
-        <button class="facts num" id="facts" aria-label="频道信息" hidden></button><span class="sp only-phone"></span>
-        <button class="live only-phone" data-do="call" aria-label="回到通话" hidden></button></div>` +
+        <button class="facts num" id="facts" aria-label="频道信息" hidden></button>${m.joined ? '<span class="held only-phone"></span>' : ""}</div>` +
         (m.joined
           ? `<div id="tracks" class="nobar"><div class="col"></div></div>
         <div id="split" role="separator" aria-orientation="horizontal" aria-label="声轨与聊天的分界" tabindex="0"></div>
         <div id="log" class="nobar"><div class="col"></div></div>
-        <div class="compose col row"><form class="box" id="say"><input id="txt" aria-label="消息" autocomplete="off"><button class="send" aria-label="发送" disabled>${icon("arrow-up", 18)}</button></form><button id="talk" class="talk" type="button"></button></div>
-        <div class="calls only-phone"><div id="unread"></div><div class="cr">
-          <button class="ck" data-do="chat"><span class="cd">${icon("message-circle", 24)}<u class="num" hidden></u></span>聊天</button>
-          <button class="ck" data-do="snd"></button><div class="ck"><button class="talk" id="talk2" type="button"></button><span>麦克风</span></div>
-          <button class="ck" data-do="leave"><span class="cd red">${icon("phone-off", 24)}</span>离开</button>
-        </div></div>`
+        <div class="compose col row">${composer}<button id="talk" class="talk" type="button"></button></div>`
           : `<div id="log" class="nobar"><div class="col preview"></div></div>`);
     }
     html($(".chi"), icon(channelIcon(c), 18));
     $(".bar b").textContent = c.name;
     if (!m.joined) {
-      delete room.dataset.pane;
       const full = ps.length >= c.max_users;
       html(
         $(".preview"),
@@ -316,22 +341,11 @@ export class View {
       );
       return;
     }
-    room.dataset.pane = m.pane;
     $("#facts").hidden = false;
     html(
       $("#facts"),
       `<span class="cut">${esc(m.routeFor(c)?.name ?? "—")}</span><span>${m.bitrate(c)} kbps</span><span>${ps.length}/${c.max_users}</span>`,
     );
-    $(".live").hidden = m.pane !== "chat";
-    html(
-      $(".live"),
-      ps
-        .slice(0, 5)
-        .map((p) => avatar(p))
-        .join(""),
-    );
-    const log = $("#log"),
-      low = log.scrollHeight - log.scrollTop - log.clientHeight < 4;
     html(
       $("#tracks .col"),
       `<div class="scale num" ${ps.some((p) => records(c, p.id)) ? "" : "hidden"}><span id="ago"></span><span>现在</span></div>` +
@@ -352,96 +366,53 @@ export class View {
         html(badge, icon(p.snd ? "mic-off" : "headphone-off", 11));
       }
     }
-    const txt = $<HTMLInputElement>("#txt");
-    txt.placeholder = "发到 " + c.name;
+    $<HTMLTextAreaElement>("#txt").placeholder = "发到 " + c.name;
     if (changed) {
       setSplit();
-      txt.value = m.drafts.get(c.id) ?? "";
-      $<HTMLButtonElement>(".send").disabled = !txt.value.trim();
+      this.compose.bind();
+      this.resized.disconnect();
+      this.resized.observe($("#log"));
     }
     this.controls();
-    this.messages(changed || low);
+    this.messages(changed);
   }
 
   private controls() {
     const p = this.m.me;
-    for (const el of all(".talk")) {
-      el.dataset.face = p.id;
-      el.classList.toggle("temp", p.temp);
-      el.classList.toggle("mute", !p.mic);
-      el.setAttribute("aria-pressed", String(p.mic));
-      el.setAttribute("aria-label", p.mic ? "静音" : "取消静音");
-      el.title = p.mic ? "静音" : "取消静音，按住临时说话";
-      html(el, icon(p.mic ? "mic" : "mic-off", 21));
-    }
-    const snd = $(".calls [data-do=snd]");
-    snd.setAttribute("aria-pressed", String(!p.snd));
-    html(
-      snd,
-      `<span class="cd${p.snd ? "" : " red"}">${icon(p.snd ? "headphones" : "headphone-off", 24)}</span>声音`,
+    const el = $("#talk");
+    el.dataset.face = p.id;
+    el.classList.toggle("temp", p.temp);
+    el.classList.toggle("mute", !p.mic);
+    el.setAttribute("aria-pressed", String(p.mic));
+    el.setAttribute("aria-label", p.mic ? "静音" : "取消静音");
+    el.title = p.mic ? "静音" : "取消静音，按住临时说话";
+    html(el, icon(p.mic ? "mic" : "mic-off", 21));
+    html($(".held"), this.held(p));
+  }
+
+  // The rest of the call's keys: at the list's foot, and on a phone in the room's own bar.
+  private held(p: Member) {
+    return (
+      key("snd", p.snd ? "关闭声音" : "打开声音", p.snd ? "headphones" : "headphone-off", !p.snd) +
+      key("leave", "离开", "log-out")
     );
   }
 
   messages(bottom = false) {
     const m = this.m;
     if (m.page || !m.joined) return;
-    const log = $("#log"),
-      last = `${m.logs[0]?.id}:${m.logs.at(-1)?.id}:${m.logs.length}`;
-    if (this.lastLog !== last) {
-      bottom ||= log.scrollHeight - log.scrollTop - log.clientHeight < 4;
-      this.lastLog = last;
-      $("#log .col").innerHTML = this.lines(m.logs);
+    const log = $("#log");
+    // A name or a face changed is changed in what was said too.
+    const next = [m.view, m.logs.length, m.logs[0]?.id, m.logs.at(-1)?.id, ...m.members.map((p) => p.name + p.avatar)].join("\n");
+    if (this.lastLog !== next) {
+      bottom ||= this.low;
+      this.lastLog = next;
+      html($(".col", log), conversation(m));
+      this.compose.draw();
     }
-    if (bottom) log.scrollTop = log.scrollHeight;
-    if (!phone.matches || m.pane === "chat") m.read();
-    const unread = m.unread,
-      z = unread.at(-1),
-      badge = $(".calls u");
-    badge.hidden = !z;
-    badge.textContent = String(unread.length);
-    html(
-      $("#unread"),
-      z
-        ? `<button class="peek" data-do="chat">${face(z.user_id, m.member(z.user_id)?.seed)}<b>${esc(z.user_name)}</b><span class="cut">${esc(z.text)}</span></button>`
-        : "",
-    );
-  }
-
-  // Comings and goings in a row are one line: where each one ended, those alike together.
-  private lines(logs: Log[]) {
-    let out = "",
-      run: Log[] = [];
-    const flush = () => {
-      const last = new Map(run.map((item) => [item.user_id, item]));
-      const said = new Map<string, string[]>();
-      for (const item of last.values()) {
-        const text = passing(item);
-        said.set(text, [...(said.get(text) ?? []), esc(item.user_name)]);
-      }
-      for (const [text, names] of said) out += `<div class="ev"><em>${names.join("、")}</em> ${esc(text)}</div>`;
-      run = [];
-    };
-    let prev: Log | undefined;
-    for (const item of logs) {
-      if (item.kind === "join" || item.kind === "leave" || item.kind === "move") run.push(item);
-      else {
-        flush();
-        out += this.message(item, prev);
-      }
-      prev = item;
+    if (bottom) {
+      this.low = true;
+      log.scrollTop = log.scrollHeight;
     }
-    flush();
-    return out;
-  }
-
-  private message(item: Log, prev?: Log) {
-    const name = esc(item.user_name),
-      text = esc(item.text),
-      id = item.user_id;
-    if (item.kind !== "chat") return `<div class="ev"><em>${name}</em> ${text}</div>`;
-    if (id === this.m.user.id) return `<div class="own"><p>${text}</p></div>`;
-    if (prev?.kind === "chat" && prev.user_id === id)
-      return `<div class="msg" style="margin-top:0"><span></span><p>${text}</p></div>`;
-    return `<div class="msg">${face(id, this.m.member(id)?.seed)}<span class="n">${name}</span><p>${text}</p></div>`;
   }
 }

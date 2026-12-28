@@ -343,25 +343,67 @@ func (h *Hub) Gag(actor store.User, id string, gagged bool) error {
 	return nil
 }
 
-func (h *Hub) Chat(u store.User, id, text string) (store.RoomLog, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (h *Hub) speaker(u store.User, id string) (store.User, error) {
 	m := h.members[u.ID]
-	if m == nil || m.ChannelID == "" || m.ChannelID != id {
-		return store.RoomLog{}, fault.NotJoined
+	if m == nil || id == "" || m.ChannelID != id {
+		return store.User{}, fault.NotJoined
 	}
 	if err := access.Check(m.User, access.Speak, id); err != nil {
+		return store.User{}, err
+	}
+	return m.User, nil
+}
+
+type Message struct {
+	ChannelID string `json:"channel_id"`
+	Text      string `json:"text"`
+	ImageURL  string `json:"image_url,omitempty"`
+	ReplyTo   int64  `json:"reply_to,omitempty"`
+}
+
+func (h *Hub) Chat(u store.User, msg Message) (store.RoomLog, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	author, err := h.speaker(u, msg.ChannelID)
+	if err != nil {
 		return store.RoomLog{}, err
 	}
-	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 1000 {
+	if (strings.TrimSpace(msg.Text) == "" && msg.ImageURL == "") || utf8.RuneCountInString(msg.Text) > 1000 || msg.ReplyTo < 0 {
 		return store.RoomLog{}, fault.BadInput
 	}
-	logs := []store.RoomLog{entry(m.User, id, "chat", text)}
-	if err := h.db.Apply(store.Change{Logs: logs}); err != nil {
+	e := entry(author, msg.ChannelID, "chat", msg.Text)
+	e.ImageURL, e.ReplyTo = msg.ImageURL, msg.ReplyTo
+	logs := []store.RoomLog{e}
+	if err = h.db.Apply(store.Change{Logs: logs}); err != nil {
 		return store.RoomLog{}, err
 	}
 	h.logEvents(logs)
 	return logs[0], nil
+}
+
+type Deletion struct {
+	ChannelID string `json:"channel_id"`
+	ID        int64  `json:"id"`
+}
+
+func (h *Hub) DeleteChat(u store.User, q Deletion) error {
+	if q.ID <= 0 || q.ChannelID == "" {
+		return fault.BadInput
+	}
+	if err := access.Check(u, access.Channel, q.ChannelID); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.canRead(u.ID, q.ChannelID) {
+		return fault.Forbidden
+	}
+	admin := access.Check(u, access.Admin, q.ChannelID) == nil
+	if err := h.db.RemoveChat(q.ChannelID, q.ID, u.ID, admin); err != nil {
+		return err
+	}
+	h.roomEvent(q.ChannelID, "log.deleted", q)
+	return nil
 }
 
 func (h *Hub) Trail(u store.User, id string, on *bool, toggle string) (store.Channel, error) {

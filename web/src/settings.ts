@@ -1,11 +1,12 @@
 import { membersPage } from "./members";
 import { metrics } from "./network";
 import { icon, type Icon } from "./icon";
-import { $, esc, patch, segments, toggle } from "./ui";
+import { $, app, brand, esc, faceKey, patch, segments, toggle } from "./ui";
 import type { Model } from "./model";
 
 // Each page's own quiet colour, as in Ir's settings list.
 const pages: Record<string, [string, Icon, string]> = {
+  server: ["服务器", "server", "oklch(.6 .02 260)"],
   members: ["成员", "users", "oklch(.6 .1 150)"],
   net: ["语音", "audio-lines", "oklch(.64 .1 70)"],
   agent: ["语音 Agent", "bot", "oklch(.58 .11 300)"],
@@ -66,6 +67,11 @@ function updatePage(m: Model) {
 function pageBody(m: Model) {
   if (m.page === "members") return membersPage(m);
   if (m.page === "update") return updatePage(m);
+  if (m.page === "server")
+    return block(
+      field("图标", faceKey("server-face", "换图标", brand(m.settings.face))) +
+        `<div class="fd"><label class="nm" for="server-name">名称</label><input class="field" id="server-name" value="${esc(m.settings.server_name || app)}" maxlength="32" autocomplete="off"></div>`,
+    );
   const s = m.settings;
   if (m.page === "agent") return block(field("允许邀请", toggle("agent", s.voice_agent_enabled, "允许邀请语音 Agent")));
   return (

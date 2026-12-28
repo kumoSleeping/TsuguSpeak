@@ -16,6 +16,11 @@ type Kind struct {
 func (k *Kind) Error() string { return k.Code }
 
 var (
+	AvatarTooLarge = &Kind{413, "avatar_too_large", "头像不能超过 2 MB"}
+	ImageTooLarge  = &Kind{413, "image_too_large", "图片不能超过 5 MB"}
+	ImageFormat    = &Kind{422, "image_format", "请选择有效的 PNG、JPEG 或 WebP 图片"}
+	AvatarFormat   = &Kind{422, "avatar_format", "请选择有效的 PNG、JPEG 或 WebP 头像"}
+
 	QueueFull          = &Kind{429, "queue_full", "待批准的申请过多"}
 	ApplicationExpired = &Kind{410, "expired", "申请已过期"}
 	AmbiguousName      = &Kind{409, "ambiguous_name", "有同名申请，请指定申请 ID"}

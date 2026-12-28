@@ -3,12 +3,13 @@ package store
 import "slices"
 
 const (
-	Category       = 2
-	Voice          = 3
-	DefaultBitrate = 48
-	GuildID        = "default"
-	Admin          = "admin"
-	Member         = "member"
+	Category          = 2
+	Voice             = 3
+	DefaultBitrate    = 48
+	GuildID           = "default"
+	DefaultServerName = "TsuguSpeak"
+	Admin             = "admin"
+	Member            = "member"
 )
 
 type User struct {
@@ -19,10 +20,11 @@ type User struct {
 	All    bool `json:"all"`
 	Gagged bool `json:"gagged"`
 
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Seed string `json:"seed"`
-	Role string `json:"role"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Seed   string `json:"seed"`
+	Avatar string `json:"avatar"`
+	Role   string `json:"role"`
 }
 
 type Trail struct {
@@ -51,14 +53,19 @@ type Channel struct {
 }
 
 type RoomLog struct {
-	ID        int64          `json:"id"`
-	ChannelID string         `json:"channel_id"`
-	Kind      string         `json:"kind"`
-	UserID    string         `json:"user_id"`
-	UserName  string         `json:"user_name"`
-	Text      string         `json:"text"`
-	Meta      map[string]any `json:"meta"`
-	CreatedAt int64          `json:"created_at"`
+	ID          int64          `json:"id"`
+	ChannelID   string         `json:"channel_id"`
+	Kind        string         `json:"kind"`
+	UserID      string         `json:"user_id"`
+	UserName    string         `json:"user_name"`
+	UserAvatar  string         `json:"user_avatar,omitempty"`
+	Text        string         `json:"text"`
+	ImageURL    string         `json:"image_url,omitempty"`
+	ImageWidth  int            `json:"image_width,omitempty"`
+	ImageHeight int            `json:"image_height,omitempty"`
+	ReplyTo     int64          `json:"reply_to,omitempty"`
+	Meta        map[string]any `json:"meta"`
+	CreatedAt   int64          `json:"created_at"`
 }
 
 type Route struct {
@@ -69,6 +76,8 @@ type Route struct {
 }
 
 type Settings struct {
+	ServerName        string  `json:"server_name"`
+	Face              string  `json:"face"`
 	BitrateCap        int     `json:"bitrate_cap_kbps"`
 	DefaultRoute      string  `json:"default_route_id"`
 	Routes            []Route `json:"routes"`
@@ -82,6 +91,7 @@ type Pass struct {
 
 // A change and its audit records commit together. Apply assigns log IDs in order.
 type Change struct {
+	Avatar   *Avatar
 	Pass     *Pass
 	Gag      *User
 	Channels []Channel
@@ -91,6 +101,8 @@ type Change struct {
 }
 
 type Store interface {
+	Images
+	RemoveChat(channelID string, id int64, actor string, admin bool) error
 	MasterID() (string, error)
 	ActiveSession(userID, sessionID string) (bool, error)
 	Load() ([]Channel, Settings, error)
@@ -100,9 +112,9 @@ type Store interface {
 }
 
 func seed() Change {
-	settings := Settings{DefaultBitrate, "hk", []Route{
+	settings := Settings{ServerName: DefaultServerName, BitrateCap: DefaultBitrate, DefaultRoute: "hk", Routes: []Route{
 		{"hk", "香港直连", "", true}, {"sf", "经 starfx 中继", "", false},
-	}, false}
+	}}
 	channels := []Channel{
 		{ID: "hall", Name: "大厅", Type: Voice, MaxUsers: 30, Bitrate: DefaultBitrate, Desc: "进来先到这里"},
 		{ID: "play", Name: "开黑", Type: Category},

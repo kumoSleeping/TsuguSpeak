@@ -3,6 +3,7 @@ package hub
 import (
 	"crypto/rand"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"tsuguspeak/internal/access"
@@ -169,6 +170,8 @@ func (h *Hub) Delete(u store.User, id string) error {
 }
 
 type SettingsPatch struct {
+	ServerName        *string        `json:"server_name"`
+	Face              *string        `json:"face"`
 	BitrateCap        *int           `json:"bitrate_cap_kbps"`
 	DefaultRoute      *string        `json:"default_route_id"`
 	Routes            *[]store.Route `json:"routes"`
@@ -189,6 +192,16 @@ func (h *Hub) Configure(u store.User, q SettingsPatch) (store.Settings, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	cfg := h.settings
+	if q.Face != nil && *q.Face != cfg.Face {
+		return store.Settings{}, fault.BadInput
+	}
+	if q.ServerName != nil {
+		name := strings.TrimSpace(*q.ServerName)
+		if name == "" || utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(name, unicode.IsControl) {
+			return store.Settings{}, fault.BadInput
+		}
+		cfg.ServerName = name
+	}
 	set(&cfg.BitrateCap, q.BitrateCap)
 	set(&cfg.DefaultRoute, q.DefaultRoute)
 	set(&cfg.Routes, q.Routes)
@@ -207,7 +220,11 @@ func (h *Hub) Configure(u store.User, q SettingsPatch) (store.Settings, error) {
 	if !enabled || !bitrateOK(cfg.BitrateCap) {
 		return store.Settings{}, fault.BadInput
 	}
-	if err := h.db.Apply(store.Change{Settings: &cfg}); err != nil {
+	return h.saveSettings(cfg, nil)
+}
+
+func (h *Hub) saveSettings(cfg store.Settings, face *store.Avatar) (store.Settings, error) {
+	if err := h.db.Apply(store.Change{Settings: &cfg, Avatar: face}); err != nil {
 		return store.Settings{}, err
 	}
 	h.settings = cfg

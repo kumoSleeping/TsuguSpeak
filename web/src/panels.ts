@@ -1,4 +1,6 @@
-import { can, type api as endpoints, type Member, type Channel } from "./api";
+import { can, type api as endpoints, type Member, type Channel, type User } from "./api";
+import { copy } from "./chat";
+import { crop, pick } from "./picture";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 import type { View } from "./view";
@@ -14,6 +16,7 @@ import {
   dismiss,
   esc,
   line,
+  list,
   pop,
   pref,
   segments,
@@ -26,7 +29,7 @@ import {
   type Option,
 } from "./ui";
 
-const item = (id: string, i: Icon, name: string) =>
+const row = (id: string, i: Icon, name: string) =>
   `<button class="item" data-a="${id}">${icon(i)}<span data-label>${name}</span></button>`;
 const submit = (text: string) => `<div class="keys"><button class="solid">${text}</button></div>`;
 const field = (id: string, label: string, value: string | number = "", more = "") =>
@@ -44,10 +47,11 @@ type Actions = {
   fail: (err: unknown) => void;
   ptt: (enabled: boolean) => void;
   logout: () => void;
+  quote: (id: number) => void;
 };
 
 // What is kept on this device of the sound settings.
-const kept = ["device", "output", "ns", "echo"] as const;
+const kept = ["device", "output", "ns", "echo", "cues"] as const;
 
 export class Panels {
   private redraw: (() => void)[] = [];
@@ -110,17 +114,17 @@ export class Panels {
     const admin = can(m.user, "admin"),
       member = can(m.user, "member");
     let menu =
-      voice && m.media !== "other" ? (here ? item("leave", "log-out", "离开") : item("join", "log-in", "加入")) : "";
+      voice && m.media !== "other" ? (here ? row("leave", "log-out", "离开") : row("join", "log-in", "加入")) : "";
     if (member) {
-      menu += item("name", "pencil", "改名") + item("create", "message-square-plus", "新建频道");
-      if (voice) menu += item("edit", "settings", "频道设置");
+      menu += row("name", "pencil", "改名") + row("create", "message-square-plus", "新建频道");
+      if (voice) menu += row("edit", "settings", "频道设置");
     }
     if (c.id !== "hall" && admin) {
       if (voice) {
-        menu += item("password", "lock", c.locked ? "更换密码" : "设置密码");
-        if (c.locked) menu += item("clear", "lock", "清除密码");
+        menu += row("password", "lock", c.locked ? "更换密码" : "设置密码");
+        if (c.locked) menu += row("clear", "lock", "清除密码");
       }
-      menu += item("delete", "trash", "删除");
+      menu += row("delete", "trash", "删除");
     }
     if (!menu) return;
     const el = pop(at, menu, "menu", click)!;
@@ -217,7 +221,7 @@ export class Panels {
   add(at: HTMLElement) {
     const d = pop(
       at,
-      item("create", "message-square-plus", "新建频道") + item("group", "folder-plus", "新建分类"),
+      row("create", "message-square-plus", "新建频道") + row("group", "folder-plus", "新建分类"),
       "menu",
     );
     if (!d) return;
@@ -385,6 +389,76 @@ export class Panels {
     };
   }
 
+  private own(user: User) {
+    const m = this.m,
+      p = m.member(user.id);
+    Object.assign(m.data.me, user);
+    if (p) Object.assign(p, user);
+    this.view.draw();
+  }
+
+  // Pressed, a face asks for a picture and has it cropped; one that has a picture may lose it.
+  private picture(
+    at: HTMLElement,
+    key: HTMLElement,
+    now: string | undefined,
+    square: boolean,
+    save: (image?: Blob) => Promise<unknown>,
+  ) {
+    const send = (image?: Blob) =>
+      save(image).catch((e) => {
+        this.actions.fail(e);
+        throw e;
+      });
+    const choose = () => pick(([file]) => crop(at, file, send, square));
+    if (!now) return choose();
+    const options = [
+      { value: "pick", label: "选择图片" },
+      { value: "", label: "移除" },
+    ];
+    list(key, options, "-", (value) => {
+      if (value) return choose();
+      dismiss();
+      void send().catch(() => {});
+    });
+  }
+
+  server(at: HTMLElement) {
+    const { settings } = this.m;
+    this.picture(at, at, settings.face, true, (image) =>
+      this.api.face(image).then(({ face }) => {
+        this.m.settings.face = face;
+        this.view.draw();
+      }),
+    );
+  }
+
+  /** A message's menu, as Ir's: 引用, 复制, and 撤回 for one's own or an admin. */
+  message(at: HTMLElement, xy: MouseEvent) {
+    const m = this.m,
+      id = +at.dataset.log!,
+      item = m.logs.find((x) => x.id === id);
+    if (!item) return;
+    const mine = item.user_id === m.user.id || can(m.user, "admin");
+    const menu = pop(
+      at,
+      row("quote", "reply", "引用") +
+        (item.text ? row("copy", "copy", "复制") : "") +
+        (mine ? row("withdraw", "undo-2", "撤回") : ""),
+      "menu",
+      xy,
+    )!;
+    menu.onclick = (e) => {
+      const b = target(e),
+        a = b?.dataset.a;
+      if (!b || (a === "withdraw" && !sure(b, "确认撤回"))) return;
+      dismiss();
+      if (a === "quote") this.actions.quote(id);
+      if (a === "copy") void copy(item.text);
+      if (a === "withdraw") void this.api.withdraw(item.channel_id, id).catch(this.actions.fail);
+    };
+  }
+
   /** One's own card: the name changed in place, then what is set in place. */
   devices(at: HTMLElement) {
     const a = this.audio,
@@ -399,6 +473,7 @@ export class Panels {
         rule +
           line("麦克风", chooser("input", "麦克风"), "mic") +
           line("扬声器", chooser("output", "扬声器"), "speaker") +
+          line("提示音", toggle("cues", a.cues, "提示音"), "bell") +
           rule +
           line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
           line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
@@ -411,6 +486,7 @@ export class Panels {
             "sun-moon",
           ) +
           `<button class="out" id="out">${icon("log-out", 14)}<span data-label>退出登录</span></button>`,
+        true,
       ),
       "card wide",
     );
@@ -421,17 +497,18 @@ export class Panels {
     out.onclick = () => {
       if (sure(out, "再次点击以退出")) this.actions.logout();
     };
+    $("#face", d).onclick = () =>
+      this.picture(at, $("#face", d), m.user.avatar, false, (image) =>
+        this.api.avatar(image).then(({ user }) => this.own(user)),
+      );
     const rename = $("#rename", d);
     rename.onclick = () =>
       this.naming(rename, m.user.name, "名字", (name) => {
         void this.api
-          .session(name)
+          .rename(name)
           .then(({ user }) => {
-            m.data.me = user;
-            const p = m.member(user.id);
-            if (p) Object.assign(p, user);
+            this.own(user);
             $("span", rename).textContent = user.name;
-            this.view.draw();
           })
           .catch(this.actions.fail);
       });
@@ -444,6 +521,13 @@ export class Panels {
         this.keep();
       };
     }
+    const cues = $("[data-sw=cues]", d);
+    cues.onclick = () => {
+      a.cues = !a.cues;
+      cues.setAttribute("aria-checked", String(a.cues));
+      a.cue("on");
+      this.keep();
+    };
     this.segment($("[data-seg=ptt]", d), (i) => {
       this.actions.ptt(i === 1);
       this.keep();

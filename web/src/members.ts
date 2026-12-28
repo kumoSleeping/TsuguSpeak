@@ -44,7 +44,7 @@ function application(r: LoginRequest, m: Model) {
   const open = !!m.queue?.open,
     options = identities(m);
   const picked = options.find((o) => o.value === (m.bindings.get(r.id) ?? "")) ?? options[0];
-  return `<div class="request-row" data-request="${esc(r.id)}">${face(r.id, r.id)}${words(esc(r.name), `${device(r.device)}　${date(r.created_at)}`)}
+  return `<div class="request-row" data-request="${esc(r.id)}">${face(r)}${words(esc(r.name), `${device(r.device)}　${date(r.created_at)}`)}
     <span class="v">${open && options.length > 1 ? chooser(r.id, "批准为", picked.label) : ""}
     <button class="act" data-deny="${esc(r.id)}">${open ? "拒绝" : "删除"}</button><button class="act go" data-allow="${esc(r.id)}"${open ? "" : " disabled"}>批准</button></span></div>`;
 }
@@ -58,7 +58,7 @@ function account(a: Account, m: Model) {
   return `<div data-account="${esc(a.id)}">${fold(
     m,
     a.id,
-    face(a.id, a.seed ?? a.id) +
+    face(a) +
       words(esc(a.name), sessions.length ? `${sessions.length} 台设备` : "未登录") +
       (label ? `<span class="tag">${label}</span>` : ""),
     role +
@@ -190,7 +190,7 @@ export class Directory {
     const at = $("#app.in .bar") ?? $("#gear");
     const panel = pop(
       at,
-      `<div class="review" data-request="${esc(r.id)}"><div class="review-h"><b class="cut">${esc(r.name)}</b>${face(r.id, r.id)}</div>
+      `<div class="review" data-request="${esc(r.id)}"><div class="review-h"><b class="cut">${esc(r.name)}</b>${face(r)}</div>
       <p>申请加入　${device(r.device)}</p>
       <div class="pair"><button data-deny="${esc(r.id)}">拒绝</button><button class="go" data-allow="${esc(r.id)}">批准</button></div></div>`,
       "pad",

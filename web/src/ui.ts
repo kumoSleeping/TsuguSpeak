@@ -96,7 +96,21 @@ function hash(seed: string) {
   return h;
 }
 
-export function face(id: string, seed = id, badge = "") {
+export type Faced = { id: string; seed?: string; avatar?: string };
+/** A face: the picture chosen for it, else its pattern. */
+export const face = ({ id, seed = id, avatar }: Faced, badge = "") =>
+  `<span class="face" data-face="${esc(id)}">${avatar ? `<img src="${esc(avatar)}" alt="" data-seed="${esc(seed)}" decoding="sync" draggable="false">` : pattern(seed)}${badge}</span>`;
+// A picture that cannot be had leaves the pattern in its place.
+document.addEventListener(
+  "error",
+  (e) => {
+    const img = e.target as HTMLElement;
+    if (img.matches?.(".face img")) img.outerHTML = pattern(img.dataset.seed!);
+  },
+  true,
+);
+
+function pattern(seed: string) {
   let h = hash(seed);
   const [fg, bg] = colors[(h >>> 0) % colors.length];
   let cells = "";
@@ -108,13 +122,25 @@ export function face(id: string, seed = id, badge = "") {
         if (x < 2) cells += `M${4 - x} ${y}h1v1h-1z`;
       }
     }
-  return `<span class="face" data-face="${esc(id)}"><svg viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="5" height="5" fill="${bg}"/><path fill="${fg}" d="${cells}"/></svg>${badge}</span>`;
+  return `<svg viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="5" height="5" fill="${bg}"/><path fill="${fg}" d="${cells}"/></svg>`;
 }
 
-/** Ir's profile card: a banner in the face's hue, the face on its edge, the name, then the rest. */
-export function card(p: { id: string; seed?: string }, name: string, sub: string, rest: string) {
+export const app = "TsuguSpeak";
+/** The server's own picture, else the program's mark. */
+export const brand = (url = "", size = 36) =>
+  url
+    ? `<img class="brand-i" src="${esc(url)}" alt="" width="${size}" height="${size}">`
+    : `<svg class="brand-i" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M12 18h20v5.5h-7V46h-6V23.5h-7z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.5 0-6.2-1.5-7.3-4.3" transform="translate(3.5 -1.5)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>`;
+
+/** Ir's AvatarKey: a face that is changed by a press, a camera over it under the pointer. */
+export const faceKey = (id: string, label: string, inner: string) =>
+  `<button class="fk" type="button" id="${id}" aria-label="${label}" title="${label}">${inner}<span class="veil">${icon("camera", 20)}</span></button>`;
+
+/** Ir's profile card: a banner in the face's hue, the face on its edge, the name, then the rest.
+ *  own: its face is a key that changes it. */
+export function card(p: Faced, name: string, sub: string, rest: string, own = false) {
   const hue = colors[(hash(p.seed ?? p.id) >>> 0) % colors.length][2];
-  return `<div class="glow" style="--h:${hue}"></div><div class="card-b"><span class="card-f">${face(p.id, p.seed)}</span>
+  return `<div class="glow" style="--h:${hue}">${p.avatar ? `<img src="${esc(p.avatar)}" alt="">` : ""}</div><div class="card-b"><span class="card-f">${own ? faceKey("face", "换头像", face(p)) : face(p)}</span>
     <div class="card-n">${name}</div>${sub ? `<div class="card-s num">${sub}</div>` : ""}${rest}</div>`;
 }
 
@@ -146,6 +172,37 @@ export function sure(b: HTMLElement, words: string) {
   b.addEventListener("blur", reset, { once: true });
   return false;
 }
+
+// Ir's Tip: a key's name over it under a pointer. What a title says is taken from it as it is shown,
+// so the browser's own never comes.
+let tipTimer = 0;
+function untip() {
+  clearTimeout(tipTimer);
+  $("#tip")?.remove();
+}
+document.addEventListener("pointerover", (e) => {
+  const at = (e.target as Element).closest<HTMLElement>("[title],[data-tip]");
+  if (e.pointerType !== "mouse" || at?.contains(e.relatedTarget as Node)) return;
+  untip();
+  if (!at) return;
+  if (at.title) {
+    at.dataset.tip = at.title;
+    at.removeAttribute("title");
+  }
+  tipTimer = window.setTimeout(() => {
+    if (!at.isConnected || !at.dataset.tip || at.ariaExpanded === "true") return;
+    const el = document.createElement("div");
+    el.id = "tip";
+    el.textContent = at.dataset.tip;
+    document.body.append(el);
+    const r = at.getBoundingClientRect(),
+      over = r.top - el.offsetHeight - 6;
+    el.style.left = Math.max(8, Math.min(r.left + (r.width - el.offsetWidth) / 2, innerWidth - el.offsetWidth - 8)) + "px";
+    el.style.top = (over < 8 ? r.bottom + 6 : over) + "px";
+  }, 350);
+});
+for (const name of ["pointerdown", "keydown", "wheel"]) document.addEventListener(name, untip, { capture: true, passive: true });
+document.addEventListener("pointerleave", untip);
 
 type Place = { end?: boolean; side?: boolean; xy?: MouseEvent };
 function place(el: HTMLElement, at: HTMLElement, { end, side, xy }: Place) {
@@ -200,7 +257,7 @@ export function pop(at: HTMLElement, html: string, style = "", xy?: MouseEvent) 
   el.id = "pop";
   el.className = "pop nobar " + style;
   el.innerHTML = html;
-  place(el, at, { side: at.matches(".who") && !phone.matches, end: at.matches("#facts,#add,#gear"), xy });
+  place(el, at, { side: at.matches(".who") && !phone.matches, end: at.matches("#facts,#add,#gear,#server-face"), xy });
   return el;
 }
 

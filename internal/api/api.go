@@ -90,7 +90,7 @@ type guildID struct {
 func (s Server) Handler(dist fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_ir/health", reply(func(http.ResponseWriter, *http.Request) (any, error) { return nil, nil }))
-	mux.HandleFunc("GET /v1/internal/face", http.NotFound)
+	s.images(mux)
 	mux.HandleFunc("GET /v1/internal/serverlinks", reply(func(http.ResponseWriter, *http.Request) (any, error) {
 		return []string{}, nil
 	}))
@@ -106,9 +106,7 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		s.Hub.Profile(u)
-		s.Hub.AdminEvent("auth.members.updated", nil)
-		return map[string]any{"user": u}, nil
+		return s.profile(u), nil
 	}))
 	mux.HandleFunc("POST /v1/internal/session.logout", reply(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		u, err := s.Auth.Current(r)
@@ -126,7 +124,8 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 	}))
 	s.identity(mux)
 	mux.HandleFunc("POST /v1/guild.list", post(s, func(store.User, empty, *http.Request) (any, error) {
-		return map[string]any{"data": []map[string]string{{"id": store.GuildID, "name": "TsuguSpeak"}}}, nil
+		cfg := s.Hub.Settings()
+		return map[string]any{"data": []map[string]string{{"id": store.GuildID, "name": cfg.ServerName, "avatar": cfg.Face}}}, nil
 	}))
 	mux.HandleFunc("POST /v1/channel.list", post(s, func(_ store.User, q guildID, _ *http.Request) (any, error) {
 		if q.ID != "" && q.ID != store.GuildID {
@@ -228,11 +227,8 @@ func (s Server) voice(mux *http.ServeMux) {
 		Toggle string `json:"toggle_user_id"`
 	}
 	mux.HandleFunc(prefix+"trail.set", post(s, func(u store.User, q trail, _ *http.Request) (any, error) { return s.Hub.Trail(u, q.ID, q.On, q.Toggle) }))
-	type chat struct {
-		channelID
-		Text string `json:"text"`
-	}
-	mux.HandleFunc(prefix+"chat.send", post(s, func(u store.User, q chat, _ *http.Request) (any, error) { return s.Hub.Chat(u, q.ID, q.Text) }))
+	mux.HandleFunc(prefix+"chat.send", post(s, func(u store.User, q hub.Message, _ *http.Request) (any, error) { return s.Hub.Chat(u, q) }))
+	mux.HandleFunc(prefix+"chat.delete", post(s, func(u store.User, q hub.Deletion, _ *http.Request) (any, error) { return nil, s.Hub.DeleteChat(u, q) }))
 	mux.HandleFunc(prefix+"settings.get", post(s, func(store.User, empty, *http.Request) (any, error) { return s.Hub.Settings(), nil }))
 	mux.HandleFunc(prefix+"settings.update", post(s, func(u store.User, q hub.SettingsPatch, _ *http.Request) (any, error) { return s.Hub.Configure(u, q) }))
 	mux.HandleFunc(prefix+"agent.list", post(s, func(u store.User, _ empty, r *http.Request) (any, error) {

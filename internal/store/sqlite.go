@@ -88,7 +88,20 @@ func (s *SQLiteStore) migrate() error {
 		if _, err = tx.Exec(`UPDATE login_config SET open=0 WHERE open!=0; PRAGMA user_version=3;`); err != nil {
 			return err
 		}
+		fallthrough
 	case 3:
+		if _, err = tx.Exec(`
+   CREATE TABLE avatars(owner TEXT PRIMARY KEY,version TEXT NOT NULL,mime TEXT NOT NULL,body BLOB NOT NULL);
+   CREATE TABLE chat_images(id TEXT PRIMARY KEY,channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id),log_id INTEGER UNIQUE REFERENCES logs(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL DEFAULT(unixepoch()),width INTEGER NOT NULL,height INTEGER NOT NULL,mime TEXT NOT NULL,body BLOB NOT NULL);
+   CREATE INDEX chat_images_room ON chat_images(channel_id);
+   CREATE INDEX chat_images_pending ON chat_images(created_at) WHERE log_id IS NULL;
+   PRAGMA user_version=4;
+  `); err != nil {
+			return err
+		}
+	case 4:
 	default:
 		return fmt.Errorf("unsupported database version %d", version)
 	}
@@ -103,6 +116,9 @@ func (s *SQLiteStore) Load() ([]Channel, Settings, error) {
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, cfg, err
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = DefaultServerName
 	}
 	rows, err := s.db.Query("SELECT data,password_hash,pass_ver FROM channels ORDER BY rowid")
 	if err != nil {
@@ -125,7 +141,7 @@ func (s *SQLiteStore) Load() ([]Channel, Settings, error) {
 }
 
 func (s *SQLiteStore) Logs(channelID string) ([]RoomLog, error) {
-	rows, err := s.db.Query("SELECT id,data FROM logs WHERE channel_id=? ORDER BY id", channelID)
+	rows, err := s.db.Query(`SELECT l.id,l.data,coalesce(a.version,'') FROM logs l LEFT JOIN avatars a ON a.owner=json_extract(l.data,'$.user_id') WHERE l.channel_id=? ORDER BY l.id`, channelID)
 	if err != nil {
 		return nil, err
 	}
@@ -135,13 +151,15 @@ func (s *SQLiteStore) Logs(channelID string) ([]RoomLog, error) {
 		var e RoomLog
 		var id int64
 		var data []byte
-		if err = rows.Scan(&id, &data); err != nil {
+		var avatarVersion string
+		if err = rows.Scan(&id, &data, &avatarVersion); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(data, &e); err != nil {
 			return nil, err
 		}
 		e.ID = id
+		e.UserAvatar = AvatarURL(e.UserID, avatarVersion)
 		logs = append(logs, e)
 	}
 	return logs, rows.Err()
@@ -160,6 +178,11 @@ func (s *SQLiteStore) Apply(c Change) error {
 }
 
 func apply(tx *sql.Tx, c Change) error {
+	if c.Avatar != nil {
+		if err := saveAvatar(tx, c.Avatar); err != nil {
+			return err
+		}
+	}
 	if p := c.Pass; p != nil {
 		if _, err := tx.Exec("INSERT OR REPLACE INTO passes VALUES(?,?,?)", p.ChannelID, p.UserID, p.Version); err != nil {
 			return err
@@ -190,7 +213,16 @@ func apply(tx *sql.Tx, c Change) error {
 			return err
 		}
 	}
-	for i, e := range c.Logs {
+	for i := range c.Logs {
+		e := &c.Logs[i]
+		var imageID string
+		if e.ImageURL != "" || e.ReplyTo != 0 {
+			var err error
+			imageID, err = prepareChat(tx, e)
+			if err != nil {
+				return err
+			}
+		}
 		b, err := json.Marshal(e)
 		if err != nil {
 			return err
@@ -199,9 +231,14 @@ func apply(tx *sql.Tx, c Change) error {
 		if err != nil {
 			return err
 		}
-		c.Logs[i].ID, err = result.LastInsertId()
+		e.ID, err = result.LastInsertId()
 		if err != nil {
 			return err
+		}
+		if imageID != "" {
+			if _, err = tx.Exec("UPDATE chat_images SET log_id=? WHERE id=?", e.ID, imageID); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(`DELETE FROM logs WHERE channel_id=? AND id<=(
    SELECT id FROM logs WHERE channel_id=? ORDER BY id DESC LIMIT 1 OFFSET 200)`, e.ChannelID, e.ChannelID)
