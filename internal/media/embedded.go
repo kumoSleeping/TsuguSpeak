@@ -109,9 +109,19 @@ func (l *EmbeddedLiveKit) configure(path string) error {
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
+	rtc := map[string]any{"tcp_port": c.TCP, "udp_port": c.UDP}
+	if c.NodeIP != "" {
+		if net.ParseIP(c.NodeIP) == nil {
+			return errors.New("invalid --livekit-node-ip")
+		}
+		rtc["node_ip"] = c.NodeIP
+		rtc["use_external_ip"] = false
+	} else {
+		rtc["enable_loopback_candidate"] = true
+	}
 	cfg := map[string]any{
 		"port": c.Port, "bind_addresses": []string{"127.0.0.1"},
-		"rtc":     map[string]any{"tcp_port": c.TCP, "udp_port": c.UDP, "enable_loopback_candidate": true},
+		"rtc":     rtc,
 		"keys":    map[string]string{l.Key: l.Secret},
 		"webhook": map[string]any{"api_key": l.Key, "urls": []string{"http://" + net.JoinHostPort(host, port) + HookPath}},
 		"logging": map[string]any{"level": "warn"},

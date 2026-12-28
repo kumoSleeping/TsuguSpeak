@@ -11,8 +11,8 @@ type Config struct {
 	UpdateSource                           string
 	UpdateBeta                             bool
 	RestartMode                            string
-	Listen, DataDir, AdminToken            string
-	Mode, Bin, URL, PublicURL, Key, Secret string
+	Listen, DataDir, AdminToken                    string
+	Mode, Bin, URL, PublicURL, NodeIP, Key, Secret string
 	Port, TCP, UDP                         int
 }
 
@@ -25,6 +25,7 @@ func Parse() Config {
 	flag.StringVar(&c.Bin, "livekit-bin", env("LIVEKIT_BIN", ""), "override bundled livekit-server")
 	flag.StringVar(&c.URL, "livekit-url", env("LIVEKIT_URL", ""), "external LiveKit WebSocket URL")
 	flag.StringVar(&c.PublicURL, "public-livekit-url", env("PUBLIC_LIVEKIT_URL", ""), "client-facing LiveKit WebSocket URL")
+	flag.StringVar(&c.NodeIP, "livekit-node-ip", env("LIVEKIT_NODE_IP", ""), "public IP advertised by embedded LiveKit ICE candidates")
 	flag.StringVar(&c.Key, "livekit-key", env("LIVEKIT_KEY", ""), "external LiveKit API key")
 	flag.StringVar(&c.Secret, "livekit-secret", env("LIVEKIT_SECRET", ""), "external LiveKit API secret")
 	flag.IntVar(&c.Port, "livekit-port", 7880, "local LiveKit signaling port")

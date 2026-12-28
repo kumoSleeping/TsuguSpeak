@@ -156,3 +156,29 @@ func TestReconcileStrayAndMutedParticipants(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedNodeIPConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "livekit.yaml")
+	l := &EmbeddedLiveKit{Config: config.Config{Listen: "127.0.0.1:8090", Port: 7880, TCP: 7881, UDP: 7882, NodeIP: "103.140.229.122"}}
+	if err := l.configure(path); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		RTC map[string]any `json:"rtc"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RTC["node_ip"] != "103.140.229.122" || cfg.RTC["use_external_ip"] != false {
+		t.Fatalf("unexpected rtc config: %#v", cfg.RTC)
+	}
+	bad := &EmbeddedLiveKit{Config: config.Config{Listen: "127.0.0.1:8090", Port: 7880, TCP: 7881, UDP: 7882, NodeIP: "not-an-ip"}}
+	if err := bad.configure(filepath.Join(dir, "bad.yaml")); err == nil {
+		t.Fatal("expected invalid node ip error")
+	}
+}
