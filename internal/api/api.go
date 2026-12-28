@@ -106,7 +106,8 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		s.Hub.Rename(u)
+		s.Hub.Profile(u)
+		s.Hub.AdminEvent("auth.members.updated", nil)
 		return map[string]any{"user": u}, nil
 	}))
 	mux.HandleFunc("POST /v1/internal/session.logout", reply(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -114,20 +115,20 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		if err != nil && !errors.Is(err, fault.Unauthorized) {
 			return nil, err
 		}
-		if err = s.Auth.Logout(w, r); err != nil {
+		if err = s.Auth.Logout(w, r, u); err != nil {
 			return nil, err
 		}
-		s.Hub.Logout(u.ID)
+		if u.ID != "" {
+			s.Hub.Revoke(u.ID, u.SessionID)
+			s.Hub.AdminEvent("auth.members.updated", nil)
+		}
 		return nil, nil
 	}))
-	mux.HandleFunc("POST /v1/guild.list", reply(func(http.ResponseWriter, *http.Request) (any, error) {
+	s.identity(mux)
+	mux.HandleFunc("POST /v1/guild.list", post(s, func(store.User, empty, *http.Request) (any, error) {
 		return map[string]any{"data": []map[string]string{{"id": store.GuildID, "name": "TsuguSpeak"}}}, nil
 	}))
-	mux.HandleFunc("POST /v1/channel.list", reply(func(w http.ResponseWriter, r *http.Request) (any, error) {
-		q, err := decode[guildID](w, r)
-		if err != nil {
-			return nil, err
-		}
+	mux.HandleFunc("POST /v1/channel.list", post(s, func(_ store.User, q guildID, _ *http.Request) (any, error) {
 		if q.ID != "" && q.ID != store.GuildID {
 			return nil, fault.NotFound
 		}

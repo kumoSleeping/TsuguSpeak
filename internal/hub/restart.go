@@ -29,6 +29,7 @@ func (h *Hub) Occupied() bool {
 }
 
 type savedSlot struct {
+	Owner string `json:"owner_session"`
 	Presence
 	Until time.Time `json:"until"`
 }
@@ -48,7 +49,7 @@ func (h *Hub) SaveSlots(path string) error {
 		if until.IsZero() {
 			until = deadline
 		}
-		slots = append(slots, savedSlot{m.Presence, until})
+		slots = append(slots, savedSlot{Owner: m.owner, Presence: m.Presence, Until: until})
 	}
 	return atomicfile.JSON(path, slots)
 }
@@ -75,7 +76,16 @@ func (h *Hub) RestoreSlots(path string) error {
 		if !s.Until.After(now) || s.Until.After(now.Add(Grace)) || s.ID == "" || h.channels[s.ChannelID].Type != store.Voice {
 			continue
 		}
+		ok, err := h.db.ActiveSession(s.ID, s.Owner)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			h.updateMedia(s.ChannelID, s.ID)
+			continue
+		}
 		m := h.ensure(s.User)
+		m.owner = s.Owner
 		m.Presence = s.Presence
 		m.expires = s.Until
 		h.expireLater(m)

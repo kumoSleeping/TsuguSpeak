@@ -1,19 +1,20 @@
 package store
 
-import (
-	"slices"
-	"time"
-)
+import "slices"
 
 const (
-	Category = 2
-	Voice    = 3
-	GuildID  = "default"
-	Admin    = "admin"
-	Member   = "member"
+	Category       = 2
+	Voice          = 3
+	DefaultBitrate = 48
+	GuildID        = "default"
+	Admin          = "admin"
+	Member         = "member"
 )
 
 type User struct {
+	Master    bool   `json:"master"`
+	SessionID string `json:"-"`
+
 	Admin  bool `json:"admin"`
 	All    bool `json:"all"`
 	Gagged bool `json:"gagged"`
@@ -74,12 +75,6 @@ type Settings struct {
 	VoiceAgentEnabled bool    `json:"voice_agent_enabled"`
 }
 
-type Sessions interface {
-	Lookup(tokenHash string) (User, error)
-	SaveSession(tokenHash, name string, admin bool, expires time.Time) (User, error)
-	Revoke(tokenHash string) error
-}
-
 type Pass struct {
 	ChannelID, UserID string
 	Version           int
@@ -96,7 +91,8 @@ type Change struct {
 }
 
 type Store interface {
-	Sessions
+	MasterID() (string, error)
+	ActiveSession(userID, sessionID string) (bool, error)
 	Load() ([]Channel, Settings, error)
 	Logs(channelID string) ([]RoomLog, error)
 	Apply(Change) error
@@ -104,19 +100,19 @@ type Store interface {
 }
 
 func seed() Change {
-	settings := Settings{32, "hk", []Route{
+	settings := Settings{DefaultBitrate, "hk", []Route{
 		{"hk", "香港直连", "", true}, {"sf", "经 starfx 中继", "", false},
 	}, false}
 	channels := []Channel{
-		{ID: "hall", Name: "大厅", Type: Voice, MaxUsers: 30, Bitrate: 32, Desc: "进来先到这里"},
+		{ID: "hall", Name: "大厅", Type: Voice, MaxUsers: 30, Bitrate: DefaultBitrate, Desc: "进来先到这里"},
 		{ID: "play", Name: "开黑", Type: Category},
-		{ID: "one", ParentID: "play", Name: "一队", Type: Voice, MaxUsers: 8, Bitrate: 40, Desc: "五排优先，缺队友从大厅拉"},
-		{ID: "two", ParentID: "play", Name: "二队", Type: Voice, MaxUsers: 8, Bitrate: 40},
+		{ID: "one", ParentID: "play", Name: "一队", Type: Voice, MaxUsers: 8, Bitrate: DefaultBitrate, Desc: "五排优先，缺队友从大厅拉"},
+		{ID: "two", ParentID: "play", Name: "二队", Type: Voice, MaxUsers: 8, Bitrate: DefaultBitrate},
 		{ID: "work", Name: "干活", Type: Category},
-		{ID: "dev", ParentID: "work", Name: "TsuguSpeak 联调", Type: Voice, MaxUsers: 12, Bitrate: 40, Desc: "测延迟、断线重连、换线路"},
-		{ID: "quiet", ParentID: "work", Name: "自习室", Type: Voice, MaxUsers: 12, Bitrate: 32},
+		{ID: "dev", ParentID: "work", Name: "TsuguSpeak 联调", Type: Voice, MaxUsers: 12, Bitrate: DefaultBitrate, Desc: "测延迟、断线重连、换线路"},
+		{ID: "quiet", ParentID: "work", Name: "自习室", Type: Voice, MaxUsers: 12, Bitrate: DefaultBitrate},
 		{ID: "rest", Name: "其他", Type: Category},
-		{ID: "afk", ParentID: "rest", Name: "挂机", Type: Voice, MaxUsers: 30, Bitrate: 32, AFK: true},
+		{ID: "afk", ParentID: "rest", Name: "挂机", Type: Voice, MaxUsers: 30, Bitrate: DefaultBitrate, AFK: true},
 	}
 	for i := range channels {
 		c := &channels[i]

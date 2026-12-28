@@ -1,5 +1,6 @@
+import { Playback } from "./playback";
 import { monitor, type Network } from "./network";
-import type { CoreRoom } from "livekit-client/core";
+import type { CoreRoom, LocalAudioTrack } from "livekit-client/core";
 import type { Controls, Ticket } from "./api";
 import gateURL from "./gate.js?url&no-inline";
 
@@ -22,10 +23,44 @@ class Meter {
 type Remote = {
   source: MediaStreamAudioSourceNode;
   meter: Meter;
-  volume: GainNode;
-  element: HTMLAudioElement;
+  playback: Playback;
   track: MediaStreamTrack;
 };
+
+type MicResult = { stream: MediaStream } | { error: unknown };
+export type MicRequest = { result: Promise<MicResult>; cancel: () => void };
+const opus = { dtx: true, red: true, forceStereo: false };
+
+function micError(error: unknown) {
+  if (!isSecureContext) return "请使用 HTTPS 连接，再开启麦克风";
+  if (error instanceof DOMException) {
+    switch (error.name) {
+      case "NotAllowedError":
+      case "SecurityError":
+        return "麦克风权限被拒绝，请在网站设置中允许后再开麦";
+      case "NotFoundError":
+      case "OverconstrainedError":
+        return "找不到可用的麦克风，请检查输入设备";
+      case "NotReadableError":
+      case "AbortError":
+        return "麦克风无法读取，请检查设备是否被占用";
+    }
+  }
+  return "麦克风不可用，请检查设备和权限。仍可收听和聊天";
+}
+
+function connectionError(error: unknown) {
+  const reason = (error as { reasonName?: string })?.reasonName;
+  if (reason === "NotAllowed") return "语音服务拒绝连接，请重新进房";
+  if (reason === "ServerUnreachable" || reason === "WebSocket" || reason === "ServiceNotFound")
+    return "无法连接语音信令服务，请检查网络";
+  if (
+    reason === "Timeout" ||
+    (error instanceof Error && /ice|transport|peer connection|timed? ?out/i.test(error.message))
+  )
+    return "语音线路连接失败，请检查 ICE 和 UDP 连通性";
+  return "语音连接失败，正在重试。仍可使用聊天";
+}
 
 type Input = {
   source: MediaStreamAudioSourceNode;
@@ -34,6 +69,7 @@ type Input = {
   raw: MediaStreamTrack;
   track: MediaStreamTrack;
   sender?: RTCRtpSender;
+  local?: LocalAudioTrack;
 };
 
 type Events = {
@@ -51,13 +87,15 @@ export class AudioEngine {
   private gateReady?: Promise<void>;
   private room?: CoreRoom;
   private input?: Input;
+  private prepared?: MicRequest;
   private remotes = new Map<string, Remote>();
   private mix = new Map<string, { volume: number; hush: boolean }>();
   private current = 0;
   private capture = 0;
   private loading = false;
+  private restartMic = false;
   private ready = false;
-  private kbps = 32;
+  private kbps = 48;
   private rateQueue = Promise.resolve();
   private stopMonitor?: () => void;
   private blocked = false;
@@ -70,8 +108,10 @@ export class AudioEngine {
   device = "";
   output = "";
   ns = true;
-  agc = true;
-  threshold = 5;
+  agc = false;
+  echo = true;
+  limit = true;
+  threshold = 0;
 
   constructor(
     private warn: (message: string) => void,
@@ -101,7 +141,7 @@ export class AudioEngine {
       await Promise.all([
         this.ctx.resume(),
         room.startAudio(),
-        ...[...this.remotes.values()].map((p) => p.element.play()),
+        ...[...this.remotes.values()].map((p) => p.playback.resume()),
       ]);
       if (room === this.room) this.playback(this.ctx.state !== "running" || !room.canPlaybackAudio);
     } catch {
@@ -112,8 +152,40 @@ export class AudioEngine {
     }
   }
 
-  async connect(ticket: Ticket, id: string) {
+  requestMic(): MicRequest {
+    const result = this.captureStream().then(
+      (stream) => {
+        for (const track of stream.getAudioTracks()) track.enabled = false;
+        return { stream };
+      },
+      (error: unknown) => ({ error }),
+    );
+    return {
+      result,
+      cancel: () =>
+        void result.then((r) => {
+          if ("stream" in r) r.stream.getTracks().forEach((t) => t.stop());
+        }),
+    };
+  }
+
+  private async captureStream() {
+    return navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: this.device ? { exact: this.device } : undefined,
+        sampleRate: 48000,
+        channelCount: 1,
+        echoCancellation: this.echo,
+        noiseSuppression: this.ns,
+        autoGainControl: this.agc,
+      },
+    });
+  }
+
+  async connect(ticket: Ticket, id: string, prepared?: MicRequest) {
     this.stop();
+    if (this.mic) this.prepared = prepared;
+    else prepared?.cancel();
     this.id = id;
 
     const generation = this.current;
@@ -122,9 +194,9 @@ export class AudioEngine {
       if (!this.ctx) throw new Error("Web Audio unavailable");
       const { CoreRoom, RoomEvent, Track, DisconnectReason } = await import("livekit-client/core");
       if (generation !== this.current) return;
-      this.kbps = ticket.effective_kbps || 32;
+      this.kbps = ticket.effective_kbps || 48;
       const room = (this.room = new CoreRoom({
-        publishDefaults: { audioPreset: { maxBitrate: this.kbps * 1000 }, dtx: true, red: false, forceStereo: false },
+        publishDefaults: { audioPreset: { maxBitrate: this.kbps * 1000 }, ...opus },
       }));
       room.localParticipant.on("localSenderCreated", (sender, track) => {
         if (this.room === room && this.input?.track === track.mediaStreamTrack) this.input.sender = sender;
@@ -132,7 +204,9 @@ export class AudioEngine {
       room.on(RoomEvent.AudioPlaybackStatusChanged, (playing) => {
         if (this.room === room)
           this.playback(
-            !playing || this.ctx?.state !== "running" || [...this.remotes.values()].some((p) => p.element.paused),
+            !playing ||
+              this.ctx?.state !== "running" ||
+              [...this.remotes.values()].some((p) => p.playback.element.paused),
           );
       });
       room.on(RoomEvent.TrackSubscribed, (track, _, p) => {
@@ -171,8 +245,9 @@ export class AudioEngine {
       this.events.connected();
       this.playback(this.ctx.state !== "running" || !room.canPlaybackAudio || this.blocked);
       this.syncMic();
-    } catch {
+    } catch (err) {
       if (generation !== this.current) return;
+      this.warn(!window.AudioContext ? "浏览器不支持音频播放，仍可聊天" : connectionError(err));
       this.stop();
       this.events.disconnected(false);
     }
@@ -181,24 +256,27 @@ export class AudioEngine {
   stop() {
     this.current++;
     this.capture++;
+    this.prepared?.cancel();
+    this.prepared = undefined;
     this.devicesRevision++;
     this.missingInput = false;
     this.stopMonitor?.();
     this.stopMonitor = undefined;
     this.events.network();
     this.playback(false);
-    this.loading = this.ready = false;
+    this.restartMic = this.loading = this.ready = false;
     this.release();
     for (const id of this.remotes.keys()) this.remove(id);
     const room = this.room;
     this.room = undefined;
-    void room?.disconnect().catch(() => {});
+    void room?.disconnect().catch(() => this.warn("语音连接未正常关闭"));
   }
 
   private release() {
     const input = this.input;
     this.input = undefined;
     if (!input) return;
+    input.raw.onended = null;
     input.raw.stop();
     input.source.disconnect();
     input.gate?.disconnect();
@@ -208,9 +286,8 @@ export class AudioEngine {
   private remove(id: string) {
     const peer = this.remotes.get(id);
     if (!peer) return;
+    peer.playback.close();
     peer.source.disconnect();
-    peer.volume.disconnect();
-    peer.element.srcObject = null;
     this.remotes.delete(id);
   }
 
@@ -218,27 +295,22 @@ export class AudioEngine {
     this.remove(id);
     const ctx = this.ctx!,
       stream = new MediaStream([track]);
-    // Chromium needs a playing element to keep remote WebRTC audio flowing.
-    // Only the gain node feeds the speakers.
-    const element = new Audio();
-    element.muted = true;
-    element.srcObject = stream;
-    void element.play().catch(() => {
-      if (this.remotes.get(id)?.element === element) this.playback(true);
-    });
     const source = ctx.createMediaStreamSource(stream);
-    const volume = ctx.createGain();
-    this.remotes.set(id, { source, volume, meter: new Meter(source), track, element });
+    const playback = new Playback(source, () => this.playback(true));
+    this.remotes.set(id, { source, playback, meter: new Meter(source), track });
+    if (this.output) void playback.element.setSinkId(this.output).catch(() => this.warn("无法使用选定的扬声器"));
     this.apply(id);
-    source.connect(volume).connect(ctx.destination);
   }
 
   private apply(id: string) {
-    const peer = this.remotes.get(id);
-    if (!peer) return;
     const { volume, hush } = this.get(id);
-    peer.volume.gain.value = this.snd && !hush ? volume / 100 : 0;
+    this.remotes.get(id)?.playback.mix(volume, !this.snd || hush, this.limit);
   }
+  setLimit(enabled: boolean) {
+    this.limit = enabled;
+    for (const id of this.remotes.keys()) this.apply(id);
+  }
+
   get(id: string) {
     return this.mix.get(id) ?? { volume: 100, hush: false };
   }
@@ -251,6 +323,10 @@ export class AudioEngine {
     this.temporary = temp;
     this.snd = snd;
     this.mic = mic && snd;
+    if (!this.mic) {
+      this.prepared?.cancel();
+      this.prepared = undefined;
+    }
     for (const id of this.remotes.keys()) this.apply(id);
     this.syncMic();
   }
@@ -312,13 +388,23 @@ export class AudioEngine {
 
   async replaceMic() {
     if (!this.room || !this.ready) return;
+    if (this.loading) {
+      this.restartMic = true;
+      return;
+    }
     const capture = ++this.capture;
     this.loading = true;
     const track = this.input?.track;
-    this.release();
-    if (track) await this.room.localParticipant.unpublishTrack(track).catch(() => {});
+    if (track) {
+      try {
+        await this.room.localParticipant.unpublishTrack(track, false);
+      } catch {
+        if (capture === this.capture) this.warn("麦克风切换失败，请重新开麦");
+      }
+    }
     if (capture !== this.capture) return;
-    this.loading = false;
+    this.release();
+    this.restartMic = this.loading = false;
     this.syncMic();
   }
 
@@ -330,31 +416,26 @@ export class AudioEngine {
     let raw: MediaStreamTrack | undefined;
     try {
       this.missingInput = false;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          deviceId: this.device ? { exact: this.device } : undefined,
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: this.ns,
-          autoGainControl: this.agc,
-        },
-      });
+      const prepared = this.prepared;
+      this.prepared = undefined;
+      const result = await (prepared ?? this.requestMic()).result;
+      if ("error" in result) throw result.error;
+      const stream = result.stream;
       raw = stream.getAudioTracks()[0];
       if (capture !== this.capture || !this.mic) return raw.stop();
-      const source = ctx.createMediaStreamSource(stream),
-        bus = ctx.createMediaStreamDestination();
-      bus.channelCount = 1;
-      let gate: AudioWorkletNode | undefined;
-      if (ctx.audioWorklet) {
-        this.gateReady ??= ctx.audioWorklet.addModule(gateURL);
-        await this.gateReady;
-        if (capture !== this.capture || !this.mic) return raw.stop();
-        gate = new AudioWorkletNode(ctx, "noise-gate", { outputChannelCount: [1] });
-        source.connect(gate).connect(bus);
-      } else source.connect(bus);
-      const track = bus.stream.getAudioTracks()[0];
-      this.input = { raw, track, source, level: new Meter(source), gate };
-      this.setGate(this.threshold);
+      raw.enabled = true;
+      const source = ctx.createMediaStreamSource(stream);
+      const input: Input = { raw, track: raw, source, level: new Meter(source) };
+      this.input = input;
+      if (this.threshold > 0) {
+        const next = await this.gated(input);
+        if (input !== this.input) {
+          next?.track.stop();
+          return;
+        }
+        if (next) Object.assign(input, next);
+      }
+      this.syncMic();
       raw.onended = () => {
         if (capture === this.capture) {
           this.device = "";
@@ -365,11 +446,13 @@ export class AudioEngine {
       };
       const { Track } = await import("livekit-client/core");
       if (capture !== this.capture) return;
-      await room.localParticipant.publishTrack(track, {
+      const pub = await room.localParticipant.publishTrack(input.track, {
         source: Track.Source.Microphone,
+        ...opus,
         audioPreset: { maxBitrate: this.kbps * 1000 },
       });
       if (capture !== this.capture) return;
+      input.local = pub.audioTrack;
       this.syncMic();
     } catch (err) {
       raw?.stop();
@@ -383,11 +466,76 @@ export class AudioEngine {
         this.missingInput = this.mic && !this.temporary;
       }
       this.failed();
-      this.warn(!isSecureContext ? "请用 HTTPS 打开以启用麦克风" : "麦克风不可用，请检查设备和权限。仍可收听和聊天");
+      this.warn(micError(err));
     } finally {
       if (capture === this.capture) {
         this.loading = false;
         this.applyRate();
+        if (this.restartMic) void this.replaceMic();
+        else void this.switchGate();
+      }
+    }
+  }
+
+  private async gated(input: Input) {
+    const ctx = this.ctx!;
+    if (!ctx.audioWorklet) {
+      this.threshold = 0;
+      this.warn("浏览器不支持噪声门，已关闭门限");
+      return;
+    }
+    this.gateReady ??= ctx.audioWorklet.addModule(gateURL);
+    await this.gateReady;
+    if (input !== this.input || !this.threshold) return;
+    const bus = ctx.createMediaStreamDestination();
+    bus.channelCount = 1;
+    const gate = new AudioWorkletNode(ctx, "noise-gate", { outputChannelCount: [1] });
+    gate.port.postMessage(this.threshold / 800);
+    input.source.connect(gate).connect(bus);
+    return { gate, track: bus.stream.getAudioTracks()[0] };
+  }
+
+  // Keep the capture device and sender intact across zero. A new publication
+  // would renegotiate the audio stream every time the slider crossed zero.
+  private async switchGate() {
+    const input = this.input;
+    if (!input?.local || this.loading || !!input.gate === !!this.threshold) return;
+    this.loading = true;
+    let next;
+    try {
+      next = this.threshold > 0 ? await this.gated(input) : undefined;
+      if (input !== this.input) {
+        next?.track.stop();
+        return;
+      }
+      const track = next?.track ?? input.raw;
+      if (track !== input.track) {
+        await input.local.replaceTrack(track, { userProvidedTrack: true });
+        if (input !== this.input) {
+          next?.track.stop();
+          return;
+        }
+        if (input.gate) {
+          input.source.disconnect(input.gate);
+          input.gate.disconnect();
+          input.track.stop();
+        }
+        input.gate = next?.gate;
+        input.track = track;
+        input.gate?.port.postMessage(this.threshold / 800);
+        this.syncMic();
+      }
+    } catch {
+      next?.gate.disconnect();
+      next?.track.stop();
+      if (input !== this.input) return;
+      this.warn("无法切换噪声门，正在重新打开麦克风");
+      this.restartMic = true;
+    } finally {
+      if (input === this.input) {
+        this.loading = false;
+        if (this.restartMic) void this.replaceMic();
+        else void this.switchGate();
       }
     }
   }
@@ -395,6 +543,7 @@ export class AudioEngine {
   setGate(value: number) {
     this.threshold = value;
     this.input?.gate?.port.postMessage(value / 800);
+    void this.switchGate();
   }
   meter() {
     return this.mic ? (this.input?.level.level() ?? 0) : 0;
@@ -408,9 +557,7 @@ export class AudioEngine {
   }
 
   async setOutput(id: string) {
-    this.unlock();
-    const context = this.ctx as AudioContext & { setSinkId: (device: string) => Promise<void> };
-    await context.setSinkId(id);
+    await Promise.all([...this.remotes.values()].map((peer) => peer.playback.element.setSinkId(id)));
     this.output = id;
   }
 }

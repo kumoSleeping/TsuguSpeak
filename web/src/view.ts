@@ -34,7 +34,7 @@ export class View {
     private audio: AudioEngine,
   ) {
     this.tracks = new Tracks(audio);
-    $("#gear").innerHTML = icon("settings", 17);
+    $("#gear").innerHTML = icon("settings", 17) + '<span id="request-count" class="num" hidden></span>';
     $("#add").innerHTML = icon("plus", 18);
   }
 
@@ -45,6 +45,7 @@ export class View {
     $("#gear").hidden = !can(m.user, "admin");
     $("#gear").setAttribute("aria-expanded", String(!!m.page));
     $("#add").hidden = !!m.page || !can(m.user, "member");
+    this.badge();
     this.self();
     if (m.page) {
       this.layout = this.lastTree = "";
@@ -58,6 +59,19 @@ export class View {
     this.network();
     this.tracks.update(m.room, m.room ? m.participants(m.room.id) : []);
     if ($("#pop .recs") && m.joined) this.facts($("#pop"));
+  }
+
+  private badge() {
+    const count = this.m.queue?.requests.length ?? 0;
+    const el = $("#request-count");
+    el.hidden = !count;
+    el.textContent = count ? String(count) : "";
+    $("#gear").title = count ? `服务器设置　${count} 项待审批` : "服务器设置";
+  }
+
+  directory() {
+    this.badge();
+    if (this.m.page === "members" && can(this.m.user, "admin")) settings(this.m);
   }
 
   network() {
@@ -98,7 +112,9 @@ export class View {
     sig.dataset.do = action;
     sig.setAttribute("aria-label", label || "线路");
     sig.setAttribute("aria-busy", String(!action && ms === null));
-    html(sig, label || `${ms ?? "—"}<small>ms</small><span class="dot"></span>`);
+    html(sig, label || '<span class="latency"></span><small>ms</small><span class="dot"></span>');
+    if (!label) $(".latency", sig).textContent = String(ms ?? "—");
+    if (this.m.data) this.latencies();
     const bar = $("#room .bar");
     const phoneKey = $(".bar .update-key");
     if (!label || !phone.matches) phoneKey?.remove();
@@ -192,6 +208,15 @@ export class View {
     }
   }
 
+  private latencies() {
+    for (const el of all("#tracks .rtt")) {
+      const id = el.dataset.rtt!;
+      const ms = id === this.m.user.id ? this.m.ms : this.m.member(id)?.ms;
+      const next = `${ms ?? "—"} ms`;
+      if (el.textContent !== next) el.textContent = next;
+    }
+  }
+
   private status(p: Member) {
     const { volume, hush } = this.audio.get(p.id);
     if (p.gagged) return bad("已禁言");
@@ -199,7 +224,7 @@ export class View {
     if (!p.mic) return bad("静音");
     if (hush) return icon("volume-x", 12) + "已屏蔽";
     return (
-      `<span class="num">${p.id === this.m.user.id ? (this.m.ms ?? "—") : p.ms} ms</span>` +
+      `<span class="num rtt" data-rtt="${esc(p.id)}"></span>` +
       (volume === 100 ? "" : `<span class="num" title="音量 ${volume}%">${icon("volume-2", 12)}${volume}</span>`)
     );
   }
@@ -208,8 +233,8 @@ export class View {
     return ps
       .map(
         (p) => `<button class="tr${p.away ? " off" : ""}${plain ? " plain" : ""}" data-who="${esc(p.id)}">
-      ${avatar(p, true)}<span class="t"><span class="n cut">${esc(p.name)}</span>
-      ${plain && p.snd && p.mic ? "" : `<span class="s xs">${this.status(p)}</span>`}</span>
+      ${avatar(p, plain)}<span class="t"><span class="n cut">${esc(p.name)}</span>
+      <span class="s xs">${plain && (!p.snd || !p.mic) ? this.status(p) : ""}</span></span>
       ${plain ? "" : records(c, p.id) ? `<canvas data-cv="${esc(p.id)}"></canvas>` : '<span class="norec xs">不记录</span>'}</button>`,
       )
       .join("");
@@ -318,6 +343,21 @@ export class View {
       `<div class="scale num" ${ps.some((p) => records(c, p.id)) ? "" : "hidden"}><span id="ago"></span><span>现在</span></div>` +
         this.rows(c, ps),
     );
+    for (const [i, row] of all("#tracks .tr").entries()) {
+      const p = ps[i];
+      html($(".s", row), this.status(p));
+      const el = $(".face", row);
+      let badge = $(".bdg", el);
+      if (p.snd && p.mic && !p.gagged) badge?.remove();
+      else {
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "bdg";
+          el.append(badge);
+        }
+        html(badge, icon(p.snd ? "mic-off" : "headphone-off", 11));
+      }
+    }
     const txt = $<HTMLInputElement>("#txt");
     txt.placeholder = "发到 " + c.name;
     if (changed) {

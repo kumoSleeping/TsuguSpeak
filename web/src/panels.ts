@@ -191,7 +191,7 @@ export class Panels {
         );
         fields += line(
           "码率",
-          `<input id="bitrate" type="number" aria-label="码率" value="${c?.bitrate_kbps ?? 32}" min="8" required> kbps`,
+          `<input id="bitrate" type="number" aria-label="码率" value="${c?.bitrate_kbps ?? 48}" min="8" required> kbps`,
         );
       }
     }
@@ -290,7 +290,7 @@ export class Panels {
       ${line("音量", slider("vol", "音量", volume, 200) + `<span class="v num">${volume}%</span>`)}
       <div class="keys"><button id="hush">${hush ? "取消屏蔽" : "屏蔽"}</button>
       ${pull ? `<button id="pull" class="solid">拉到${esc(to.name)}</button>` : ""}
-      ${admin ? `<button id="gag">${p.gagged ? "解除禁言" : "禁言"}</button><button id="kick">移出</button>` : ""}</div>`,
+      ${admin && !p.master ? `<button id="gag">${p.gagged ? "解除禁言" : "禁言"}</button><button id="kick">移出</button>` : ""}</div>`,
     );
     if (!d) return;
     this.view.tracks.bind();
@@ -327,10 +327,13 @@ export class Panels {
       at,
       line("麦克风", select("input", "麦克风")) +
         line("扬声器", select("output", "扬声器")) +
+        line("模式", choices("mode", Number(a.echo), ["耳机通透", "外放防回声"])) +
+        line("回声消除", toggle("echo", a.echo, "回声消除")) +
         line("降噪", choices("ns", Number(a.ns), ["关", "标准"])) +
         line("说话", choices("ptt", Number(m.ptt), ["自动", "按住空格"])) +
         line("门限", `<div class="gate"><i id="meter"></i>${slider("gate", "门限", a.threshold, 100)}</div>`) +
         line("自动增益", toggle("agc", a.agc, "自动增益")) +
+        line("防爆限幅", toggle("limit", a.limit, "防爆限幅")) +
         line("主题", choices("theme", Number(theme), ["浅色", "深色"])) +
         `<form id="rename">${line("昵称", `<input class="edit" aria-label="昵称" maxlength="64" value="${esc(m.user.name)}" required><button class="act">保存</button>`)}</form>
       <div class="line" style="justify-content:flex-end"><button class="act" id="out">退出会话</button></div>`,
@@ -354,12 +357,23 @@ export class Panels {
     };
     const gate = $<HTMLInputElement>("#gate", d);
     gate.oninput = () => a.setGate(gate.valueAsNumber);
-    const agc = $("[data-sw=agc]", d);
-    agc.onclick = () => {
-      a.agc = !a.agc;
-      agc.setAttribute("aria-checked", String(a.agc));
-      void a.replaceMic();
+    const syncMode = () => {
+      for (const opt of ["agc", "echo", "limit"] as const)
+        $(`[data-sw=${opt}]`, d).setAttribute("aria-checked", String(a[opt]));
+      for (const b of all("[data-pl=mode] button", d))
+        b.setAttribute("aria-checked", String(!a.agc && Number(b.dataset.index) === Number(a.echo)));
     };
+    syncMode();
+    for (const opt of ["agc", "echo", "limit"] as const) {
+      $(`[data-sw=${opt}]`, d).onclick = () => {
+        if (opt === "limit") a.setLimit(!a.limit);
+        else {
+          a[opt] = !a[opt];
+          void a.replaceMic();
+        }
+        syncMode();
+      };
+    }
     for (const group of all("[data-pl]", d)) {
       group.onclick = (e) => {
         const b = selectTarget(e);
@@ -374,6 +388,16 @@ export class Panels {
             this.view.tracks.bind();
             break;
           }
+          case "mode":
+            a.echo = on;
+            a.agc = false;
+            if (!on) {
+              gate.value = "0";
+              a.threshold = 0;
+            }
+            syncMode();
+            void a.replaceMic();
+            break;
           case "ns":
             a.ns = on;
             void a.replaceMic();
@@ -415,6 +439,6 @@ export class Panels {
     input.value = this.audio.device;
     output.value = this.audio.output;
     input.disabled = !list.some((d) => d.kind === "audioinput");
-    output.disabled = !window.AudioContext || !("setSinkId" in AudioContext.prototype);
+    output.disabled = !("setSinkId" in HTMLMediaElement.prototype);
   }
 }

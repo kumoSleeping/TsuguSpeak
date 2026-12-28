@@ -39,12 +39,14 @@ type Snapshot struct {
 }
 
 type Peer struct {
-	Events chan []byte
-	Done   chan struct{}
-	userID string
+	sessionID string
+	Events    chan []byte
+	Done      chan struct{}
+	userID    string
 }
 
 type member struct {
+	owner string
 	Presence
 	peers   map[*Peer]bool
 	timer   *time.Timer
@@ -170,6 +172,7 @@ func (h *Hub) Logs(u store.User, id string) ([]store.RoomLog, error) {
 }
 
 func (h *Hub) ensure(u store.User) *member {
+	u.SessionID = ""
 	m := h.members[u.ID]
 	if m == nil {
 		m = &member{Presence: Presence{User: u, Mic: true, Snd: true, RouteID: h.settings.DefaultRoute}, peers: map[*Peer]bool{}}
@@ -187,6 +190,9 @@ func (h *Hub) Connect(u store.User) (*Peer, error) {
 	if err := access.Check(u, access.Channel, ""); err != nil {
 		return nil, err
 	}
+	if err := h.active(u); err != nil {
+		return nil, err
+	}
 	_, online := h.members[u.ID]
 	m := h.ensure(u)
 	if m.timer != nil {
@@ -194,7 +200,7 @@ func (h *Hub) Connect(u store.User) (*Peer, error) {
 		m.timer = nil
 		m.expires = time.Time{}
 	}
-	p := &Peer{Events: make(chan []byte, 64), Done: make(chan struct{}), userID: u.ID}
+	p := &Peer{sessionID: u.SessionID, Events: make(chan []byte, 64), Done: make(chan struct{}), userID: u.ID}
 	p.Events <- event("snapshot", h.snapshot(m.User))
 	if !online {
 		h.presence(m)
@@ -253,23 +259,6 @@ func (h *Hub) offline(m *member) {
 		h.detach(m)
 	}
 	h.broadcast("presence.updated", h.list())
-}
-
-func (h *Hub) Logout(id string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if m := h.members[id]; m != nil {
-		h.offline(m)
-	}
-}
-
-func (h *Hub) Rename(u store.User) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if m := h.members[u.ID]; m != nil && m.User != u {
-		m.User = u
-		h.presence(m)
-	}
 }
 
 func (h *Hub) RTT(p *Peer, ms int) {

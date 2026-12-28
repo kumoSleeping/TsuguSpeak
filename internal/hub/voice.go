@@ -67,6 +67,10 @@ func (h *Hub) Refresh(u store.User, channel, origin string) (Joined, error) {
 	if err != nil {
 		return Joined{}, err
 	}
+	if err = h.active(u); err != nil {
+		return Joined{}, err
+	}
+	m.owner = u.SessionID
 	return h.ticket(m, h.channels[m.ChannelID], r, origin), nil
 }
 
@@ -110,6 +114,9 @@ func (h *Hub) Join(u store.User, q JoinRequest, remote, origin string) (Joined, 
 	if err != nil {
 		return Joined{}, err
 	}
+	if err = h.active(u); err != nil {
+		return Joined{}, err
+	}
 	_, online := h.members[u.ID]
 	m = h.ensure(u)
 	if err = h.transfer(m, c, r.ID, u, save); err != nil {
@@ -118,6 +125,7 @@ func (h *Hub) Join(u store.User, q JoinRequest, remote, origin string) (Joined, 
 		}
 		return Joined{}, err
 	}
+	m.owner = u.SessionID
 	h.expireLater(m)
 	return h.ticket(m, c, r, origin), nil
 }
@@ -128,6 +136,11 @@ func (h *Hub) Move(actor store.User, id, target string) error {
 	m := h.members[id]
 	if m == nil || m.ChannelID == "" {
 		return fault.NotJoined
+	}
+	if actor.ID != id {
+		if err := h.protectMaster(id); err != nil {
+			return err
+		}
 	}
 	c, ok := h.channels[target]
 	if !ok || c.Type != store.Voice {
@@ -211,6 +224,9 @@ func (h *Hub) Leave(u store.User, id string) error {
 		if err := access.Check(u, access.Admin, ""); err != nil {
 			return err
 		}
+		if err := h.protectMaster(id); err != nil {
+			return err
+		}
 	} else {
 		id = u.ID
 	}
@@ -239,6 +255,7 @@ func (h *Hub) Leave(u store.User, id string) error {
 func (h *Hub) detach(m *member) {
 	h.updateMedia(m.ChannelID, m.ID)
 	m.endTemporary()
+	m.owner = ""
 	m.ChannelID, m.Away = "", false
 }
 
@@ -295,6 +312,9 @@ func (h *Hub) Gag(actor store.User, id string, gagged bool) error {
 	m := h.members[id]
 	if m == nil {
 		return fault.NotFound
+	}
+	if err := h.protectMaster(id); err != nil {
+		return err
 	}
 	next := m.User
 	next.Gagged = gagged

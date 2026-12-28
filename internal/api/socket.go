@@ -64,6 +64,12 @@ func (s Server) socket(w http.ResponseWriter, r *http.Request) {
 		}
 		switch msg.Op {
 		case "ping":
+			current, err := s.Auth.Current(r)
+			if err != nil || current.SessionID != u.SessionID {
+				s.Hub.Revoke(u.ID, u.SessionID)
+				return
+			}
+			s.Hub.Profile(current)
 			b, _ := json.Marshal(map[string]any{"op": "pong", "ts": msg.TS})
 			if send(ctx, conn, b) != nil {
 				return

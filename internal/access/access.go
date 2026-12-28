@@ -23,6 +23,7 @@ const (
 	Channel Need = iota
 	Member
 	Admin
+	Master
 	Speak
 )
 
@@ -33,8 +34,19 @@ func Check(u store.User, need Need, channel string) error {
 	if need == Speak && u.Gagged {
 		return fault.Forbidden
 	}
-	if u.Admin || u.All && need != Admin {
-		return nil
+	switch need {
+	case Master:
+		if u.Master {
+			return nil
+		}
+	case Admin:
+		if u.Admin || u.Master {
+			return nil
+		}
+	case Channel, Member, Speak:
+		if u.All || u.Admin || u.Master {
+			return nil
+		}
 	}
 	return fault.Forbidden
 }
@@ -78,7 +90,7 @@ func Remote(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-func client(remote string) string {
+func Client(remote string) string {
 	host, _, err := net.SplitHostPort(remote)
 	if err != nil {
 		host = remote
@@ -119,7 +131,7 @@ func (l *Limiter) Verify(userID, remote, password string, check func(string) boo
 		}
 		l.nextSweep = now.Add(window)
 	}
-	keys := []string{"id:" + userID, "ip:" + client(remote)}
+	keys := []string{"id:" + userID, "ip:" + Client(remote)}
 	for _, key := range keys {
 		if a := l.byKey[key]; a != nil && now.Before(a.blocked) {
 			return fault.TooManyAttempts

@@ -7,20 +7,21 @@ import (
 )
 
 type Config struct {
-	Version                                bool
-	UpdateSource                           string
-	UpdateBeta                             bool
-	RestartMode                            string
+	Command                                        []string
+	Version                                        bool
+	UpdateSource                                   string
+	UpdateBeta                                     bool
+	RestartMode                                    string
 	Listen, DataDir, AdminToken                    string
 	Mode, Bin, URL, PublicURL, NodeIP, Key, Secret string
-	Port, TCP, UDP                         int
+	Port, TCP, UDP                                 int
 }
 
 func Parse() Config {
 	var c Config
 	flag.StringVar(&c.Listen, "listen", env("LISTEN", ":8090"), "HTTP listen address")
 	flag.StringVar(&c.DataDir, "data-dir", env("DATA_DIR", "./data"), "directory for persistent state")
-	flag.StringVar(&c.AdminToken, "admin-token", env("ADMIN_TOKEN", ""), "admin bearer token for nickname sessions")
+	flag.StringVar(&c.AdminToken, "admin-token", env("ADMIN_TOKEN", ""), "admin bearer token for automation")
 	flag.StringVar(&c.Mode, "livekit-mode", env("LIVEKIT_MODE", "embedded"), "embedded, external or disabled")
 	flag.StringVar(&c.Bin, "livekit-bin", env("LIVEKIT_BIN", ""), "override bundled livekit-server")
 	flag.StringVar(&c.URL, "livekit-url", env("LIVEKIT_URL", ""), "external LiveKit WebSocket URL")
@@ -36,7 +37,12 @@ func Parse() Config {
 	flag.StringVar(&c.UpdateSource, "update-source", env("UPDATE_SOURCE", ""), "github:owner/repo or manifest URL")
 	flag.BoolVar(&c.UpdateBeta, "update-beta", beta, "include prereleases by default")
 	flag.StringVar(&c.RestartMode, "restart-mode", env("RESTART_MODE", "exec"), "hot restart using exec or systemd")
-	flag.Parse()
+	args := os.Args[1:]
+	if len(args) >= 3 && args[0] == "master" {
+		args = append(append([]string{}, args[3:]...), args[:3]...)
+	}
+	flag.CommandLine.Parse(args)
+	c.Command = flag.Args()
 	return c
 }
 

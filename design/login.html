@@ -364,7 +364,7 @@ svg.i{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;st
 <div id="app">
   <aside id="side" aria-label="频道">
     <div class="head">
-      <svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M19 18h6v28h-6z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.500 0-6.200-1.500-7.300-4.300" transform="translate(0 -1.500)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>
+      <svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M12 18h20v5.5h-7V46h-6V23.5h-7z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.500 0-6.200-1.500-7.300-4.300" transform="translate(3.5 -1.5)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>
       <b>TsuguSpeak</b>
       <button class="sig num" id="sig" aria-label="线路"></button>
       <span style="flex:1"></span>
@@ -760,7 +760,7 @@ function netDraw(frac){const c=$("#net");if(!c)return;const g=c.getContext("2d")
   for(let i=0;i<=n;i++){const v=net[net.length-1-i]||0,h=Math.max(2.5*r,v/top*c.height*.94),x=c.width-(i+frac)*s;g.globalAlpha=v?.7:.3;g.beginPath();g.roundRect(x,c.height-h,w,h,Math.min(w/2,3*r));g.fill()}}
 
 /* ── 登录 ── */
-const markIs=s=>`<svg width="${s}" height="${s}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M19 18h6v28h-6z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.5 0-6.2-1.5-7.300-4.300" transform="translate(0 -1.500)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>`;
+const markIs=s=>`<svg width="${s}" height="${s}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M12 18h20v5.5h-7V46h-6V23.5h-7z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.5 0-6.2-1.5-7.3-4.3" transform="translate(3.5 -1.5)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>`;
 const markIr=s=>`<svg width="${s}" height="${s}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M20 18h6v28h-6zM32 28h5.6v3.200c1.400-2.400 3.600-3.600 6.400-3.600v5.800c-3.800 0-6.200 1.600-6.200 6V46H32z" fill="var(--paper)"/></svg>`;
 $("#wave").innerHTML=[5,8,13,9,17,24,15,20,11,6,4,7,14,22,16,10,18,12,7,4].map((h,i)=>`<i style="height:${h}px;animation-delay:${-i*.55}s"></i>`).join("");
 let lt="ir";

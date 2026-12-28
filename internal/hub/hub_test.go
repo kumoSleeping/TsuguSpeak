@@ -191,8 +191,18 @@ func TestHotRestartRestoresSlotsBeforeFirstSnapshot(t *testing.T) {
 			}
 			return h
 		}
-		a := store.User{ID: "u_a", All: true}
-		b := store.User{ID: "u_b", All: true}
+		login := func(name string) store.User {
+			t.Helper()
+			u, err := db.Login(name, false, store.Session{ID: name, Hash: "test-" + name, Created: time.Now().UnixMilli(), Expires: time.Now().Add(time.Hour).Unix()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return u
+		}
+		a, b := login("a"), login("b")
+		if a.ID > b.ID {
+			a, b = b, a
+		}
 		before := newHub()
 		for _, u := range []store.User{a, b} {
 			if _, err = before.Connect(u); err != nil {

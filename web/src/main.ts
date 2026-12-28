@@ -1,6 +1,8 @@
 import { api, can, Fault, subscribe, type Snapshot, type Settings } from "./api";
 import { $, dismiss, notice, phone } from "./ui";
 import { History } from "./history";
+import { Login } from "./login";
+import { Directory } from "./members";
 import { Model } from "./model";
 import { View } from "./view";
 import { Voice } from "./voice";
@@ -38,6 +40,8 @@ const voice = new Voice(m, api, {
   },
 });
 const view = new View(m, voice.audio);
+const login = new Login(api, () => void start());
+const directory = new Directory(m, api, () => view.directory(), fail);
 const updates = new Updates(m, api, () => view.updates(), fail);
 const panels = new Panels(m, view, voice.audio, api, {
   look,
@@ -59,8 +63,7 @@ function fail(error: unknown) {
       voice.stop();
       location.reload();
     } else {
-      $("#session").hidden = false;
-      $("#nick").focus();
+      login.prompt();
     }
     return;
   }
@@ -74,6 +77,7 @@ function snapshot(state: Snapshot) {
   const logs = m.data?.me.id === state.me.id ? m.data.logs : {};
   m.data = state;
   m.data.members ??= [];
+  directory.reset();
   updates.snapshot();
   history.reset(logs);
   voice.sync(true);
@@ -82,20 +86,37 @@ function snapshot(state: Snapshot) {
 }
 
 let unsubscribe: (() => void) | undefined;
-async function start(name?: string) {
+async function start() {
   unsubscribe?.();
   $("#retry").hidden = true;
   const button = $<HTMLButtonElement>("#session button");
   button.disabled = true;
   try {
-    if (name) await api.session(name);
-    else await api.me();
-    $("#session").hidden = true;
+    await api.me();
+    login.signedIn();
     unsubscribe = subscribe(
       (event) => {
         switch (event.op) {
           case "snapshot":
             return snapshot(event.data);
+          case "auth.request.added":
+          case "auth.request.updated":
+            return directory.request(event.data, event.op === "auth.request.added");
+          case "auth.gate.updated":
+            return directory.gate(event.data.open);
+          case "auth.members.updated":
+            return void directory.refresh();
+          case "auth.user.updated": {
+            const next = event.data;
+            if (next.id !== m.user.id) return;
+            m.data.me = next;
+            const p = m.member(next.id);
+            if (p) Object.assign(p, next);
+            directory.reset();
+            updates.snapshot();
+            dismiss();
+            break;
+          }
           case "update.changed":
             return updates.changed(event.data);
           case "channels.updated":
@@ -168,11 +189,6 @@ window.addEventListener("pagehide", () => {
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
-$("#session").onsubmit = (e) => {
-  e.preventDefault();
-  const name = $<HTMLInputElement>("#nick").value.trim();
-  if (name) void start(name);
-};
 $("#retry").onclick = () => void start();
 
 function look(id: string) {
@@ -217,6 +233,7 @@ function openPage(page: string) {
   if (!can(m.user, "admin")) return;
   dismiss();
   m.page = page;
+  if (page === "members") void directory.refresh();
   if (phone.matches) $("#app").classList.add("in");
   view.draw();
 }
@@ -274,6 +291,7 @@ $("#app").onclick = (e) => {
   if (b.id === "facts") return panels.facts(b);
   if (b.id === "add") return panels.add(b);
   if (d.page) return openPage(d.page);
+  if (m.page === "members") return void directory.click(b);
   if (m.page === "update") return updates.run(d.update ?? d.sw ?? "");
   if (m.page) {
     if (d.sw === "agent") return configure({ voice_agent_enabled: !m.settings.voice_agent_enabled });
@@ -297,6 +315,10 @@ $("#app").oncontextmenu = (e) => {
   if (ch || cat || who || b.classList.contains("talk")) e.preventDefault();
   if (ch || cat) panels.menu(b, m.channel((ch || cat)!)!, e);
   if (who) panels.member(b, m.member(who)!);
+};
+$("#room").onchange = (e) => {
+  const el = e.target as HTMLSelectElement;
+  if (el.dataset.bind) m.bindings.set(el.dataset.bind, el.value);
 };
 $("#room").oninput = (e) => {
   const input = e.target as HTMLInputElement;
@@ -350,4 +372,4 @@ gestures({
     if (m.data && (m.room || !m.page)) voice.audio.unlock();
   },
 });
-void start();
+login.start();

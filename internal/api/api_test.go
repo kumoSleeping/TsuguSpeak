@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -26,18 +28,20 @@ import (
 )
 
 type fixture struct {
-	url, key string
-	t        *testing.T
+	url, key, dir string
+	t             *testing.T
 }
 
-func setup(t *testing.T) fixture {
+func setup(t *testing.T) fixture { return setupWithMedia(t, media.DisabledMedia{}) }
+
+func setupWithMedia(t *testing.T, b media.Backend) fixture {
 	t.Helper()
 	db, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	b := media.DisabledMedia{}
+	dir := t.TempDir()
 	h, err := hub.New(t.Context(), db, b)
 	if err != nil {
 		t.Fatal(err)
@@ -48,10 +52,14 @@ func setup(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := api.Server{Updates: updates, Auth: auth.NickProvider{Sessions: db, AdminToken: key}, Hub: h, Media: b, Agents: agent.NullProvider{}}
+	provider, err := auth.New(db, dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := api.Server{Updates: updates, Auth: provider, Hub: h, Media: b, Agents: agent.NullProvider{}}
 	server := httptest.NewServer(s.Handler(fstest.MapFS{"index.html": {Data: []byte("TsuguSpeak")}}))
 	t.Cleanup(server.Close)
-	return fixture{server.URL, key, t}
+	return fixture{server.URL, key, dir, t}
 }
 
 type client struct {
@@ -60,19 +68,57 @@ type client struct {
 	user store.User
 }
 
+func (f fixture) browser() *client {
+	jar, _ := cookiejar.New(nil)
+	return &client{fixture: f, http: &http.Client{Jar: jar}}
+}
+
+func proof() (string, string) {
+	var raw [32]byte
+	rand.Read(raw[:])
+	secret := base64.RawURLEncoding.EncodeToString(raw[:])
+	sum := sha256.Sum256([]byte(secret))
+	return secret, base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (c *client) apply(name string) (string, string) {
+	c.t.Helper()
+	secret, verifier := proof()
+	var a store.Application
+	decode(c.t, c.call("internal/auth.apply", obj{"name": name, "verifier": verifier}, "", 200), &a)
+	if a.Status != "pending" || a.ID == "" {
+		c.t.Fatal("missing pending application")
+	}
+	return a.ID, secret
+}
+
+func (c *client) collect(id, secret string) {
+	c.t.Helper()
+	var result struct {
+		Status string
+		User   store.User
+	}
+	decode(c.t, c.call("internal/auth.poll", obj{"id": id, "secret": secret}, "", 200), &result)
+	if result.Status != "approved" || result.User.ID == "" {
+		c.t.Fatalf("approval: %s", result.Status)
+	}
+	c.user = result.User
+}
+
 func (f fixture) login(name string, admin bool) *client {
 	f.t.Helper()
-	jar, _ := cookiejar.New(nil)
-	c := &client{fixture: f, http: &http.Client{Jar: jar}}
-	var token string
+	c := f.browser()
 	if admin {
-		token = f.key
+		var session struct{ User store.User }
+		decode(f.t, c.call("internal/session", obj{"name": name}, f.key, 200), &session)
+		c.user = session.User
+	} else {
+		id, secret := c.apply(name)
+		f.login("reviewer", true).call("internal/auth.approve", obj{"id": id, "allow": true}, "", 200)
+		c.collect(id, secret)
 	}
-	var session struct{ User store.User }
-	decode(f.t, c.call("internal/session", map[string]any{"name": name}, token, 200), &session)
-	c.user = session.User
 	if c.user.ID == "" || c.user.Admin != admin || !c.user.All {
-		f.t.Fatalf("unexpected session %+v", session)
+		f.t.Fatalf("unexpected session %+v", c.user)
 	}
 	return c
 }

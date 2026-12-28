@@ -57,7 +57,7 @@ func (h *Hub) Edit(u store.User, id string, q Edit) (store.Channel, error) {
 		}
 		c = store.Channel{ID: "c_" + rand.Text(), GuildID: store.GuildID, Type: *q.Type, RouteID: h.settings.DefaultRoute, Trail: store.Trail{On: true, Except: []string{}}}
 		if c.Type == store.Voice {
-			c.MaxUsers, c.Bitrate = 12, 40
+			c.MaxUsers, c.Bitrate = 12, store.DefaultBitrate
 		}
 		for _, ch := range h.channels {
 			c.Position = max(c.Position, ch.Position)
@@ -135,6 +135,13 @@ func (h *Hub) Delete(u store.User, id string) error {
 	defer h.mu.Unlock()
 	if _, ok := h.channels[id]; !ok {
 		return fault.NotFound
+	}
+	master, err := h.db.MasterID()
+	if err != nil {
+		return err
+	}
+	if m := h.members[master]; m != nil && m.ChannelID == id && m.ID != u.ID {
+		return fault.Forbidden
 	}
 	change := store.Change{DeleteID: id}
 	for _, c := range h.channels {

@@ -1,4 +1,14 @@
-import { can, type Snapshot, type Channel, type Member, type Log, type Controls, type UpdateState } from "./api";
+import {
+  can,
+  type Snapshot,
+  type Channel,
+  type Member,
+  type Log,
+  type Controls,
+  type UpdateState,
+  type Account,
+  type Requests,
+} from "./api";
 import type { Network } from "./network";
 
 export class Model {
@@ -6,6 +16,11 @@ export class Model {
   network?: Network;
   blocked = false;
   data!: Snapshot;
+  queue?: Requests;
+  accounts: Account[] = [];
+  alerts = false;
+  directoryError = false;
+  bindings = new Map<string, string>();
   initialBuild = "";
   update?: UpdateState;
   updatePending = false;
@@ -106,6 +121,6 @@ export class Model {
     );
   }
   bitrate(c: Channel) {
-    return Math.min(c.bitrate_kbps || 32, this.settings.bitrate_cap_kbps || 32);
+    return Math.min(c.bitrate_kbps || 48, this.settings.bitrate_cap_kbps || 48);
   }
 }

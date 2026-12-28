@@ -15,7 +15,7 @@ func TestReopenAndRoomHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs, cfg, err := db.Load()
-	if err != nil || len(cs) != 9 || cfg.BitrateCap != 32 || cfg.DefaultRoute != "hk" || cfg.Routes[1].Enabled {
+	if err != nil || len(cs) != 9 || cfg.BitrateCap != 48 || cfg.DefaultRoute != "hk" || cfg.Routes[1].Enabled {
 		t.Fatalf("seed: %v %+v %v", cs, cfg, err)
 	}
 	want := map[string]string{"hall": "", "one": "play", "two": "play", "dev": "work", "quiet": "work", "afk": "rest"}
@@ -23,7 +23,7 @@ func TestReopenAndRoomHistory(t *testing.T) {
 		if c.Type != store.Voice {
 			continue
 		}
-		if parent, ok := want[c.ID]; !ok || parent != c.ParentID || c.AFK != (c.ID == "afk") {
+		if parent, ok := want[c.ID]; !ok || parent != c.ParentID || c.Bitrate != 48 || c.AFK != (c.ID == "afk") {
 			t.Fatalf("unexpected room: %+v", c)
 		}
 		delete(want, c.ID)

@@ -1,14 +1,16 @@
+import { membersPage } from "./members";
 import { metrics } from "./network";
 import { icon, type Icon } from "./icon";
 import { $, choices, esc, toggle } from "./ui";
 import type { Model } from "./model";
 
 const pages: Record<string, [string, Icon, string]> = {
+  members: ["成员与申请", "users", "var(--run)"],
   net: ["语音与带宽", "gauge", "oklch(.66 .12 70)"],
   agent: ["语音 Agent", "bot", "oklch(.58 .13 300)"],
   update: ["更新", "arrow-up", "var(--run)"],
 };
-export const caps = [24, 32, 40];
+export const caps = [24, 32, 48, 64];
 const row = (name: string, value: string) =>
   `<div class="sr"><span class="cut">${esc(name)}</span><span class="v num">${value}</span></div>`;
 
@@ -69,6 +71,7 @@ function updatePage(m: Model) {
 }
 
 function pageBody(model: Model) {
+  if (model.page === "members") return membersPage(model);
   if (model.page === "update") return `<section class="sec" id="updates">${updatePage(model)}</section>`;
   const s = model.settings,
     cap = s.bitrate_cap_kbps;
@@ -92,7 +95,7 @@ export function settings(model: Model) {
   const body = pageBody(model);
   if ($(".pg") && previous === body) return;
   previous = body;
-  if (model.page === "update" && $("#updates")) {
+  if ((model.page === "update" && $("#updates")) || (model.page === "members" && $("#requests"))) {
     $(".pg > div").innerHTML = body;
     return;
   }

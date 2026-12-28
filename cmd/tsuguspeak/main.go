@@ -41,6 +41,9 @@ func main() {
 }
 
 func serve(c config.Config) error {
+	if len(c.Command) > 0 {
+		return masterCommand(c)
+	}
 	if c.RestartMode != "exec" && c.RestartMode != "systemd" {
 		return errors.New("unknown --restart-mode")
 	}
@@ -148,6 +151,10 @@ func run(ctx context.Context, c config.Config, exe string, plan *restartPlan) er
 		return err
 	}
 	defer db.Close()
+	identity, err := auth.New(db, c.DataDir, c.AdminToken)
+	if err != nil {
+		return err
+	}
 	b, err := backend(c)
 	if err != nil {
 		return err
@@ -184,7 +191,7 @@ func run(ctx context.Context, c config.Config, exe string, plan *restartPlan) er
 	if err != nil {
 		return err
 	}
-	service := api.Server{Updates: updater, Auth: auth.NickProvider{Sessions: db, AdminToken: c.AdminToken}, Hub: h, Media: b, Agents: agent.NullProvider{}}
+	service := api.Server{Updates: updater, Auth: identity, Hub: h, Media: b, Agents: agent.NullProvider{}}
 	server := &http.Server{Handler: service.Handler(assets), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 90 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()

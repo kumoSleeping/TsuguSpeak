@@ -1,14 +1,10 @@
 package store
 
 import (
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"time"
 
-	"tsuguspeak/internal/fault"
 	_ "modernc.org/sqlite"
 )
 
@@ -60,7 +56,33 @@ func (s *SQLiteStore) migrate() error {
 		if err = apply(tx, seed()); err != nil {
 			return err
 		}
+		fallthrough
 	case 1:
+		// Legacy nickname logins have no device ID and must go through approval.
+		if _, err = tx.Exec(`
+   ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE sessions ADD COLUMN session_id TEXT;
+   ALTER TABLE sessions ADD COLUMN device TEXT NOT NULL DEFAULT '';
+   ALTER TABLE sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE sessions ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
+   CREATE UNIQUE INDEX device_session ON sessions(session_id);
+   CREATE INDEX sessions_by_member ON sessions(user_id);
+   CREATE TABLE login_config(id INTEGER PRIMARY KEY, open INTEGER NOT NULL, master_id TEXT REFERENCES users(id));
+   INSERT INTO login_config VALUES(1,1,NULL);
+   CREATE TABLE applications(id TEXT PRIMARY KEY, name TEXT NOT NULL, verifier BLOB NOT NULL UNIQUE,
+     ip TEXT NOT NULL, device TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL, user_id TEXT REFERENCES users(id));
+   CREATE INDEX applications_by_ip ON applications(ip,created_at);
+   CREATE INDEX applications_by_expiry ON applications(expires_at);
+   UPDATE settings SET data=json_set(data,'$.bitrate_cap_kbps',48) WHERE json_extract(data,'$.bitrate_cap_kbps')=32;
+   UPDATE channels SET data=json_set(data,'$.bitrate_kbps',48) WHERE
+    (id IN ('hall','quiet','afk') AND json_extract(data,'$.bitrate_kbps')=32)
+    OR (id IN ('one','two','dev') AND json_extract(data,'$.bitrate_kbps')=40);
+   PRAGMA user_version=2;
+  `); err != nil {
+			return err
+		}
+	case 2:
 	default:
 		return fmt.Errorf("unsupported database version %d", version)
 	}
@@ -186,60 +208,6 @@ func apply(tx *sql.Tx, c Change) error {
 		return err
 	}
 	return nil
-}
-
-type rowReader interface{ QueryRow(string, ...any) *sql.Row }
-
-func lookup(db rowReader, key string) (User, error) {
-	var u User
-	err := db.QueryRow(`SELECT id,name,role,gagged FROM users JOIN sessions ON user_id=id
- WHERE token_hash=? AND expires>unixepoch()`, key).Scan(&u.ID, &u.Name, &u.Role, &u.Gagged)
-	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, fault.Unauthorized
-	}
-	u.Seed = u.ID
-	u.Admin = u.Role == Admin
-	u.All = true
-	return u, err
-}
-
-func (s *SQLiteStore) Lookup(key string) (User, error) { return lookup(s.db, key) }
-func (s *SQLiteStore) SaveSession(key, name string, admin bool, expires time.Time) (User, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return User{}, err
-	}
-	defer tx.Rollback()
-	if _, err = tx.Exec("DELETE FROM sessions WHERE expires<=unixepoch()"); err != nil {
-		return User{}, err
-	}
-	u, err := lookup(tx, key)
-	if errors.Is(err, fault.Unauthorized) {
-		u.ID = "u_" + rand.Text()
-		u.Seed = u.ID
-		u.Role = Member
-	} else if err != nil {
-		return User{}, err
-	}
-	u.Name = name
-	if admin {
-		u.Role = Admin
-	}
-	if _, err = tx.Exec(`INSERT INTO users(id,name,role) VALUES(?,?,?) ON CONFLICT(id)
- DO UPDATE SET name=excluded.name,role=excluded.role`, u.ID, u.Name, u.Role); err != nil {
-		return User{}, err
-	}
-	if _, err = tx.Exec("INSERT OR REPLACE INTO sessions VALUES(?,?,?)", key, u.ID, expires.Unix()); err != nil {
-		return User{}, err
-	}
-	u.Admin = u.Role == Admin
-	u.All = true
-	return u, tx.Commit()
-}
-
-func (s *SQLiteStore) Revoke(key string) error {
-	_, err := s.db.Exec("DELETE FROM sessions WHERE token_hash=?", key)
-	return err
 }
 
 func (s *SQLiteStore) Remembered(p Pass) (bool, error) {

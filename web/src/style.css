@@ -1802,3 +1802,144 @@ svg.i {
 .engine-note {
   color: var(--ink-3);
 }
+
+#login-message {
+  font-size: 13px;
+  text-align: center;
+  color: var(--ink-2);
+  margin: 18px 0 0;
+  overflow-wrap: anywhere;
+}
+#login-message:empty {
+  display: none;
+}
+#session .box input {
+  font-size: 16px;
+}
+#gear {
+  position: relative;
+}
+#request-count {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  display: grid;
+  place-items: center;
+  padding: 0 4px;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--on-ink);
+  font-size: 11px;
+  line-height: 16px;
+  box-shadow: 0 0 0 2px var(--paper);
+}
+#requests h2 {
+  margin-top: 20px;
+}
+#requests .sr,
+#accounts .sr {
+  flex-wrap: nowrap;
+}
+#requests .v,
+#accounts .v,
+.review .v {
+  gap: 5px;
+  flex: none;
+  white-space: nowrap;
+}
+#requests .solid,
+.review .solid {
+  font-size: 13px;
+  height: 31px;
+  padding: 0 13px;
+  border-radius: 10px;
+}
+#accounts .face {
+  width: 32px;
+  height: 32px;
+}
+#accounts [data-account] {
+  margin-bottom: 14px;
+}
+.member-label {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+.member-label strong {
+  font-weight: 500;
+}
+.member-label span:last-child,
+.review .sm,
+.device-row .v {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 18px;
+}
+.request-row {
+  padding: 5px 0 10px;
+}
+.request-row select {
+  font-size: 12px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--ink-2);
+  background: var(--fill);
+}
+.device-row {
+  padding: 6px 0 6px 44px;
+  font-size: 14px;
+}
+.review .member-label {
+  padding: 10px 0;
+}
+.review .sr {
+  min-height: 34px;
+}
+#sig,
+.facts,
+.rtt {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#sig {
+  width: 79px;
+  flex: none;
+  justify-content: center;
+}
+#sig .latency {
+  width: 4ch;
+  text-align: right;
+}
+.facts span:last-child {
+  width: 7ch;
+  text-align: right;
+}
+.facts span:nth-child(2) {
+  width: 8ch;
+  text-align: right;
+}
+#tracks .rtt {
+  width: 55px;
+}
+#tracks .tr {
+  grid-template-rows: 52px;
+}
+@media (max-width: 519px), (max-width: 767px) and (max-aspect-ratio: 4/5) {
+  #tracks .tr {
+    grid-template-rows: 30px 32px;
+  }
+}
+@media (max-width: 860px) {
+  .pills button {
+    padding-inline: 9px;
+  }
+  .sr:has([data-pl="cap"]) {
+    flex-wrap: wrap;
+  }
+}

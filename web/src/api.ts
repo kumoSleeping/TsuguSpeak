@@ -4,17 +4,37 @@ export interface User {
   seed: string;
   role?: "admin" | "member";
   admin?: boolean;
+  master?: boolean;
   all?: boolean;
   channels?: string[];
   gagged?: boolean;
 }
 
 export function can(user: User, action: "admin" | "member" | "see" | "talk", channel?: string) {
-  const admin = user.admin ?? user.role === "admin";
+  const admin = user.master || (user.admin ?? user.role === "admin");
   if (action === "admin") return admin;
   if (action === "talk") return !user.gagged;
   if (admin || (user.all ?? true)) return true;
   return action === "see" && !!channel && !!user.channels?.includes(channel);
+}
+
+export interface LoginRequest {
+  id: string;
+  name: string;
+  ip: string;
+  device: string;
+  status: "pending" | "approved" | "rejected" | "expired";
+  created_at: number;
+  expires_at: number;
+}
+
+export interface Requests {
+  open: boolean;
+  requests: LoginRequest[];
+}
+
+export interface Account extends User {
+  sessions: { id: string; device: string; created_at: number; last_seen: number; current: boolean }[];
 }
 
 export interface Controls {
@@ -104,6 +124,10 @@ export interface Ticket {
 
 type Event =
   | { op: "snapshot"; data: Snapshot }
+  | { op: "auth.request.added" | "auth.request.updated"; data: LoginRequest }
+  | { op: "auth.gate.updated"; data: { open: boolean } }
+  | { op: "auth.members.updated" }
+  | { op: "auth.user.updated"; data: User }
   | { op: "channels.updated"; data: Channel[] }
   | { op: "presence.updated"; data: Member[] | Member }
   | { op: "log.appended"; data: Log }
@@ -141,6 +165,17 @@ export const api = {
   checkUpdate: (beta?: boolean) => request<UpdateState>("internal/update/check", { beta }, 35_000),
   installUpdate: () => request<UpdateState>("internal/update", { force: false }, 11 * 60_000),
   restartMedia: () => request<UpdateState>("internal/media.restart", {}, 35_000),
+  apply: (name: string, verifier: string) =>
+    request<Pick<LoginRequest, "id" | "name" | "status" | "expires_at">>("internal/auth.apply", { name, verifier }),
+  poll: (id: string, secret: string) =>
+    request<{ status: LoginRequest["status"]; user?: User }>("internal/auth.poll", { id, secret }),
+  claim: (token: string, name: string) => request<{ user: User }>("internal/auth.claim", { token, name }),
+  requests: () => request<Requests>("internal/auth.requests"),
+  approve: (id: string, allow: boolean, user_id?: string) => request("internal/auth.approve", { id, allow, user_id }),
+  gate: (open: boolean) => request("internal/auth.gate", { open }),
+  members: () => request<{ members: Account[] }>("internal/members"),
+  role: (user_id: string, admin: boolean) => request("internal/members.role", { user_id, admin }),
+  revoke: (user_id: string, session_id: string) => request("internal/members.revoke", { user_id, session_id }),
   me: () => request<User>("internal/me"),
   session: (name: string) => request<{ user: User }>("internal/session", { name }),
   logout: () => request("internal/session.logout", {}),
