@@ -1,3 +1,4 @@
+import { metrics } from "./network";
 import { icon, type Icon } from "./icon";
 import { $, choices, esc, toggle } from "./ui";
 import type { Model } from "./model";
@@ -11,25 +12,20 @@ export const caps = [24, 32, 40];
 const row = (name: string, value: string) =>
   `<div class="sr"><span class="cut">${esc(name)}</span><span class="v num">${value}</span></div>`;
 
+export function networkDetails(model: Model) {
+  if (model.media !== "live") return row("语音", "未连接");
+  return metrics(model.network)
+    .map(([label, value]) => row(label, value))
+    .join("");
+}
+
 function pageBody(model: Model) {
   const s = model.settings,
     cap = s.bitrate_cap_kbps;
   if (model.page === "ir") return `<section class="sec">${row("Ir 账号与群组同步", "暂未开放")}</section>`;
   if (model.page === "agent")
     return `<section class="sec">${row("允许邀请语音 Agent", toggle("agent", s.voice_agent_enabled, "允许邀请语音 Agent"))}${row("可邀请的语音 Agent", "暂无")}</section>`;
-  // The snapshot exposes presence, not the server's traffic counters.
-  const load = model.channels
-    .filter((c) => c.type === 3)
-    .reduce((total, c) => {
-      const members = model.participants(c.id);
-      return (
-        total +
-        members.filter((m) => m.mic && !m.gagged).length * Math.max(0, members.length - 1) * (model.bitrate(c) + 20)
-      );
-    }, 0);
-  return `<section class="sec"><h2>香港出口<span class="hr">按所有开麦成员同时发言估算</span></h2>
-    <div class="big num"><b>${(load / 1000).toFixed(2)}</b><span>/ 3 Mbps</span></div>
-    <div class="cap"><i style="transform:scaleX(${Math.min(load / 3000, 1)})"></i></div></section>
+  return `<section class="sec"><h2>当前标签页的语音流量</h2><div class="media-network"></div></section>
     <section class="sec">${row(
       "码率上限",
       choices(
@@ -38,7 +34,7 @@ function pageBody(model: Model) {
         caps.map((v) => v + " kbps"),
       ),
     )}
-    ${row("可同时转发", "约 " + Math.floor(3000 / (cap + 20)) + " 路")}${row("视频与屏幕共享", "禁用")}</section>
+    ${row("视频与屏幕共享", "禁用")}</section>
     <section class="sec"><h2>线路</h2>${s.routes.map((r) => row(r.name, r.id === s.default_route_id ? "主" : toggle(r.id, r.enabled, r.name))).join("")}</section>`;
 }
 

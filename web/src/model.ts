@@ -1,6 +1,10 @@
 import { can, type Snapshot, type Channel, type Member, type Log, type Controls } from "./api";
+import type { Network } from "./network";
 
 export class Model {
+  media: "idle" | "connecting" | "live" | "recovering" | "failed" | "disabled" | "other" = "idle";
+  network?: Network;
+  blocked = false;
   data!: Snapshot;
   view = "";
   pane: "call" | "chat" = "call";
@@ -31,9 +35,12 @@ export class Model {
       away: false,
       route_id: "",
       ms: 0,
+      mic: false,
+      snd: false,
+      temp: false,
       ...this.user,
       ...this.member(this.user.id),
-      ...this.controls,
+      ...(this.media === "other" ? {} : this.controls),
     };
   }
   get channels() {
@@ -72,7 +79,8 @@ export class Model {
     return this.logs.filter((m) => m.kind === "chat" && m.user_id !== this.user.id && m.id > last);
   }
   read() {
-    this.seen.set(this.view, this.logs.at(-1)?.id ?? 0);
+    const last = this.logs.at(-1);
+    if (last) this.seen.set(this.view, last.id);
   }
   routeFor(c: Channel) {
     const id = this.route || (c.id === this.me.channel_id && this.me.route_id) || c.route_id;

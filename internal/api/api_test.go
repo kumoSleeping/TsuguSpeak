@@ -125,6 +125,37 @@ func (c *client) failure(path string, q obj, status int, code string) {
 	}
 }
 
+func (c *client) history(id string) []store.RoomLog {
+	c.t.Helper()
+	var result struct {
+		ID   string          `json:"channel_id"`
+		Logs []store.RoomLog `json:"logs"`
+	}
+	decode(c.t, c.voice("logs", obj{"channel_id": id}), &result)
+	if result.ID != id || result.Logs == nil {
+		c.t.Fatal("expected channel_id and a non-null log array")
+	}
+	for _, e := range result.Logs {
+		if e.ChannelID != id {
+			c.t.Fatalf("unexpected channel %s in %s history", e.ChannelID, id)
+		}
+	}
+	return result.Logs
+}
+
+func TestDesktopDiscovery(t *testing.T) {
+	f := setup(t)
+	c := &client{fixture: f, http: http.DefaultClient}
+	if b := c.call("internal/face", nil, "", http.StatusNotFound); json.Valid(b) {
+		t.Fatal("missing face must not return JSON metadata")
+	}
+	var links []json.RawMessage
+	decode(t, c.call("internal/serverlinks", nil, "", http.StatusOK), &links)
+	if links == nil || len(links) != 0 {
+		t.Fatal("expected an empty server link array")
+	}
+}
+
 func TestSessionAndChannelPermissions(t *testing.T) {
 	f := setup(t)
 	member := f.login("member", false)
@@ -187,10 +218,22 @@ func TestLockedRoomCapacityRememberAndRotate(t *testing.T) {
 	a.voice("leave", obj{})
 	b.voice("join", obj{"channel_id": "one", "password": password})
 	b.voice("chat.send", obj{"channel_id": "one", "text": "room-only"})
-	if bytes.Contains(c.voice("state", obj{}), []byte("room-only")) {
-		t.Fatal("locked history visible outside room")
+	var snapshot hub.Snapshot
+	decode(t, b.voice("state", obj{}), &snapshot)
+	if snapshot.Logs == nil || len(snapshot.Logs) != 0 {
+		t.Fatal("initial state must carry an empty logs object")
+	}
+	history := b.history("one")
+	if len(history) == 0 || history[len(history)-1].Text != "room-only" {
+		t.Fatal("joined member lost locked room history")
+	}
+	if len(c.history("one")) != 0 {
+		t.Fatal("locked room history visible to a non-member")
 	}
 	b.voice("leave", obj{})
+	if len(b.history("one")) != 0 {
+		t.Fatal("remembered password must not authorize history after leaving")
+	}
 	b.voice("join", room)
 	set(rand.Text())
 	b.voice("token.refresh", room)
@@ -217,9 +260,10 @@ func TestTrailAndAudit(t *testing.T) {
 		t.Fatal("master switch did not reset exceptions")
 	}
 	a.voice("trail.set", toggle)
-	var state hub.Snapshot
-	decode(t, b.voice("state", obj{}), &state)
-	logs := state.Logs["one"]
+	logs := b.history("one")
+	if len(logs) == 0 {
+		t.Fatal("missing trail history")
+	}
 	last := logs[len(logs)-1]
 	if last.Kind != "trail" || last.UserID != a.user.ID || last.Meta["target_id"] != b.user.ID || last.Meta["on"] != true {
 		t.Fatalf("audit: %+v", last)
@@ -243,6 +287,7 @@ func TestRealtime(t *testing.T) {
 	a, b := f.login("A", true), f.login("B", false)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
+	a.voice("join", obj{"channel_id": "one"})
 	conn := b.connect(ctx)
 	read := func(op string, dest any) {
 		t.Helper()
@@ -270,7 +315,7 @@ func TestRealtime(t *testing.T) {
 	}
 	var state hub.Snapshot
 	read("snapshot", &state)
-	if state.Me.ID != b.user.ID {
+	if state.Me.ID != b.user.ID || state.Logs == nil || len(state.Logs) != 0 {
 		t.Fatal("unexpected snapshot")
 	}
 	if err := wsjson.Write(ctx, conn, obj{"op": "ping", "ts": 123}); err != nil {
@@ -280,13 +325,15 @@ func TestRealtime(t *testing.T) {
 	if err := wsjson.Write(ctx, conn, obj{"op": "rtt", "ms": 23}); err != nil {
 		t.Fatal(err)
 	}
-	var ps []hub.Presence
-	read("presence.updated", &ps)
-	if len(ps) != 1 || ps[0].MS != 23 {
-		t.Fatalf("rtt: %+v", ps)
+	var changed hub.Presence
+	read("presence.updated", &changed)
+	if changed.ID != b.user.ID || changed.MS != 23 {
+		t.Fatalf("rtt: %+v", changed)
 	}
-	for _, c := range []*client{a, b} {
-		c.voice("join", obj{"channel_id": "one"})
+	b.voice("join", obj{"channel_id": "one"})
+	read("presence.updated", &changed)
+	if changed.ID != b.user.ID || changed.ChannelID != "one" {
+		t.Fatalf("join: %+v", changed)
 	}
 	a.voice("chat.send", obj{"channel_id": "one", "text": "hello"})
 	var e store.RoomLog
@@ -305,6 +352,51 @@ func TestRealtime(t *testing.T) {
 	b.voice("token.refresh", obj{"channel_id": "two"})
 	a.voice("gag", obj{"user_id": b.user.ID, "gagged": true})
 	b.failure("internal/voice.chat.send", obj{"channel_id": "two", "text": "hello"}, 403, "no_permission")
+	read("presence.updated", &changed)
+	if !changed.Gagged {
+		t.Fatal("missing gag update")
+	}
 	a.voice("kick", obj{"user_id": b.user.ID})
+	read("presence.updated", &changed)
+	if changed.ChannelID != "" {
+		t.Fatal("missing kick update")
+	}
 	b.failure("internal/voice.token.refresh", obj{}, 409, "not_joined")
+	// Only a full disconnect replaces the entire roster.
+	a.call("internal/session.logout", obj{}, "", 200)
+	var remaining []hub.Presence
+	read("presence.updated", &remaining)
+	if len(remaining) != 1 || remaining[0].ID != b.user.ID {
+		t.Fatalf("roster: %+v", remaining)
+	}
+}
+
+func TestTemporaryMicClearedAcrossRooms(t *testing.T) {
+	c := setup(t).login("A", false)
+	join := func(id string) { c.voice("join", obj{"channel_id": id}) }
+	check := func(room string, mic, temp bool) {
+		t.Helper()
+		var snapshot hub.Snapshot
+		decode(t, c.voice("state", obj{}), &snapshot)
+		if len(snapshot.Members) != 1 {
+			t.Fatal("lost member")
+		}
+		m := snapshot.Members[0]
+		if m.ChannelID != room || m.Mic != mic || m.Temp != temp {
+			t.Fatalf("unexpected mic state %+v", m)
+		}
+	}
+	join("one")
+	c.voice("mute", obj{"mic": true, "temp": true})
+	check("one", true, true)
+	c.voice("leave", obj{})
+	check("", false, false)
+	join("one")
+	check("one", false, false)
+	c.voice("mute", obj{"mic": true, "temp": true})
+	join("two")
+	check("two", false, false)
+	c.voice("mute", obj{"mic": true, "temp": false})
+	c.voice("leave", obj{})
+	check("", true, false)
 }

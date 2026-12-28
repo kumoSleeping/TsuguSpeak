@@ -96,13 +96,13 @@ func (s *SQLiteStore) Load() ([]Channel, Settings, error) {
 	return cs, cfg, rows.Err()
 }
 
-func (s *SQLiteStore) Logs() (map[string][]RoomLog, error) {
-	rows, err := s.db.Query("SELECT id,data FROM logs ORDER BY id")
+func (s *SQLiteStore) Logs(channelID string) ([]RoomLog, error) {
+	rows, err := s.db.Query("SELECT id,data FROM logs WHERE channel_id=? ORDER BY id", channelID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	logs := map[string][]RoomLog{}
+	logs := []RoomLog{}
 	for rows.Next() {
 		var e RoomLog
 		var id int64
@@ -114,7 +114,7 @@ func (s *SQLiteStore) Logs() (map[string][]RoomLog, error) {
 			return nil, err
 		}
 		e.ID = id
-		logs[e.ChannelID] = append(logs[e.ChannelID], e)
+		logs = append(logs, e)
 	}
 	return logs, rows.Err()
 }

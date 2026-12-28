@@ -1,3 +1,4 @@
+import { monitor, type Network } from "./network";
 import type { CoreRoom } from "livekit-client/core";
 import type { Controls, Ticket } from "./api";
 import gateURL from "./gate.js?url&no-inline";
@@ -32,6 +33,17 @@ type Input = {
   level: Meter;
   raw: MediaStreamTrack;
   track: MediaStreamTrack;
+  sender?: RTCRtpSender;
+};
+
+type Events = {
+  connected: () => void;
+  reconnecting: () => void;
+  disconnected: (duplicate: boolean) => void;
+  playback: (blocked: boolean) => void;
+  network: (stats?: Network) => void;
+  devices: (list: MediaDeviceInfo[]) => void;
+  micFound: () => void;
 };
 
 export class AudioEngine {
@@ -46,6 +58,12 @@ export class AudioEngine {
   private loading = false;
   private ready = false;
   private kbps = 32;
+  private rateQueue = Promise.resolve();
+  private stopMonitor?: () => void;
+  private blocked = false;
+  private missingInput = false;
+  private temporary = false;
+  private devicesRevision = 0;
   private mic = false;
   private snd = true;
   private id = "";
@@ -58,31 +76,65 @@ export class AudioEngine {
   constructor(
     private warn: (message: string) => void,
     private failed: () => void,
-    private disconnected: () => void,
-  ) {}
+    private events: Events,
+  ) {
+    navigator.mediaDevices?.addEventListener("devicechange", () => void this.devicesChanged());
+  }
 
   // Unlock playback from the user gesture, before awaiting the join request.
   unlock() {
     if (!window.AudioContext) return;
     this.ctx ??= new AudioContext({ latencyHint: "interactive" });
-    if (this.ctx.state !== "running") void this.ctx.resume().catch(() => this.warn("点一下页面开启声音"));
+    if (this.ctx.state !== "running") void this.ctx.resume().catch(() => this.playback(true));
+  }
+
+  private playback(blocked: boolean) {
+    if (!this.room || blocked === this.blocked) return;
+    this.blocked = blocked;
+    this.events.playback(blocked);
+  }
+
+  async resume() {
+    const room = this.room;
+    if (!room || !this.ctx) return;
+    try {
+      await Promise.all([
+        this.ctx.resume(),
+        room.startAudio(),
+        ...[...this.remotes.values()].map((p) => p.element.play()),
+      ]);
+      if (room === this.room) this.playback(this.ctx.state !== "running" || !room.canPlaybackAudio);
+    } catch {
+      if (room === this.room) {
+        this.playback(true);
+        this.warn("请在浏览器中允许播放声音");
+      }
+    }
   }
 
   async connect(ticket: Ticket, id: string) {
     this.stop();
     this.id = id;
-    if (!ticket.livekit_url || !ticket.token) return this.warn("语音服务未开启，仍可聊天");
+
     const generation = this.current;
     try {
       this.unlock();
-      if (!this.ctx) return this.warn("浏览器不支持音频播放，仍可聊天");
-      if (this.ctx.state !== "running") this.warn("点一下页面开启声音");
-      const { CoreRoom, RoomEvent, Track } = await import("livekit-client/core");
+      if (!this.ctx) throw new Error("Web Audio unavailable");
+      const { CoreRoom, RoomEvent, Track, DisconnectReason } = await import("livekit-client/core");
       if (generation !== this.current) return;
       this.kbps = ticket.effective_kbps || 32;
       const room = (this.room = new CoreRoom({
         publishDefaults: { audioPreset: { maxBitrate: this.kbps * 1000 }, dtx: true, red: false, forceStereo: false },
       }));
+      room.localParticipant.on("localSenderCreated", (sender, track) => {
+        if (this.room === room && this.input?.track === track.mediaStreamTrack) this.input.sender = sender;
+      });
+      room.on(RoomEvent.AudioPlaybackStatusChanged, (playing) => {
+        if (this.room === room)
+          this.playback(
+            !playing || this.ctx?.state !== "running" || [...this.remotes.values()].some((p) => p.element.paused),
+          );
+      });
       room.on(RoomEvent.TrackSubscribed, (track, _, p) => {
         if (this.room === room && track.kind === Track.Kind.Audio) this.receive(p.identity, track.mediaStreamTrack);
       });
@@ -98,26 +150,44 @@ export class AudioEngine {
       room.on(RoomEvent.ParticipantPermissionsChanged, (_, participant) => {
         if (this.room === room && participant.isLocal) this.syncMic();
       });
-      room.on(RoomEvent.Disconnected, () => {
+      const reconnecting = () => {
+        if (this.room === room) this.events.reconnecting();
+      };
+      room.on(RoomEvent.Reconnecting, reconnecting);
+      room.on(RoomEvent.SignalReconnecting, reconnecting);
+      room.on(RoomEvent.Reconnected, () => {
+        if (this.room !== room) return;
+        this.events.connected();
+        this.applyRate();
+      });
+      room.on(RoomEvent.Disconnected, (reason) => {
         if (this.room !== room || !this.ready) return;
         this.stop();
-        this.disconnected();
+        this.events.disconnected(reason === DisconnectReason.DUPLICATE_IDENTITY);
       });
       await room.connect(ticket.livekit_url, ticket.token);
       if (this.room !== room) return;
       this.ready = true;
+      this.stopMonitor = monitor(room, this.events.network);
+      this.events.connected();
+      this.playback(this.ctx.state !== "running" || !room.canPlaybackAudio || this.blocked);
       this.syncMic();
     } catch {
       if (generation !== this.current) return;
       this.stop();
-      this.warn("语音连接失败，仍可聊天");
-      this.disconnected();
+      this.events.disconnected(false);
     }
   }
 
   stop() {
     this.current++;
     this.capture++;
+    this.devicesRevision++;
+    this.missingInput = false;
+    this.stopMonitor?.();
+    this.stopMonitor = undefined;
+    this.events.network();
+    this.playback(false);
     this.loading = this.ready = false;
     this.release();
     for (const id of this.remotes.keys()) this.remove(id);
@@ -154,7 +224,9 @@ export class AudioEngine {
     const element = new Audio();
     element.muted = true;
     element.srcObject = stream;
-    void element.play().catch(() => {});
+    void element.play().catch(() => {
+      if (this.remotes.get(id)?.element === element) this.playback(true);
+    });
     const source = ctx.createMediaStreamSource(stream);
     const volume = ctx.createGain();
     this.remotes.set(id, { source, volume, meter: new Meter(source), track, element });
@@ -176,11 +248,59 @@ export class AudioEngine {
     this.apply(id);
   }
 
-  controls({ mic, snd }: Controls) {
+  controls({ mic, snd, temp }: Controls) {
+    this.temporary = temp;
     this.snd = snd;
     this.mic = mic && snd;
     for (const id of this.remotes.keys()) this.apply(id);
     this.syncMic();
+  }
+
+  setBitrate(kbps: number) {
+    if (this.kbps === kbps) return;
+    this.kbps = kbps;
+    this.applyRate();
+  }
+
+  private applyRate() {
+    const sender = this.input?.sender;
+    if (!sender || this.loading) return;
+    // Serialize getParameters/setParameters pairs: each has a transaction id.
+    this.rateQueue = this.rateQueue
+      .then(async () => {
+        if (this.input?.sender !== sender) return;
+        const params = sender.getParameters();
+        if (!params.encodings.length || params.encodings.every((e) => e.maxBitrate === this.kbps * 1000)) return;
+        for (const encoding of params.encodings) encoding.maxBitrate = this.kbps * 1000;
+        await sender.setParameters(params);
+      })
+      .catch(() => {
+        if (this.input?.sender === sender) this.warn("浏览器未能更新发送码率");
+      });
+  }
+
+  private async devicesChanged() {
+    const revision = ++this.devicesRevision;
+    const list = await navigator.mediaDevices.enumerateDevices().catch(() => undefined);
+    if (!list || revision !== this.devicesRevision) return;
+    const has = (kind: MediaDeviceKind, id: string) => list.some((d) => d.kind === kind && d.deviceId === id);
+    if (this.output && !has("audiooutput", this.output)) {
+      try {
+        await this.setOutput("");
+      } catch {
+        this.playback(true);
+      }
+    }
+    if (this.device && !has("audioinput", this.device)) {
+      this.device = "";
+      await this.replaceMic();
+    }
+    if (this.ready && this.missingInput && list.some((d) => d.kind === "audioinput")) {
+      this.missingInput = false;
+      this.events.micFound();
+    }
+    if (this.ready && this.ctx?.state !== "running") this.unlock();
+    this.events.devices(list);
   }
 
   private syncMic() {
@@ -210,6 +330,7 @@ export class AudioEngine {
     this.loading = true;
     let raw: MediaStreamTrack | undefined;
     try {
+      this.missingInput = false;
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           deviceId: this.device ? { exact: this.device } : undefined,
@@ -237,23 +358,38 @@ export class AudioEngine {
       this.setGate(this.threshold);
       raw.onended = () => {
         if (capture === this.capture) {
-          this.failed();
+          this.device = "";
           void this.replaceMic();
-          this.warn("麦克风已断开");
+          void this.devicesChanged();
+          this.warn("麦克风已断开，切换到系统默认设备");
         }
       };
       const { Track } = await import("livekit-client/core");
       if (capture !== this.capture) return;
-      await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
+      await room.localParticipant.publishTrack(track, {
+        source: Track.Source.Microphone,
+        audioPreset: { maxBitrate: this.kbps * 1000 },
+      });
+      if (capture !== this.capture) return;
       this.syncMic();
-    } catch {
+    } catch (err) {
       raw?.stop();
       if (capture !== this.capture) return;
       this.release();
+      if (err instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(err.name)) {
+        if (this.device) {
+          this.device = "";
+          return void this.replaceMic();
+        }
+        this.missingInput = this.mic && !this.temporary;
+      }
       this.failed();
       this.warn(!isSecureContext ? "请用 HTTPS 打开以启用麦克风" : "麦克风不可用，请检查设备和权限。仍可收听和聊天");
     } finally {
-      if (capture === this.capture) this.loading = false;
+      if (capture === this.capture) {
+        this.loading = false;
+        this.applyRate();
+      }
     }
   }
 

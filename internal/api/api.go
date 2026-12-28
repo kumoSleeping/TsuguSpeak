@@ -88,11 +88,9 @@ type guildID struct {
 func (s Server) Handler(dist fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_ir/health", reply(func(http.ResponseWriter, *http.Request) (any, error) { return nil, nil }))
-	mux.HandleFunc("GET /v1/internal/face", reply(func(http.ResponseWriter, *http.Request) (any, error) {
-		return map[string]string{"name": "IrSpeak", "icon": "", "version": "0.1.0"}, nil
-	}))
+	mux.HandleFunc("GET /v1/internal/face", http.NotFound)
 	mux.HandleFunc("GET /v1/internal/serverlinks", reply(func(http.ResponseWriter, *http.Request) (any, error) {
-		return map[string]any{"links": []string{}}, nil
+		return []string{}, nil
 	}))
 	mux.HandleFunc("GET /v1/internal/me", reply(func(_ http.ResponseWriter, r *http.Request) (any, error) { return s.Auth.Current(r) }))
 	mux.HandleFunc("POST /v1/internal/session", reply(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -181,7 +179,11 @@ func origin(r *http.Request) string {
 func (s Server) voice(mux *http.ServeMux) {
 	const prefix = "POST /v1/internal/voice."
 	mux.HandleFunc("GET /v1/internal/voice.ws", s.socket)
-	mux.HandleFunc(prefix+"state", post(s, func(u store.User, _ empty, _ *http.Request) (any, error) { return s.Hub.State(u) }))
+	mux.HandleFunc(prefix+"state", post(s, func(u store.User, _ empty, _ *http.Request) (any, error) { return s.Hub.State(u), nil }))
+	mux.HandleFunc(prefix+"logs", post(s, func(u store.User, q channelID, _ *http.Request) (any, error) {
+		logs, err := s.Hub.Logs(u, q.ID)
+		return map[string]any{"channel_id": q.ID, "logs": logs}, err
+	}))
 	mux.HandleFunc(prefix+"join", post(s, func(u store.User, q hub.JoinRequest, r *http.Request) (any, error) {
 		return s.Hub.Join(u, q, access.Remote(r), origin(r))
 	}))

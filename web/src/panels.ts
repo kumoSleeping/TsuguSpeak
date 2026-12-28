@@ -2,6 +2,7 @@ import { can, type api as endpoints, type Member, type Channel } from "./api";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 import type { View } from "./view";
+import { networkDetails } from "./settings";
 import { icon, type Icon } from "./icon";
 import { $, all, choices, dismiss, esc, face, pop, pref, select, slider, toggle } from "./ui";
 
@@ -58,7 +59,8 @@ export class Panels {
       voice = c.type === 3;
     const admin = can(m.user, "admin"),
       member = can(m.user, "member");
-    let menu = voice ? (here ? item("leave", "log-out", "离开") : item("join", "log-in", "加入")) : "";
+    let menu =
+      voice && m.media !== "other" ? (here ? item("leave", "log-out", "离开") : item("join", "log-in", "加入")) : "";
     if (member) {
       menu += item("name", "pencil", "改名") + item("create", "message-square-plus", "新建频道");
       if (voice) menu += item("edit", "settings-2", "频道设置");
@@ -245,8 +247,8 @@ export class Panels {
             `<button class="item" data-line="${esc(r.id)}">${esc(r.name)}<span class="end num">${r.id === current ? (m.ms ?? "—") + " ms" : ""}</span>
       <span class="tick">${r.id === current ? icon("check", 15) : ""}</span></button>`,
         )
-        .join(""),
-      "menu",
+        .join("") + `<div class="media-network">${networkDetails(m)}</div>`,
+      "menu network-panel",
     );
     if (d)
       d.onclick = (e) => {
@@ -384,21 +386,10 @@ export class Panels {
     }
     const input = $<HTMLSelectElement>("#input", d),
       output = $<HTMLSelectElement>("#output", d);
-    input.disabled = output.disabled = true;
-    for (const el of [input, output]) el.add(new Option("系统默认", ""));
+    this.devicesList([]);
     void navigator.mediaDevices
       ?.enumerateDevices()
-      .then((list) => {
-        for (const item of list) {
-          if (!item.deviceId || item.deviceId === "default" || item.kind === "videoinput") continue;
-          const el = item.kind === "audioinput" ? input : output;
-          el.add(new Option(item.label || "设备 " + el.options.length, item.deviceId));
-        }
-        input.value = a.device;
-        output.value = a.output;
-        input.disabled = false;
-        output.disabled = !window.AudioContext || !("setSinkId" in AudioContext.prototype);
-      })
+      .then((list) => this.devicesList(list))
       .catch(() => {});
     input.onchange = () => {
       a.device = input.value;
@@ -409,5 +400,21 @@ export class Panels {
         output.value = a.output;
         this.actions.fail(err);
       });
+  }
+
+  devicesList(list: MediaDeviceInfo[]) {
+    const input = $<HTMLSelectElement>("#pop #input"),
+      output = $<HTMLSelectElement>("#pop #output");
+    if (!input || !output) return;
+    for (const el of [input, output]) el.replaceChildren(new Option("系统默认", ""));
+    for (const item of list) {
+      if (!item.deviceId || item.deviceId === "default" || item.kind === "videoinput") continue;
+      const el = item.kind === "audioinput" ? input : output;
+      el.add(new Option(item.label || "设备 " + el.options.length, item.deviceId));
+    }
+    input.value = this.audio.device;
+    output.value = this.audio.output;
+    input.disabled = !list.some((d) => d.kind === "audioinput");
+    output.disabled = !window.AudioContext || !("setSinkId" in AudioContext.prototype);
   }
 }

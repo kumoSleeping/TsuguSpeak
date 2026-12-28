@@ -1,5 +1,6 @@
-import { can, Fault, type api as endpoints, type Member, type Controls, type Ticket } from "./api";
+import { can, Fault, type api as endpoints, type Controls, type Ticket } from "./api";
 import { AudioEngine } from "./audio";
+import { CallLease } from "./lease";
 import { dismiss, notice } from "./ui";
 import type { Model } from "./model";
 
@@ -7,20 +8,23 @@ type Actions = {
   look: (id: string) => void;
   fail: (error: unknown) => void;
   update: () => void;
+  network: () => void;
+  devices: (list: MediaDeviceInfo[]) => void;
   password: (id: string, wrong: boolean) => void;
   close: () => void;
 };
 
 export class Voice {
   readonly audio: AudioEngine;
+  private lease!: CallLease;
   private muteQueue = Promise.resolve();
-  private change = 0;
-  private current = "";
+  private revision = 0;
+  private slot = "";
   private retry = 0;
   private retries = 0;
   private restore = false;
-  private pending = false;
-  private rate = 0;
+  private joining = false;
+  private claiming = false;
   private previous?: Controls;
 
   constructor(
@@ -28,22 +32,49 @@ export class Voice {
     private api: typeof endpoints,
     private actions: Actions,
   ) {
-    this.audio = new AudioEngine(
-      notice,
-      () => this.set({ mic: false, temp: false }),
-      () => this.recover(),
-    );
+    this.audio = new AudioEngine(notice, () => this.set({ mic: false, temp: false }), {
+      connected: () => {
+        clearTimeout(this.retry);
+        this.retries = 0;
+        if (m.room) this.audio.setBitrate(m.bitrate(m.room));
+        this.status("live");
+      },
+      reconnecting: () => this.status("recovering"),
+      disconnected: (duplicate) => (duplicate ? this.passive() : this.recover()),
+      network: (stats) => {
+        m.network = stats;
+        this.actions.network();
+      },
+      playback: (blocked) => {
+        m.blocked = blocked;
+        this.actions.update();
+      },
+      devices: (list) => actions.devices(list),
+      micFound: () => {
+        if (this.lease.held && this.slot && !m.ptt && m.controls.snd && can(m.me, "talk")) this.set({ mic: true });
+      },
+    });
+  }
+
+  private status(state: Model["media"]) {
+    this.m.media = state;
+    this.actions.update();
   }
 
   private set(update: Partial<Controls>) {
     const m = this.m;
+    if (m.room && !this.lease.held) return;
     const next = (m.controls = { ...m.controls, ...update });
     if (!can(m.me, "talk") || !next.snd) next.mic = next.temp = false;
     this.audio.controls(next);
     this.actions.update();
     if (!m.room) return;
     // Close locally on release even if the temporary unmute is still in flight.
-    this.muteQueue = this.muteQueue.then(() => this.api.mute(next)).catch(this.actions.fail);
+    this.muteQueue = this.muteQueue
+      .then(() => {
+        if (this.lease.held && m.room && m.controls === next) return this.api.mute(next);
+      })
+      .catch(this.actions.fail);
   }
 
   mic() {
@@ -65,7 +96,7 @@ export class Voice {
   temporary(on: boolean) {
     const m = this.m;
     if (on) {
-      if (!m.room || !can(m.me, "talk")) return;
+      if (!m.room || !this.lease.held || !can(m.me, "talk")) return;
       this.previous = m.controls;
       this.set({ temp: true, mic: true, snd: true });
     } else if (this.previous) {
@@ -79,58 +110,107 @@ export class Voice {
     this.set({ mic: !enabled && this.m.controls.snd, temp: false });
   }
 
-  stop() {
+  private resetMedia() {
+    this.revision++;
+    this.joining = false;
+    this.claiming = false;
     clearTimeout(this.retry);
-    this.current = "";
     this.audio.stop();
+    if (this.m.controls.temp) this.m.controls = { mic: false, snd: this.previous?.snd ?? true, temp: false };
+    this.previous = undefined;
+    this.retries = 0;
   }
 
-  // Only the server can restore a slot after a reload or a media disconnect.
-  sync(snapshot = false) {
+  stop() {
+    this.resetMedia();
+    this.slot = "";
+    this.lease?.release();
+    this.m.media = "idle";
+  }
+
+  private passive() {
+    this.resetMedia();
+    this.lease.release();
+    this.status(this.m.room ? "other" : "idle");
+  }
+
+  // A membership update does not imply this tab has a media connection.
+  sync() {
     const m = this.m,
       me = m.member(m.user.id);
-    if (!me) return;
-    if (me.gagged && m.controls.mic) this.set({ mic: false, temp: false });
-    if (this.current && me.channel_id !== this.current) this.stop();
-    if (!me.channel_id || this.pending) return;
-    if (!this.current && snapshot) {
-      m.controls = { mic: me.mic && !me.temp && !m.ptt, snd: me.snd, temp: false };
-      if (me.temp) this.set({ mic: false, temp: false });
-      this.actions.look(me.channel_id);
-      void this.refresh();
-    } else if (m.room && this.current && m.bitrate(m.room) !== this.rate) {
-      void this.refresh();
+    this.lease ??= new CallLease(m.user.id, () => this.passive());
+    if (this.joining) return;
+    if (!me?.channel_id) {
+      if (this.slot) this.stop();
+      return;
     }
+    if (this.slot !== me.channel_id) {
+      if (this.slot) this.resetMedia();
+      this.slot = me.channel_id;
+      this.actions.look(this.slot);
+      if (m.media !== "other") void this.adopt(false);
+      return;
+    }
+    if (!this.lease.held) return;
+    if (me.gagged && m.controls.mic) this.set({ mic: false, temp: false });
+    if (m.room) this.audio.setBitrate(m.bitrate(m.room));
+  }
+
+  async adopt(take: boolean) {
+    const m = this.m;
+    if (!m.room || this.joining || this.claiming) return;
+    this.claiming = true;
+    const revision = ++this.revision;
+    const held = await this.lease.claim(take);
+    if (revision !== this.revision) return;
+    this.claiming = false;
+    if (!held) return this.passive();
+    const me = m.member(m.user.id)!;
+    m.controls = { mic: me.mic && !me.temp && !m.ptt && !m.room.afk, snd: me.snd, temp: false };
+    this.set({});
+    this.reconnect();
+  }
+
+  reconnect() {
+    if (!this.lease.held || !this.m.room || this.joining) return;
+    this.retries = 0;
+    clearTimeout(this.retry);
+    void this.refresh();
   }
 
   private recover() {
-    if (!this.current || this.retries >= 3) return;
+    if (!this.slot || !this.lease.held) return;
     clearTimeout(this.retry);
+    if (this.retries >= 3) return this.status("failed");
+    this.status("recovering");
     this.retry = window.setTimeout(() => void this.refresh(), 1000 * 2 ** this.retries++);
   }
 
   private async refresh() {
-    if (this.pending || !this.m.room) return;
-    const id = this.m.room.id,
-      revision = ++this.change;
-    this.pending = true;
+    if (!this.lease.held || !this.slot || this.joining) return;
+    const revision = ++this.revision;
+    this.status(this.retries ? "recovering" : "connecting");
     try {
-      const ticket = await this.api.refresh();
-      if (revision === this.change && this.m.room?.id === id && ticket.channel.id === id) this.start(ticket);
+      const ticket = await this.api.refresh(this.slot);
+      if (revision !== this.revision) return;
+      if (ticket.channel.id !== this.slot) return this.recover();
+      this.start(ticket);
     } catch (e) {
-      if (revision === this.change) {
-        this.stop();
-        this.actions.fail(e);
-      }
-    } finally {
-      if (revision === this.change) this.pending = false;
+      if (revision !== this.revision) return;
+      if (e instanceof Fault && e.code === "unauthorized") return this.actions.fail(e);
+      if (e instanceof Fault && e.code === "not_joined") return this.leave(true);
+      this.recover();
     }
   }
 
   private start(ticket: Ticket) {
     clearTimeout(this.retry);
-    this.current = ticket.channel.id;
-    this.rate = ticket.effective_kbps;
+    if (!ticket.livekit_url || !ticket.token) {
+      this.status("disabled");
+      notice("语音服务未开启，仍可聊天");
+      return;
+    }
+    this.status("connecting");
     this.audio.controls(this.m.controls);
     void this.audio.connect(ticket, this.m.user.id);
   }
@@ -138,18 +218,29 @@ export class Voice {
   async join(id: string, password = "", route = "", forced = false) {
     const m = this.m,
       c = m.channel(id);
-    if (!c || !can(m.user, "see", id)) return;
-    if (m.room?.id === id && !forced && !route && this.current === id) return this.actions.look(id);
-    if (this.pending && !forced) return;
-    const revision = ++this.change;
-    this.pending = true;
+    if (!c || !can(m.user, "see", id) || this.joining || this.claiming) return;
+    if (m.media === "other") {
+      if (m.room?.id === id) this.actions.look(id);
+      else if (!forced) notice("请先在此标签页接管通话");
+      return;
+    }
+    if (this.slot === id && !route) {
+      this.actions.look(id);
+      if (!forced && (m.media === "failed" || m.media === "recovering" || m.media === "disabled")) this.reconnect();
+      return;
+    }
+    this.joining = true;
+    const revision = ++this.revision;
     const line = route || m.routeFor(c)?.id || "";
     try {
+      const held = await this.lease.claim();
+      if (revision !== this.revision) return;
+      if (!held) return this.passive();
       const ticket = await this.api.join(id, password, line);
-      if (revision !== this.change) return;
+      if (revision !== this.revision) return;
       dismiss();
-      this.stop();
-      this.retries = 0;
+      this.resetMedia();
+      this.slot = id;
       if (route) m.route = route;
       let member = m.member(m.user.id);
       if (!member) {
@@ -158,12 +249,13 @@ export class Voice {
       }
       member.channel_id = id;
       member.route_id = line;
-      if (m.controls.temp || m.ptt || c.afk || !can(m.me, "talk")) this.set({ mic: false, temp: false });
-      this.previous = undefined;
+      this.set({ mic: m.controls.mic && !m.ptt && !c.afk, temp: false });
       this.actions.look(id);
       this.start(ticket);
     } catch (e) {
-      if (revision !== this.change) return;
+      if (revision !== this.revision) return;
+      if (!this.slot) this.lease.release();
+      else if (m.media === "recovering" || m.media === "connecting") this.recover();
       if (e instanceof Fault && e.code === "wrong_password") {
         if (m.view !== id) this.actions.look(id);
         this.actions.password(id, !!password);
@@ -171,7 +263,7 @@ export class Voice {
       }
       this.actions.fail(e);
     } finally {
-      if (revision === this.change) this.pending = false;
+      if (revision === this.revision) this.joining = false;
     }
   }
 
@@ -185,14 +277,10 @@ export class Voice {
   }
 
   leave(forced = false) {
-    this.change++;
-    this.pending = false;
+    if (!forced && !this.lease.held) return;
     this.stop();
-    const m = this.m,
-      me: Member | undefined = m.member(m.user.id);
+    const me = this.m.member(this.m.user.id);
     if (me) me.channel_id = "";
-    if (m.controls.temp) m.controls = { mic: false, snd: true, temp: false };
-    this.previous = undefined;
     this.actions.close();
     if (!forced) void this.api.leave().catch(this.actions.fail);
   }

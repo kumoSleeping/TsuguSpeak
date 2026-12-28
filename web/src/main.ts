@@ -1,5 +1,6 @@
 import { api, can, Fault, subscribe, type Snapshot, type Settings } from "./api";
 import { $, dismiss, notice, phone } from "./ui";
+import { History } from "./history";
 import { Model } from "./model";
 import { View } from "./view";
 import { Voice } from "./voice";
@@ -19,14 +20,18 @@ function painted() {
 requestAnimationFrame(painted);
 
 const m = new Model();
+const history = new History(m, api, () => view.messages(), fail);
 const voice = new Voice(m, api, {
   look,
   fail,
   update: () => view.draw(),
+  network: () => view.network(),
+  devices: (list) => panels.devicesList(list),
   password: (id, wrong) => panels.password(m.channel(id)!, wrong),
   close: () => {
     dismiss();
     m.page = "";
+    history.prune();
     $("#app").classList.remove("in");
     view.draw();
   },
@@ -62,26 +67,27 @@ function fail(error: unknown) {
 }
 
 function snapshot(state: Snapshot) {
-  if (!m.data) for (const [id, items] of Object.entries(state.logs ?? {})) m.seen.set(id, items.at(-1)?.id ?? 0);
+  $("#welcome").hidden = true;
+  $("#app").hidden = false;
   m.data = state;
-  m.data.logs ??= {};
   m.data.members ??= [];
-  voice.sync(true);
+  history.reset();
+  voice.sync();
   view.draw();
+  history.load(m.view);
 }
 
+let unsubscribe: (() => void) | undefined;
 async function start(name?: string) {
+  unsubscribe?.();
   $("#retry").hidden = true;
   const button = $<HTMLButtonElement>("#session button");
   button.disabled = true;
   try {
     if (name) await api.session(name);
     else await api.me();
-    const state = await api.state();
-    $("#welcome").hidden = true;
-    $("#app").hidden = false;
-    snapshot(state);
-    const close = subscribe(
+    $("#session").hidden = true;
+    unsubscribe = subscribe(
       (event) => {
         switch (event.op) {
           case "snapshot":
@@ -95,13 +101,16 @@ async function start(name?: string) {
             break;
           case "presence.updated": {
             const data = event.data;
-            m.data.members = Array.isArray(data) ? data : [...m.members.filter((p) => p.id !== data.id), data];
+            if (Array.isArray(data)) m.data.members = data;
+            else {
+              const current = m.member(data.id);
+              if (current) Object.assign(current, data);
+              else m.members.push(data);
+            }
             break;
           }
           case "log.appended":
-            m.append(event.data);
-            if (event.data.channel_id === m.view) view.messages();
-            return;
+            return history.append(event.data);
           case "force.move": {
             const { channel_id, by_name } = event.data;
             if (!channel_id) {
@@ -114,28 +123,29 @@ async function start(name?: string) {
             return;
           }
         }
+        history.prune();
         voice.sync();
         view.draw();
+        if (event.op === "channels.updated") history.load(m.view);
       },
       (ms) => {
         m.ms = ms;
         view.signal();
+        if (ms === null && !m.data) notice("连接中断，正在重试");
       },
       async () => {
         try {
-          await api.me();
+          const user = await api.me();
+          if (m.data && user.id !== m.user.id) {
+            unsubscribe?.();
+            voice.stop();
+            location.reload();
+          }
         } catch (err) {
+          if (err instanceof Fault && err.code === "unauthorized") unsubscribe?.();
           fail(err);
         }
       },
-    );
-    window.addEventListener(
-      "pagehide",
-      () => {
-        close();
-        voice.stop();
-      },
-      { once: true },
     );
   } catch (err) {
     fail(err);
@@ -143,6 +153,10 @@ async function start(name?: string) {
     button.disabled = false;
   }
 }
+window.addEventListener("pagehide", () => {
+  unsubscribe?.();
+  voice.stop();
+});
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
@@ -159,6 +173,7 @@ function look(id: string) {
   m.pane = "call";
   if (phone.matches) $("#app").classList.add("in");
   view.draw();
+  history.load(id);
 }
 function pane(next: "call" | "chat") {
   if (!m.joined || m.page) return;
@@ -199,6 +214,12 @@ function action(key: string, b: HTMLElement) {
     case "chat":
     case "call":
       return pane(key);
+    case "take":
+      return void voice.adopt(true);
+    case "reconnect":
+      return voice.reconnect();
+    case "resume":
+      return void voice.audio.resume();
     case "mic":
       return voice.mic();
     case "snd":
@@ -280,7 +301,7 @@ $("#room").onsubmit = (e) => {
   void api
     .chat(id, value.trim())
     .then((item) => {
-      m.append(item);
+      history.append(item);
       if (id === m.view) view.messages(true);
     })
     .catch((err) => {

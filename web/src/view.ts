@@ -2,7 +2,7 @@ import { can, records, type Channel, type Log, type Member } from "./api";
 import { icon, type Icon } from "./icon";
 import { $, all, esc, face, phone, toggle } from "./ui";
 import { setSplit } from "./gestures";
-import { settings } from "./settings";
+import { networkDetails, settings } from "./settings";
 import { Tracks } from "./tracks";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
@@ -27,7 +27,7 @@ function html(el: HTMLElement, s: string) {
 export class View {
   tracks: Tracks;
   private layout = "";
-  private lastLog = 0;
+  private lastLog = "";
   private lastTree = "";
   constructor(
     private m: Model,
@@ -53,8 +53,35 @@ export class View {
       this.tree();
       this.room();
     }
+    this.media();
+    this.network();
     this.tracks.update(m.room, m.room ? m.participants(m.room.id) : []);
     if ($("#pop .recs") && m.joined) this.facts($("#pop"));
+  }
+
+  network() {
+    for (const el of all(".media-network")) html(el, networkDetails(this.m));
+  }
+
+  private media() {
+    const m = this.m;
+    const passive = m.media === "other";
+    const bar = $("#room .bar");
+    if (!bar) return;
+    if (!$("#call-status")) bar.insertAdjacentHTML("afterend", '<div id="call-status" role="status"></div>');
+    const status = $("#call-status");
+    const alert = passive
+      ? ["take", "在此标签页接管通话"]
+      : m.media === "failed"
+        ? ["reconnect", "语音连接中断，点击重连"]
+        : m.blocked
+          ? ["resume", "点击恢复声音"]
+          : m.media === "recovering"
+            ? ["", "正在恢复通话"]
+            : undefined;
+    status.hidden = !m.room || !alert;
+    if (alert) html(status, alert[0] ? `<button data-do="${alert[0]}">${alert[1]}</button>` : alert[1]);
+    for (const b of all<HTMLButtonElement>(".talk,[data-do=mic],[data-do=snd],[data-do=leave]")) b.disabled = passive;
   }
 
   signal() {
@@ -73,9 +100,11 @@ export class View {
       ${avatar(p)}<span class="t"><span class="cut" style="font-weight:500;line-height:18px">${esc(p.name)}</span>
       <span class="xs cut">${m.page ? "返回频道" : esc(m.room?.name ?? "未进房")}</span></span></button>` +
         (m.room
-          ? key("mic", p.mic ? "静音" : "取消静音", p.mic ? "mic" : "mic-off", !p.mic, " M") +
-            key("snd", p.snd ? "关闭声音" : "打开声音", p.snd ? "headphones" : "headphone-off", !p.snd, " D") +
-            key("leave", "离开", "log-out")
+          ? m.media === "other"
+            ? key("take", "在此标签页接管通话", "log-in")
+            : key("mic", p.mic ? "静音" : "取消静音", p.mic ? "mic" : "mic-off", !p.mic, " M") +
+              key("snd", p.snd ? "关闭声音" : "打开声音", p.snd ? "headphones" : "headphone-off", !p.snd, " D") +
+              key("leave", "离开", "log-out")
           : key("audio", "声音设置", "settings-2")),
     );
   }
@@ -217,7 +246,7 @@ export class View {
       changed = this.layout !== layout;
     if (changed) {
       this.layout = layout;
-      this.lastLog = 0;
+      this.lastLog = "";
       room.innerHTML =
         `<div class="bar"><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
         <span class="chi" style="color:var(--ink-2)"></span><b class="cut"></b>
@@ -303,7 +332,7 @@ export class View {
     const m = this.m;
     if (m.page || !m.joined) return;
     const log = $("#log"),
-      last = m.logs.at(-1)?.id ?? 0;
+      last = `${m.logs[0]?.id}:${m.logs.at(-1)?.id}:${m.logs.length}`;
     if (this.lastLog !== last) {
       bottom ||= log.scrollHeight - log.scrollTop - log.clientHeight < 4;
       this.lastLog = last;

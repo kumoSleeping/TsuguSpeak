@@ -129,10 +129,10 @@ export const api = {
     request<Channel>("channel.create", { guild_id, data }),
   update: (channel_id: string, data: Edit) => request<Channel>("channel.update", { channel_id, data }),
   delete: (channel_id: string) => request("channel.delete", { channel_id }),
-  state: () => voice<Snapshot>("state"),
+  logs: (channel_id: string) => voice<{ channel_id: string; logs: Log[] }>("logs", { channel_id }),
   join: (channel_id: string, password: string, route_id: string) =>
     voice<Ticket>("join", { channel_id, password, route_id }),
-  refresh: () => voice<Ticket>("token.refresh"),
+  refresh: (channel_id: string) => voice<Ticket>("token.refresh", { channel_id }),
   leave: () => voice("leave"),
   kick: (user_id: string) => voice("kick", { user_id }),
   gag: (user_id: string, gagged: boolean) => voice("gag", { user_id, gagged }),

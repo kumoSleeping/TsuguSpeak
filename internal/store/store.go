@@ -100,7 +100,7 @@ type Change struct {
 type Store interface {
 	Sessions
 	Load() ([]Channel, Settings, error)
-	Logs() (map[string][]RoomLog, error)
+	Logs(channelID string) ([]RoomLog, error)
 	Apply(Change) error
 	Remembered(Pass) (bool, error)
 }

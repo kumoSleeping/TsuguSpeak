@@ -44,8 +44,9 @@ type Peer struct {
 
 type member struct {
 	Presence
-	peers map[*Peer]bool
-	timer *time.Timer
+	peers   map[*Peer]bool
+	timer   *time.Timer
+	lastRTT time.Time
 }
 
 // The mutex orders commits, membership changes, snapshots and event delivery.
@@ -120,28 +121,49 @@ func (h *Hub) list() []Presence {
 	return ps
 }
 
-func (h *Hub) State(u store.User) (Snapshot, error) {
+func (h *Hub) State(u store.User) Snapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.snapshot(u)
 }
 
-func (h *Hub) snapshot(u store.User) (Snapshot, error) {
-	logs, err := h.db.Logs()
-	if err != nil {
-		return Snapshot{}, err
-	}
-	for id := range logs {
-		if !h.canRead(u.ID, id) {
-			delete(logs, id)
-		}
-	}
-	return Snapshot{u, h.tree(), h.list(), h.settings, logs}, nil
+func (h *Hub) snapshot(u store.User) Snapshot {
+	return Snapshot{Me: u, Channels: h.tree(), Members: h.list(), Settings: h.settings, Logs: map[string][]store.RoomLog{}}
 }
 
 func (h *Hub) canRead(userID, id string) bool {
+	c, ok := h.channels[id]
 	m := h.members[userID]
-	return !h.channels[id].Locked || m != nil && m.ChannelID == id
+	return ok && (!c.Locked || m != nil && m.ChannelID == id)
+}
+
+func (h *Hub) Logs(u store.User, id string) ([]store.RoomLog, error) {
+	if err := access.Check(u, access.Channel, id); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	c, ok := h.channels[id]
+	allowed := h.canRead(u.ID, id)
+	h.mu.Unlock()
+	if !ok || c.Type != store.Voice {
+		return nil, fault.NotFound
+	}
+	if !allowed {
+		return []store.RoomLog{}, nil
+	}
+
+	logs, err := h.db.Logs(id)
+	if err != nil {
+		return nil, err
+	}
+	// A member may leave or a room may be locked while SQLite is reading.
+	h.mu.Lock()
+	allowed = h.canRead(u.ID, id)
+	h.mu.Unlock()
+	if !allowed {
+		return []store.RoomLog{}, nil
+	}
+	return logs, nil
 }
 
 func (h *Hub) ensure(u store.User) *member {
@@ -162,19 +184,17 @@ func (h *Hub) Connect(u store.User) (*Peer, error) {
 	if err := access.Check(u, access.Channel, ""); err != nil {
 		return nil, err
 	}
+	_, online := h.members[u.ID]
 	m := h.ensure(u)
-	snap, err := h.snapshot(m.User)
-	if err != nil {
-		h.expireLater(m)
-		return nil, err
-	}
 	if m.timer != nil {
 		m.timer.Stop()
 		m.timer = nil
 	}
 	p := &Peer{Events: make(chan []byte, 64), Done: make(chan struct{}), userID: u.ID}
-	p.Events <- event("snapshot", snap)
-	h.broadcast("presence.updated", snap.Members)
+	p.Events <- event("snapshot", h.snapshot(m.User))
+	if !online {
+		h.presence(m)
+	}
 	m.peers[p] = true
 	return p, nil
 }
@@ -223,9 +243,9 @@ func (h *Hub) offline(m *member) {
 		} else {
 			h.logEvents(logs)
 		}
-		h.updateMedia(m.ChannelID, m.ID)
+		h.detach(m)
 	}
-	h.presence()
+	h.broadcast("presence.updated", h.list())
 }
 
 func (h *Hub) Logout(id string) {
@@ -239,19 +259,26 @@ func (h *Hub) Logout(id string) {
 func (h *Hub) Rename(u store.User) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if m := h.members[u.ID]; m != nil {
+	if m := h.members[u.ID]; m != nil && m.User != u {
 		m.User = u
-		h.presence()
+		h.presence(m)
 	}
 }
 
 func (h *Hub) RTT(p *Peer, ms int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if m := h.members[p.userID]; m != nil && m.peers[p] && ms >= 0 && ms <= 60000 && m.MS != ms {
-		m.MS = ms
-		h.presence()
+	m := h.members[p.userID]
+	if m == nil || !m.peers[p] || ms < 0 || ms > 60000 {
+		return
 	}
+	// Compare against the last published sample, shared across tabs.
+	now := time.Now()
+	if !m.lastRTT.IsZero() && (now.Sub(m.lastRTT) < 10*time.Second || max(ms-m.MS, m.MS-ms) < 5) {
+		return
+	}
+	m.MS, m.lastRTT = ms, now
+	h.presence(m)
 }
 
 func event(op string, data any) []byte {
@@ -276,7 +303,7 @@ func (h *Hub) broadcast(op string, data any) {
 	}
 }
 
-func (h *Hub) presence() { h.broadcast("presence.updated", h.list()) }
+func (h *Hub) presence(m *member) { h.broadcast("presence.updated", m.Presence) }
 
 func entry(u store.User, id, kind, text string) store.RoomLog {
 	return store.RoomLog{ChannelID: id, Kind: kind, Text: text, UserID: u.ID, UserName: u.Name, CreatedAt: time.Now().Unix(), Meta: map[string]any{}}

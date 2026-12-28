@@ -154,10 +154,10 @@ func (h *Hub) Delete(u store.User, id string) error {
 	for _, m := range h.members {
 		if m.ChannelID == id {
 			h.detach(m)
+			h.presence(m)
 			h.force(m, u)
 		}
 	}
-	h.presence()
 	h.broadcast("channels.updated", h.tree())
 	return nil
 }

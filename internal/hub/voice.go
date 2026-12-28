@@ -166,7 +166,7 @@ func (h *Hub) transfer(m *member, c store.Channel, route string, actor store.Use
 	if old == c.ID {
 		if m.RouteID != route {
 			m.RouteID = route
-			h.presence()
+			h.presence(m)
 		}
 		return nil
 	}
@@ -194,17 +194,13 @@ func (h *Hub) transfer(m *member, c store.Channel, route string, actor store.Use
 	if err := h.db.Apply(store.Change{Pass: save, Logs: logs}); err != nil {
 		return err
 	}
-	m.ChannelID, m.RouteID, m.Away, m.Temp = c.ID, route, c.AFK, false
+	m.endTemporary()
+	m.ChannelID, m.RouteID, m.Away = c.ID, route, c.AFK
 	if old != "" {
 		h.updateMedia(old, m.ID)
 	}
-	h.presence()
+	h.presence(m)
 	h.logEvents(logs)
-	if c.Locked || h.channels[old].Locked {
-		if snap, err := h.snapshot(m.User); err == nil {
-			h.send(m, event("snapshot", snap))
-		}
-	}
 	return nil
 }
 
@@ -236,13 +232,20 @@ func (h *Hub) Leave(u store.User, id string) error {
 	if u.ID != id {
 		h.force(m, u)
 	}
-	h.presence()
+	h.presence(m)
 	return nil
 }
 
 func (h *Hub) detach(m *member) {
 	h.updateMedia(m.ChannelID, m.ID)
-	m.ChannelID, m.Away, m.Temp = "", false, false
+	m.endTemporary()
+	m.ChannelID, m.Away = "", false
+}
+
+func (m *member) endTemporary() {
+	if m.Temp {
+		m.Mic, m.Temp = false, false
+	}
 }
 
 type Mute struct {
@@ -258,6 +261,7 @@ func (h *Hub) Mute(u store.User, q Mute) error {
 	if m == nil {
 		return fault.NotJoined
 	}
+	before := m.Presence
 	if q.Mic != nil {
 		m.Mic = *q.Mic
 	}
@@ -270,7 +274,12 @@ func (h *Hub) Mute(u store.User, q Mute) error {
 	if permission(m) == media.Listen {
 		m.Mic, m.Temp = false, false
 	}
-	h.presence()
+	if m.ChannelID == "" {
+		m.endTemporary()
+	}
+	if before != m.Presence {
+		h.presence(m)
+	}
 	return nil
 }
 
@@ -310,7 +319,7 @@ func (h *Hub) Gag(actor store.User, id string, gagged bool) error {
 		h.updateMedia(m.ChannelID, m.ID)
 	}
 	h.logEvents(change.Logs)
-	h.presence()
+	h.presence(m)
 	return nil
 }
 

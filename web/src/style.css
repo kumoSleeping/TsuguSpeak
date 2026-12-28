@@ -1713,3 +1713,34 @@ svg.i {
   border-radius: 7px;
   padding: 0 7px;
 }
+
+#call-status {
+  flex: none;
+  padding: 7px 10px;
+  color: var(--ink-2);
+  background: var(--fill);
+  text-align: center;
+  font-size: 13px;
+}
+#call-status button {
+  padding: 3px 12px;
+  color: var(--ink);
+  background: var(--picked);
+  box-shadow: var(--picked-shadow);
+  border-radius: 9px;
+}
+#room button:disabled:not(.send, .solid) {
+  opacity: 0.45;
+  cursor: default;
+}
+.network-panel .media-network {
+  border-top: 1px solid var(--edge);
+  padding: 6px 10px 2px;
+  margin-top: 6px;
+  min-width: 202px;
+}
+.network-panel .sr,
+.network-panel .sr > .v {
+  font-size: 13px;
+  min-height: 27px;
+}

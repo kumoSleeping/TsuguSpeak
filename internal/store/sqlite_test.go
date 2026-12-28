@@ -52,8 +52,12 @@ func TestReopenAndRoomHistory(t *testing.T) {
 	if err != nil || len(cs) != 8 || cfg.BitrateCap != 24 {
 		t.Fatalf("reopen: %v %v %v", len(cs), cfg, err)
 	}
-	logs, err := db.Logs()
-	if err != nil || len(logs["hall"]) != 1 || len(logs["one"]) != 200 || logs["one"][0].Text != "5" || logs["one"][199].Text != "204" {
-		t.Fatalf("history: %d %d %v", len(logs["hall"]), len(logs["one"]), err)
+	hall, err := db.Logs("hall")
+	if err != nil || len(hall) != 1 || hall[0].Text != "kept" {
+		t.Fatalf("hall history: %+v %v", hall, err)
+	}
+	one, err := db.Logs("one")
+	if err != nil || len(one) != 200 || one[0].Text != "5" || one[199].Text != "204" {
+		t.Fatalf("room history: %d %v", len(one), err)
 	}
 }
