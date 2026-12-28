@@ -25,6 +25,7 @@ class HighPass {
 }
 
 class Denoiser {
+  vad = 0;
   constructor(module) {
     // Each track owns one fixed memory. init() reuses the same state and frame.
     this.api = new WebAssembly.Instance(module, { env: { log10: Math.log10 } }).exports;
@@ -36,7 +37,7 @@ class Denoiser {
 
   reset() {
     this.api.init();
-    this.position = 0;
+    this.vad = this.position = 0;
   }
 
   sample(x) {
@@ -46,7 +47,7 @@ class Denoiser {
     const out = this.pcm[i] / 32768;
     this.pcm[i] = x * 32768;
     if (++this.position === frame) {
-      this.api.process();
+      this.vad = this.api.process();
       this.position = 0;
     }
     return out;
@@ -57,10 +58,19 @@ class Denoiser {
 // cannot skip or replay samples. Detect on the signal that will be expanded.
 const tick = Math.round(sampleRate / 1000);
 const anticipation = 4 * tick;
+// RNNoise gives us 30 ms of preview. In its absence buffer only the
+// 14 ms needed to confirm the onset before the existing 4 ms gain ramp.
+const preview = 14;
+const support = 12;
+const dryDelay = preview * tick;
 const db = (power) => Math.min(0, 10 * Math.log10(Math.max(1e-6, power)));
 
 class Expander {
   delay = new Float32Array(anticipation);
+  rawEnergy = 0;
+  recent = new Float32Array(32);
+  index = 0;
+  background = -48;
   position = 0;
   reductions = new Float64Array(220);
   cursor = 0;
@@ -69,7 +79,6 @@ class Expander {
   goal = 1;
   floor = -54;
   reference = -36;
-  quiet = 0;
   open = false;
   hold = 0;
   gain = 1;
@@ -93,12 +102,39 @@ class Expander {
     return Math.max(-48, Math.min(-32, this.floor + 12), Math.min(-28, this.reference - 10));
   }
 
-  detect(power) {
-    // Give a weak initial consonant a head start after sustained silence.
+  // An isolated switch click can score highly in a single RNNoise frame.
+  // Check the undelayed mic, before filter ringing or envelope smoothing.
+  sustained(start, minimum, length = preview, required = support) {
+    let count = 0;
+    for (let i = 0; i <= length; i++) if (this.recent[(start + i) & 31] >= minimum) count++;
+    return count >= required;
+  }
+
+  detect(power, vad) {
+    const model = vad >= 0;
     const instant = db(power);
-    const onset = this.auto && this.reference < -32 && power > this.power * 4;
-    const first = this.auto && this.quiet >= 450 && instant >= -51;
-    this.quiet = instant < -51 ? this.quiet + 1 : 0;
+    const raw = this.rawEnergy / tick;
+    this.recent[this.index] = raw;
+    // A separate raw floor stops constant fan noise from counting as
+    // support for the one loud tick, even before the denoiser settles.
+    const observed = 10 * Math.log10(Math.max(1e-8, raw));
+    this.background += Math.min(0.02, (observed - this.background) * 0.08);
+    this.rawEnergy = 0;
+    const threshold = this.threshold;
+    const soft = this.auto && this.reference < -32 && threshold <= -38;
+    const speech = vad >= 0.25;
+    const fast = !model || speech;
+    const floor = this.background + 7;
+    const minimumDb = this.auto
+      ? Math.max(soft ? -70 : threshold - 12, Math.min(-38, floor))
+      : Math.max(threshold - 9, Math.min(threshold - 4, floor));
+    const minimum = 10 ** (minimumDb / 10);
+    const start = this.index - (model ? 30 : preview);
+    const sustained = this.sustained(start, minimum);
+    // A click on the first consonant can also cause a low VAD score.
+    // Use the rest of the model's preview to confirm a sustained quiet onset.
+    const quietOnset = soft && sustained && (fast || this.sustained(start, minimum, 26, 22));
+    this.index = (this.index + 1) & 31;
     this.detectedSum += power;
     // A 4:1 ratio of down/up steps tracks the lower fifth of quiet frames.
     this.power += (power - this.power) * 0.12;
@@ -106,15 +142,13 @@ class Expander {
     if (level < -34)
       this.floor = Math.max(-60, Math.min(-34, this.floor + (level < this.floor ? -0.016 : 0.004)));
 
-    const threshold = this.threshold;
-    // A strong onset gets a fast path before the smoothed detector catches up.
-    if (first || level >= threshold - (this.open ? 5 : 0) || instant > threshold + (onset ? -3 : 5))
-      this.hold = 300;
+    // Check both paths: one impulse also lingers in the smoothed level.
+    // The last qualifying window still contains about 12 ms of speech.
+    const above = level >= threshold - (this.open ? 5 : 0);
+    if (quietOnset || (sustained && (above || (fast && instant > threshold + 5))))
+      this.hold = 300 + support;
     else if (this.hold) this.hold--;
     this.open = this.hold > 0;
-    const distance = threshold - level;
-    // Continuous 8 dB knee, then 2:1 below it. Never mute a quiet voice.
-    const cut = distance <= -4 ? 0 : distance < 4 ? (distance + 4) ** 2 / 16 : Math.min(18, distance);
     if (this.open || !this.enabled) {
       // The lookahead covers one detector tick and the full 3 ms opening ramp.
       if (this.goal !== 1) this.delta = (1 - this.gain) / (3 * tick);
@@ -122,6 +156,12 @@ class Expander {
       this.cursor = this.sum = this.filled = 0;
       return;
     }
+    // A brief spike must not lift the gain through the soft knee either.
+    // Keep the 2:1 curve for steady signals below a manual threshold.
+    const distance = threshold - level;
+    let cut = distance <= -4 ? 0 : distance < 4 ? (distance + 4) ** 2 / 16 : Math.min(18, distance);
+    if (model && (!speech || !sustained)) cut = 38;
+    else if (!sustained && (this.auto || distance <= 0)) cut = 18;
     // A moving average fades down over 220 ms even when the target varies
     // from frame to frame. An onset discards all preceding attenuation.
     const history = this.reductions;
@@ -134,13 +174,14 @@ class Expander {
     this.delta = (this.goal - this.gain) / tick;
   }
 
-  sample(x) {
+  sample(x, raw, vad) {
     const y = this.delay[this.position];
     this.delay[this.position] = x;
     if (++this.position === anticipation) this.position = 0;
+    this.rawEnergy += raw * raw;
     this.energy += x * x;
     if (++this.count === tick) {
-      this.detect(this.energy / tick);
+      this.detect(this.energy / tick, vad);
       this.count = this.energy = 0;
     }
     if (this.delta) {
@@ -158,7 +199,7 @@ class Expander {
     // Track typical strong syllables after denoising, before expansion.
     // Ignore quiet frames and cap each 40 ms adjustment to reject spikes.
     const level = db(this.detectedSum / 40);
-    if (level > -32 && level < -10) this.reference += level > this.reference ? 0.2 : -0.08;
+    if (this.open && level > -32 && level < -10) this.reference += level > this.reference ? 0.2 : -0.08;
     port.postMessage({
       rawDb: db(this.rawSum / this.meterCount),
       outDb: db(this.outSum / this.meterCount),
@@ -172,7 +213,10 @@ class Expander {
   clear() {
     this.delay.fill(0);
     this.open = false;
-    this.quiet = this.hold = this.power = this.energy = this.count = this.delta = 0;
+    this.recent.fill(0);
+    this.background = -48;
+    this.rawEnergy = 0;
+    this.hold = this.power = this.energy = this.count = this.delta = 0;
     this.detectedSum = this.rawSum = this.outSum = this.meterCount = 0;
     this.cursor = this.sum = this.filled = 0;
     this.gain = this.goal = 1;
@@ -267,6 +311,8 @@ class Limiter {
 
 class TxAudio extends AudioWorkletProcessor {
   hp = new HighPass();
+  dry = new Float32Array(dryDelay);
+  dryPosition = 0;
   limiter = new Limiter();
   expander = new Expander();
   gain = 0;
@@ -358,6 +404,7 @@ class TxAudio extends AudioWorkletProcessor {
 
   clear() {
     this.hp.z1 = this.hp.z2 = 0;
+    this.dry.fill(0);
     this.expander.clear();
     this.limiter.clear();
     this.denoiser?.reset();
@@ -384,18 +431,22 @@ class TxAudio extends AudioWorkletProcessor {
       if (this.drained) {
         this.drained = false;
         this.wet = Number(this.noise);
-        this.warmup = anticipation + lookahead + this.priming;
+        this.warmup = anticipation + lookahead + (this.priming || dryDelay);
       }
       const raw = input && Number.isFinite(input[i]) ? input[i] : 0;
       this.observe(raw);
-      let y = this.hp.sample(raw);
+      const filtered = this.hp.sample(raw);
+      let y = this.dry[this.dryPosition];
+      this.dry[this.dryPosition] = filtered;
+      if (++this.dryPosition === dryDelay) this.dryPosition = 0;
       if (this.noise || this.wet) {
-        const clean = this.denoiser.sample(y);
+        const clean = this.denoiser.sample(filtered);
         if (this.priming > 0) this.priming--;
         else this.wet = step(this.wet, Number(this.noise));
         y += this.wet * (clean - y);
       }
-      y = this.limiter.sample(this.expander.sample(y));
+      const vad = this.wet >= 0.5 ? this.denoiser.vad : -1;
+      y = this.limiter.sample(this.expander.sample(y, raw, vad));
       if (this.warmup > 0) this.warmup--;
       else this.gain = step(this.gain, Number(!this.muted));
       out[i] = y * this.gain;
