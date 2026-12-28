@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>IrSpeak</title>
+<script>
+/* Ir-APP 的服务器栏打开页面时带 ?theme=；没有就用本机存的，再没有跟系统。 */
+(()=>{const q=new URLSearchParams(location.search).get("theme");let k=null;try{k=localStorage.getItem("irspeak.theme")}catch{}
+const t=q||k||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t==="dark"?"dark":"light"})();
+</script>
+<style>
+/* 变量名和值取自 Ir 的 web/src/styles.css，正式实现时直接换成那一份。 */
+:root{
+  color-scheme:light;
+  --paper:oklch(.993 0 0);--ink:oklch(.22 0 0);--ink-2:oklch(.46 0 0);--ink-3:oklch(.6 0 0);--ink-4:oklch(.76 0 0);
+  --fill:oklch(.955 0 0);--fill-2:oklch(.92 0 0);--edge:oklch(0 0 0/.08);--on-ink:oklch(.99 0 0);
+  --picked:oklch(1 0 0);
+  --picked-shadow:inset 0 -.5px 0 oklch(0 0 0/.03),0 0 0 .5px oklch(0 0 0/.076),0 .5px 1px -.5px oklch(0 0 0/.16),0 1.25px 2.5px -1.25px oklch(0 0 0/.085),0 2.5px 5px -2.5px oklch(0 0 0/.048),0 4px 8px -4px oklch(0 0 0/.026);
+  --tray:oklch(.946 .002 260);--lift-soft:0 1px 2px oklch(0 0 0/.07),0 2.5px 7px -2px oklch(0 0 0/.06);
+  --glass:oklch(.995 0 0/.86);
+  --shadow-float:0 0 0 .5px oklch(0 0 0/.05),0 2px 6px oklch(0 0 0/.05),0 12px 32px oklch(0 0 0/.08);
+  --shadow-rest:0 0 0 .5px oklch(0 0 0/.09),0 1px 3px oklch(0 0 0/.05),0 6px 18px oklch(0 0 0/.055);
+  --run:oklch(.63 .17 150);--need:oklch(.78 .15 72);--err:oklch(.62 .21 27);
+  --dur:180ms;--fade:120ms;--ease:cubic-bezier(.25,.85,.35,1);
+  --dock-x:max(14px,env(safe-area-inset-left));--dock-b:max(14px,calc(env(safe-area-inset-bottom) + 6px));
+}
+[data-theme=dark]{
+  color-scheme:dark;
+  --paper:oklch(.18 0 0);--ink:oklch(.94 0 0);--ink-2:oklch(.78 0 0);--ink-3:oklch(.65 0 0);--ink-4:oklch(.53 0 0);
+  --fill:oklch(.235 0 0);--fill-2:oklch(.285 0 0);--edge:oklch(1 0 0/.09);--on-ink:oklch(.18 0 0);
+  --picked:oklch(.235 0 0);
+  --picked-shadow:inset 0 .5px 0 oklch(1 0 0/.12),inset 0 -.5px 0 oklch(0 0 0/.22),0 0 0 .5px oklch(1 0 0/.075),0 .5px 1px -.5px oklch(0 0 0/.65),0 1.25px 2.25px -1.25px oklch(0 0 0/.42),0 2.25px 4px -2.25px oklch(0 0 0/.22);
+  --tray:oklch(.148 0 0);--lift-soft:inset 0 .5px 0 oklch(1 0 0/.11),0 1.5px 4px oklch(0 0 0/.4);
+  --glass:oklch(.235 0 0/.86);
+  --shadow-float:0 0 0 .5px oklch(0 0 0/.4),0 2px 6px oklch(0 0 0/.25),0 12px 32px oklch(0 0 0/.35);
+  --shadow-rest:0 0 0 .5px oklch(1 0 0/.11),0 1px 3px oklch(0 0 0/.25),0 6px 18px oklch(0 0 0/.25);
+  --run:oklch(.72 .17 150);--need:oklch(.8 .14 72);--err:oklch(.67 .19 27);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--paper);color:var(--ink);font:14px/21px system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
+input{background:none;border:0;outline:0;min-width:0}
+:focus-visible{outline:2px solid var(--ink-3);outline-offset:1px}
+input:not([type=range]):focus-visible{outline:0}
+svg.i{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.sm{font-size:13px;line-height:18px}.xs{font-size:11.5px;line-height:16px}
+.num{font-variant-numeric:tabular-nums}
+.cut{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nobar{scrollbar-width:none}.nobar::-webkit-scrollbar{display:none}
+
+#app{display:grid;grid-template-columns:304px minmax(0,1fr);height:100dvh}
+
+/* 图标键：平时没有底，指到或打开时浮起（g-picked） */
+.key{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;color:var(--ink-2);flex:none;transition:transform var(--fade) var(--ease),color var(--fade)}
+.key:hover,.key[aria-expanded=true]{background:var(--picked);box-shadow:var(--picked-shadow);color:var(--ink)}
+.key:active,.solid:active{transform:scale(.96)}
+.key[aria-pressed=true]{color:var(--err)}
+.solid{height:36px;padding:0 18px;border-radius:12px;background:var(--ink);color:var(--on-ink);font-weight:500;flex:none;transition:transform var(--fade) var(--ease),opacity var(--fade)}
+.solid[disabled]{opacity:.3;cursor:default}
+
+/* 头像：说话时外圈随音量变宽 */
+.face{--lv:0;position:relative;display:block;border-radius:50%;flex:none;transition:opacity var(--dur)}
+.face svg{display:block;width:100%;height:100%;border-radius:50%}
+.face::after{content:"";position:absolute;inset:-2px;border-radius:50%;box-shadow:0 0 0 calc(1.5px + var(--lv)*3px) var(--run);opacity:0;transition:opacity 160ms}
+.face.on::after{opacity:1}
+.who .face::after{inset:-1.5px;box-shadow:0 0 0 calc(1px + var(--lv)*1.6px) var(--run)}
+.off>.face{opacity:.45}
+
+/* ── 频道树 ── */
+#side{position:relative;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--edge);user-select:none;-webkit-user-select:none}
+.head{display:flex;align-items:center;gap:8px;height:48px;padding:0 8px 0 16px;flex:none}
+.head b{font-size:15px;font-weight:600}
+.sig{display:inline-flex;align-items:baseline;gap:5px;padding:2px 7px;margin-left:-3px;border-radius:7px;color:var(--ink-3);font-size:11px;line-height:16px}
+.sig:hover,.sig[aria-expanded=true]{background:var(--picked);box-shadow:var(--picked-shadow)}
+.sig small{font-size:9px}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--run);flex:none}
+#tree{flex:1;min-height:0;overflow-y:auto;padding:2px 8px 16px}
+.cat{display:flex;align-items:center;gap:6px;width:100%;height:32px;padding:0 10px 0 8px;margin-top:12px;border-radius:9px;color:var(--ink-2);font-size:13px}
+.cat:first-child{margin-top:0}
+.cat:hover{color:var(--ink)}
+.cat .chev{transition:transform var(--dur) var(--ease);color:var(--ink-3)}
+.cat[aria-expanded=true] .chev{transform:rotate(90deg)}
+.stack{display:flex;margin-left:auto}
+.stack .face{width:18px;height:18px;margin-left:-5px;box-shadow:0 0 0 1.5px var(--paper)}
+.group{border-radius:11px;transition:box-shadow var(--fade)}
+.group.drop{box-shadow:inset 0 0 0 1.5px var(--ink-3)}
+.ch,.who{position:relative;isolation:isolate;display:flex;align-items:center;width:100%;border-radius:10px}
+.ch{gap:9px;height:36px;padding:0 10px 0 9px}
+.ch::before,.who::before{content:"";position:absolute;inset:1.5px 0;z-index:-1;border-radius:inherit}
+.ch:hover::before,.ch.sel::before,.who:hover::before,.who[aria-expanded=true]::before{background:var(--picked);box-shadow:var(--picked-shadow)}
+.ch .i{color:var(--ink-3)}
+.ch.mine .cut{font-weight:600}.ch.mine .i{color:var(--ink)}
+.ch .cnt{margin-left:auto;color:var(--ink-4);font-size:11.5px}
+.ch .full{color:var(--ink-2)}
+.ch input{flex:1;height:26px;padding:0 7px;margin-left:-7px;border-radius:7px;box-shadow:inset 0 0 0 1px var(--ink-4)}
+.tag{padding:0 5px;border-radius:5px;box-shadow:inset 0 0 0 1px var(--edge);color:var(--ink-3);font-size:11px;line-height:16px;flex:none}
+.who{gap:9px;height:32px;padding:0 10px 0 34px;color:var(--ink-2);touch-action:pan-y}
+.who .face{width:20px;height:20px}
+.who.me{color:var(--ink);font-weight:600}
+.who.speak{color:var(--ink)}
+.who .st{display:flex;gap:6px;margin-left:auto;color:var(--ink-3)}
+.who.lift{opacity:.35}
+.ghost{position:fixed;z-index:90;left:0;top:0;pointer-events:none;display:flex;align-items:center;gap:8px;height:34px;padding:0 13px 0 8px;border-radius:17px;background:var(--glass);box-shadow:var(--shadow-float);backdrop-filter:blur(22px) saturate(1.6);-webkit-backdrop-filter:blur(22px) saturate(1.6)}
+.ghost .face{width:22px;height:22px}
+
+.bad{display:flex;align-items:center;gap:4px;color:var(--err)}
+.who .st .bad{color:var(--err)}.who.off .st .bad{color:var(--ink-4)}
+/* 静音：头像右下角的红标 */
+.face .bdg{position:absolute;right:-4px;bottom:-4px;display:grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--err);color:#fff;box-shadow:0 0 0 2px var(--paper);z-index:1}
+.face .bdg svg{width:11px;height:11px;border-radius:0;stroke-width:2.4}
+/* 自己这一条 */
+#me{display:flex;align-items:center;gap:2px;height:60px;padding:0 8px;flex:none}
+#me .self{display:flex;align-items:center;gap:10px;flex:1;min-width:0;height:44px;padding:0 6px 0 8px;border-radius:11px}
+#me .self:hover,#me .self[aria-expanded=true]{background:var(--picked);box-shadow:var(--picked-shadow)}
+#me .face{width:32px;height:32px}
+#me .t{display:flex;flex-direction:column;min-width:0}
+#me .xs{color:var(--ink-3)}
+
+/* ── 房间 ── */
+#room{display:flex;flex-direction:column;min-width:0;min-height:0}
+.bar{display:flex;align-items:center;gap:10px;height:48px;padding:0 12px 0 24px;border-bottom:1px solid var(--edge);flex:none}
+.bar b{font-size:15px;font-weight:600}
+.facts{display:flex;align-items:center;gap:14px;height:30px;margin-left:auto;padding:0 10px;border-radius:9px;color:var(--ink-3);font-size:12px;white-space:nowrap;flex:none}
+.facts:hover,.facts[aria-expanded=true]{background:var(--picked);box-shadow:var(--picked-shadow);color:var(--ink-2)}
+.back{display:none}
+.col{width:100%;max-width:1160px;margin:0 auto;padding:0 28px}
+#tracks{flex:none;max-height:52%;overflow-y:auto;padding:10px 0 12px}
+#tracks.set{height:var(--th);max-height:calc(100% - 228px);min-height:82px}
+/* 上下分栏：一条细线，上下各 5px 都能抓；双击回到自动高度 */
+#split{position:relative;z-index:2;flex:none;height:1px;background:var(--edge);cursor:row-resize;touch-action:none;outline-offset:3px;transition:background var(--fade)}
+#split::before{content:"";position:absolute;inset:-5px 0}
+#split::after{content:"";position:absolute;left:50%;top:-1.5px;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--ink-4);opacity:0;transition:opacity var(--fade)}
+#split:hover,#split.on{background:var(--ink-4)}
+#split:hover::after,#split.on::after,#split:focus-visible::after{opacity:1}
+.scale{display:flex;justify-content:space-between;margin-left:172px;height:20px;color:var(--ink-4);font-size:11px;line-height:20px}
+.tr{display:grid;grid-template-columns:36px 116px minmax(0,1fr);gap:0 10px;align-items:center;position:relative;isolation:isolate;width:100%;height:52px;border-radius:12px}
+.tr::before{content:"";position:absolute;inset:1.5px -10px;z-index:-1;border-radius:12px}
+.tr:hover::before,.tr[aria-expanded=true]::before{background:var(--picked);box-shadow:var(--picked-shadow)}
+.tr .face{width:34px;height:34px}
+.tr .t{display:flex;flex-direction:column;min-width:0}
+.tr .n{font-weight:500;line-height:19px}
+.tr .s{display:flex;align-items:center;gap:5px;color:var(--ink-3)}
+.tr canvas{display:block;width:100%;height:32px;-webkit-mask-image:linear-gradient(90deg,transparent,#000 14%);mask-image:linear-gradient(90deg,transparent,#000 14%)}
+.tr.plain{grid-template-columns:36px minmax(0,1fr)}
+#log{flex:1;min-height:0;overflow-y:auto}
+#log .col{display:flex;flex-direction:column;justify-content:flex-end;min-height:100%;padding-top:20px;padding-bottom:16px}
+.ev{align-self:center;margin:9px 0;color:var(--ink-3);font-size:13px;line-height:18px}
+.ev em{font-style:normal;color:var(--ink-2)}
+.msg{display:grid;grid-template-columns:32px minmax(0,1fr);gap:0 12px;margin-top:14px}
+.msg .face{width:32px;height:32px;grid-row:span 9}
+.msg .n{color:var(--ink-2);font-size:13px;line-height:18px}
+.msg p,.own p{margin:2px 0 0;font-size:15px;line-height:23px;overflow-wrap:anywhere}
+.own{align-self:flex-end;max-width:72%;margin-top:14px}
+.own p{padding:6px 14px;border-radius:18px;background:var(--fill);margin-top:4px}
+.info{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 26px;margin:18px 0 0}
+.info dt{color:var(--ink-3)}.info dd{margin:0}
+.compose{flex:none;padding-bottom:18px}
+.box{display:flex;align-items:center;gap:8px;min-height:52px;padding:8px 8px 8px 20px;border-radius:26px;background:var(--picked);box-shadow:var(--shadow-rest)}
+.box input{flex:1;height:36px;font-size:15px}
+.box:focus-within{box-shadow:0 0 0 1px var(--ink-4),var(--shadow-rest)}
+.box input::placeholder{color:var(--ink-4)}
+.send{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--ink);color:var(--on-ink);flex:none;transition:opacity var(--fade),transform var(--fade)}
+.send[disabled]{opacity:.22;cursor:default}
+#enter{margin-top:26px;align-self:flex-start}
+#enter.box{width:300px}
+#enter .solid{height:40px;min-width:112px;text-align:center;border-radius:20px}
+#enter.box .solid{height:36px;min-width:0;border-radius:18px}
+[hidden]{display:none!important}
+.box.no input{animation:no .28s var(--ease)}
+@keyframes no{25%{transform:translateX(-5px)}60%{transform:translateX(4px)}}
+
+.norec{justify-self:end;color:var(--ink-4)}
+.recs{margin:12px -8px -6px}
+.recs .line{min-height:34px;padding:0 10px}.recs .line>span:first-child{width:auto}
+.recs .item .face{width:20px;height:20px}.recs .item .tick{margin-left:auto}
+/* 独立的麦克风键：单击开关，闭麦时按住临时开麦 */
+.row{display:flex;align-items:center;gap:10px}.row .box{flex:1;min-width:0}
+.talk{--lv:0;position:relative;display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:50%;background:var(--picked);box-shadow:var(--shadow-rest);color:var(--ink);touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:background var(--fade),color var(--fade),transform var(--dur) var(--ease)}
+.talk::after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:0 0 0 calc(1.5px + var(--lv)*4px) var(--run);opacity:0;transition:opacity 160ms}
+.talk.on::after{opacity:1}
+.talk:active{transform:scale(.95)}
+.talk.mute{background:var(--err);color:#fff}
+.talk.temp,.talk.temp:active{background:var(--run);color:#fff;transform:scale(1.1)}
+.talk.temp::after{inset:-2px;opacity:.45}
+
+/* ── 弹层 ── */
+#pop{position:fixed;z-index:80;width:272px;padding:14px;border-radius:16px;background:var(--glass);box-shadow:var(--shadow-float);backdrop-filter:blur(22px) saturate(1.6);-webkit-backdrop-filter:blur(22px) saturate(1.6);animation:pop var(--dur) var(--ease)}
+#pop.menu{width:auto;min-width:168px;padding:6px;border-radius:13px}
+#pop.wide{width:336px}
+@keyframes pop{from{opacity:0;transform:translateY(var(--from,-4px)) scale(.985)}}
+.item{display:flex;align-items:center;gap:9px;width:100%;height:32px;padding:0 10px;border-radius:8px;white-space:nowrap}
+.item .i{color:var(--ink-3)}
+.item:hover,.item:focus-visible{background:var(--picked);box-shadow:var(--picked-shadow)}
+.item.sure,.item.sure .i{color:var(--err)}
+.item .end{margin-left:auto;padding-left:22px;color:var(--ink-3);font-size:12px}
+.item .tick{width:15px;margin-left:8px}
+.card-h{display:flex;align-items:center;gap:12px}
+.card-h .face{width:44px;height:44px}
+.card-h .n{font-size:15px;font-weight:600}
+.line{display:flex;align-items:center;gap:12px;min-height:36px}
+.line>span:first-child{flex:none;width:58px;color:var(--ink-3);font-size:13px}
+.line>.v{margin-left:auto;width:42px;text-align:right;color:var(--ink-2);font-size:12px}
+.keys{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;margin-top:10px}
+.keys button{height:36px;border-radius:11px;text-align:center;font-size:13px}
+.keys button:hover{background:var(--picked);box-shadow:var(--picked-shadow)}
+.keys .solid,.keys .solid:hover{background:var(--ink);box-shadow:none;padding:0}
+.pills{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:var(--tray);margin-left:auto}
+.pills button{height:26px;padding:0 12px;border-radius:999px;color:var(--ink-2);font-size:13px}
+.pills [aria-checked=true]{background:var(--picked);box-shadow:var(--lift-soft);color:var(--ink)}
+.line select{appearance:none;-webkit-appearance:none;flex:1;min-width:0;height:32px;padding:0 10px;border:0;border-radius:9px;background:transparent;box-shadow:inset 0 0 0 1px var(--edge);text-overflow:ellipsis;font-size:13px;padding-right:28px;cursor:pointer}
+.sel-w{position:relative;display:flex;flex:1;min-width:0}.sel-w .i{position:absolute;right:9px;top:9px;color:var(--ink-3);transform:rotate(90deg);pointer-events:none}
+.line select option{background:var(--paper);color:var(--ink)}
+.rg{appearance:none;-webkit-appearance:none;flex:1;width:0;height:24px;margin:0;background:linear-gradient(var(--ink),var(--ink)) 0 50%/var(--p,50%) 4px no-repeat,linear-gradient(var(--fill-2),var(--fill-2)) 0 50%/100% 4px no-repeat;cursor:pointer}
+.rg::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:oklch(1 0 0);box-shadow:0 0 0 .5px oklch(0 0 0/.14),0 1px 4px oklch(0 0 0/.22)}
+.rg::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:#fff;box-shadow:0 0 0 .5px oklch(0 0 0/.14),0 1px 4px oklch(0 0 0/.22)}
+.gate{position:relative;display:flex;flex:1}
+.gate .rg{background:none;position:relative}
+.gate i{position:absolute;left:0;right:0;top:9px;height:6px;border-radius:3px;background:var(--fill-2);overflow:hidden}
+.gate i::before{content:"";position:absolute;inset:0;transform-origin:0 0;transform:scaleX(var(--m,0));background:var(--c,var(--ink-4))}
+.sw{position:relative;width:38px;height:22px;margin-left:auto;border-radius:11px;box-shadow:inset 0 0 0 1px var(--edge);background:var(--picked);transition:background var(--dur)}
+.sw::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:var(--ink-4);transition:transform var(--dur) var(--ease),background var(--dur)}
+.sw[aria-checked=true]{background:var(--ink)}
+.sw[aria-checked=true]::after{transform:translateX(16px);background:var(--on-ink)}
+
+/* ── 设置 ── */
+.nav{display:flex;align-items:center;gap:10px;width:100%;height:36px;padding:0 10px;border-radius:10px;font-size:15px;position:relative;isolation:isolate}
+.nav::before{content:"";position:absolute;inset:1.5px 0;z-index:-1;border-radius:inherit}
+.nav:hover::before,.nav.sel::before{background:var(--picked);box-shadow:var(--picked-shadow)}
+.crumb{display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap}
+.crumb span{color:var(--ink-3)}.crumb i{font-style:normal;color:var(--ink-4)}
+.pg{flex:1;min-height:0;overflow-y:auto;padding:6px 34px 40px}
+.pg>div{max-width:720px}
+.sec{padding:18px 0 14px;border-top:1px solid var(--edge)}
+.sec:first-child{border-top:0}
+.sec h2{display:flex;align-items:center;gap:10px;margin:0 0 6px;font-size:13px;line-height:20px;font-weight:600}
+.sr{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;font-size:15px}
+.sr>.v{margin-left:auto;display:flex;align-items:center;gap:12px;color:var(--ink-2);font-size:14px;min-width:0}
+.sr .sub{display:flex;gap:12px;color:var(--ink-3);font-size:12.5px;line-height:17px;white-space:nowrap}
+.sr .disc{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--picked);box-shadow:var(--picked-shadow);color:var(--ink-2);flex:none}
+.sr code{font:13px ui-monospace,"SF Mono",Menlo,monospace;color:var(--ink-2);user-select:all;-webkit-user-select:all}
+.add-r{color:var(--ink-3)}.add-r:hover{color:var(--ink)}
+.sr .fld{flex:1;height:36px;padding:0 12px;border-radius:10px;box-shadow:inset 0 0 0 1px var(--edge)}
+.sr .fld:focus{box-shadow:inset 0 0 0 1px var(--ink-4)}
+.act{height:30px;padding:0 11px;border-radius:9px;color:var(--ink-2);font-size:13px;white-space:nowrap}
+.act:hover{background:var(--picked);box-shadow:var(--picked-shadow);color:var(--ink)}
+.act.sure{color:var(--err)}
+.big{display:flex;align-items:baseline;gap:10px;margin:2px 0 12px}
+.big b{font-size:34px;line-height:40px;font-weight:300;letter-spacing:-.02em}
+.big span{color:var(--ink-3)}
+.cap{height:6px;border-radius:3px;background:var(--fill-2);overflow:hidden}
+.cap i{display:block;height:100%;width:100%;border-radius:3px;background:var(--ink);transform-origin:0 0;transition:transform .5s var(--ease)}
+#net{display:block;width:100%;height:44px;margin-top:12px;-webkit-mask-image:linear-gradient(90deg,transparent,#000 10%);mask-image:linear-gradient(90deg,transparent,#000 10%)}
+.stat{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--run);flex:none}
+.stat.no{background:var(--ink-4)}.stat.ask{background:var(--need)}
+.sw{flex:none}
+.pills{flex:none}
+
+/* ── 登录：表单居中，右上角一条小波形 ── */
+#login{position:fixed;inset:0;z-index:100;isolation:isolate;overflow:hidden auto;background:var(--paper);--b-shadow:0 0 0 .5px oklch(0 0 0/.1),0 1px 2px oklch(0 0 0/.06),0 4px 10px -3px oklch(0 0 0/.08)}
+[data-theme=dark] #login{--b-shadow:inset 0 .5px 0 oklch(1 0 0/.11),0 0 0 .5px oklch(1 0 0/.08),0 2px 6px oklch(0 0 0/.35)}
+.wave{position:fixed;z-index:2;top:max(28px,env(safe-area-inset-top));right:max(32px,9vw);display:flex;align-items:center;gap:3px;height:26px;color:var(--ink-4)}
+.wave[hidden]{display:none}
+.wave i{width:2.5px;border-radius:2px;background:currentColor;animation:sway 5s ease-in-out infinite alternate}
+@keyframes sway{from{transform:scaleY(.45)}to{transform:scaleY(1)}}
+@media (prefers-reduced-motion:reduce){.wave i{animation:none}}
+.brand{position:fixed;z-index:2;top:max(28px,env(safe-area-inset-top));left:max(32px,9vw);display:flex;align-items:center;gap:10px;font-size:18px;font-weight:600;letter-spacing:-.02em}
+.shell{min-height:100dvh;display:grid;justify-items:center;align-content:center;padding:96px 24px 120px}
+.lc{width:100%;max-width:320px;min-height:290px;font-size:15px}
+.lc>*{animation:enter .2s cubic-bezier(0,0,.2,1)}
+@keyframes enter{from{opacity:0;transform:translateY(4px)}}
+.tabs{display:flex;gap:18px;align-items:center;min-height:60px;margin-bottom:26px}
+.tabs button{border-radius:6px;font-size:26px;font-weight:650;line-height:1.35;letter-spacing:-.015em;white-space:nowrap;color:var(--ink-3);opacity:.6;transition:color .18s,opacity .18s}
+.tabs button:hover,.tabs button[aria-selected=true]{opacity:1}
+.tabs button[aria-selected=true]{color:var(--ink)}
+.lc form{display:flex;flex-direction:column;gap:10px}
+.lc input{height:46px;padding:0 14px;font-size:16px;border-radius:14px;box-shadow:inset 0 0 0 1px var(--edge);transition:box-shadow .15s}
+.lc input:focus{box-shadow:inset 0 0 0 1px var(--ink-4)}
+.lc input::placeholder{color:var(--ink-3)}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:46px;border-radius:14px;background:var(--picked);box-shadow:var(--b-shadow);font-weight:600;transition:translate .15s}
+.btn:hover{translate:0 -1px}.btn:active{translate:0}
+.ghost-b{display:block;height:40px;padding:0 8px;margin-left:-8px;border-radius:10px;color:var(--ink-3)}
+.ghost-b:hover{color:var(--ink)}
+.lmsg{min-height:20px;margin-top:10px;color:var(--err);font-size:13px}
+.ask-h{display:flex;align-items:center;gap:14px;margin-bottom:26px}
+.ask-h svg{width:48px;height:48px;flex:none}
+.ask-h b{display:block;color:var(--ink);font-size:17px;font-weight:600;line-height:1.3}.ask-h span span{color:var(--ink-3);font-size:13px}
+.give{display:flex;align-items:center;gap:12px;margin:0 0 26px}
+.give .face{width:36px;height:36px}.give span span{display:block;color:var(--ink-3);font-size:13px;line-height:18px}
+
+/* 等待：按钮里的小波形 */
+.bars{display:flex;align-items:center;gap:3px;height:18px}
+.bars i{width:2.5px;height:16px;border-radius:2px;background:currentColor;animation:bars 1.1s ease-in-out infinite}
+@keyframes bars{0%,100%{transform:scaleY(.3)}45%{transform:scaleY(1)}}
+
+.only-phone{display:none}
+
+/* ── 竖屏（同 Ir 的 PHONE）：树一页、房间一页，底栏常驻 ── */
+@media (max-width:519px),(max-width:767px) and (max-aspect-ratio:4/5){
+  #app{display:block;position:relative;overflow:hidden}
+  #side,#room{position:absolute;inset:0;border:0;background:var(--paper);transition:transform 280ms var(--ease)}
+  #room{transform:translateX(100%);visibility:hidden;transition:transform 280ms var(--ease),visibility 0s 280ms}
+  #app.in #room{transform:none;visibility:visible;transition:transform 280ms var(--ease)}
+  #app.in #side{transform:translateX(-24%)}
+  .only-phone{display:grid}.not-phone{display:none!important}
+  /* 通话页像打电话：声轨占满，底下一排大键；聊天是另一页 */
+  #split{display:none}
+  [data-pane=call] #tracks,[data-pane=call] #tracks.set{flex:1;height:auto;max-height:none}
+  [data-pane=call] :is(#log,.compose),[data-pane=chat] :is(#tracks,.calls){display:none}
+  .calls{display:block;flex:none;padding:0 var(--dock-x) max(18px,calc(env(safe-area-inset-bottom) + 10px));touch-action:none}
+  .peek{display:flex;align-items:center;gap:10px;width:100%;height:44px;padding:0 14px 0 9px;margin-bottom:18px;border-radius:22px;background:var(--picked);box-shadow:var(--shadow-rest);font-size:14px;animation:pop var(--dur) var(--ease)}
+  .peek .face{width:26px;height:26px}.peek b{font-weight:500;flex:none}.peek .cut{color:var(--ink-2)}
+  .cr{display:grid;grid-template-columns:repeat(4,1fr);justify-items:center}
+  .ck{display:grid;justify-items:center;gap:7px;color:var(--ink-3);font-size:12px;line-height:16px}
+  .cd{position:relative;display:grid;place-items:center;width:60px;height:60px;border-radius:50%;background:var(--picked);box-shadow:var(--shadow-rest);color:var(--ink);transition:transform var(--fade) var(--ease)}
+  .ck:active .cd{transform:scale(.94)}
+  .ck .talk{width:60px;height:60px}
+  .cd.red{background:var(--err);color:#fff}
+  .cd u{position:absolute;right:-2px;top:-2px;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--err);color:#fff;font-size:12px;line-height:20px;text-align:center;text-decoration:none;box-shadow:0 0 0 2px var(--paper)}
+  .live{display:flex;align-items:center;height:40px;padding:0 10px 0 14px;border-radius:12px}
+  .live .face{width:26px;height:26px;margin-left:-5px;box-shadow:0 0 0 2px var(--paper)}
+  .pg{padding:0 18px 40px}.nav{height:46px}
+  .sr{flex-wrap:wrap;padding:4px 0}.crumb{margin-left:4px}
+  .brand{left:24px;top:max(20px,env(safe-area-inset-top))}
+  .wave{right:24px;top:max(20px,env(safe-area-inset-top))}
+  .tabs{margin-bottom:14px}
+  .head{height:52px;padding:0 10px 0 18px}
+  .key{width:40px;height:40px}
+  #tree{padding:2px 10px 96px}
+  .cat{height:40px}.ch{height:44px}.who{height:40px;padding-left:36px}.who .face{width:24px;height:24px}
+  #me{position:absolute;left:var(--dock-x);right:var(--dock-x);bottom:var(--dock-b);height:52px;padding:0 6px 0 4px;border-radius:20px;background:var(--glass);box-shadow:var(--shadow-float);backdrop-filter:blur(22px) saturate(1.6);-webkit-backdrop-filter:blur(22px) saturate(1.6)}
+  #me .face{width:30px;height:30px}
+  .bar{height:52px;padding:0 6px 0 6px;gap:2px}
+  .bar b{margin-left:2px}.bar .chi{display:none}
+  .back{display:grid}
+  .facts{gap:10px;padding:0 8px;margin-left:4px}.facts span:not(:last-child){display:none}
+  .bar .sp{flex:1}
+  .col{padding:0 20px 0 14px}
+  #tracks{max-height:50%}
+  #split::before{inset:-12px 0}#split::after{opacity:1}
+  .scale{margin-left:44px;height:16px;line-height:16px}
+  .tr{grid-template-columns:34px minmax(0,1fr);height:62px;gap:0 10px}
+  .tr::before{inset:1.5px -8px}
+  .tr .t{flex-direction:row;align-items:baseline;gap:8px;align-self:end}
+  .tr .face{grid-row:1/3}
+  .tr canvas{height:26px;align-self:start}
+  .tr.plain{height:52px}.tr.plain .face{grid-row:1}.tr.plain .t{align-self:center}
+  .compose{padding:0 var(--dock-x) var(--dock-b)}
+  .own{max-width:84%}
+  #enter,#enter.box{width:100%;margin-top:auto}#enter:not(.box) .solid{width:100%;height:52px;border-radius:26px}
+  #pop:not(.menu){left:12px!important;right:12px;width:auto}
+  .item{height:40px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side" aria-label="频道">
+    <div class="head">
+      <svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M19 18h6v28h-6z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.500 0-6.200-1.500-7.300-4.300" transform="translate(0 -1.500)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>
+      <b>IrSpeak</b>
+      <button class="sig num" id="sig" aria-label="线路"></button>
+      <span style="flex:1"></span>
+      <button class="key" id="gear" data-do="set" aria-label="服务器设置" title="服务器设置"></button>
+      <button class="key" id="add" aria-label="新建" title="新建"></button>
+    </div>
+    <div id="tree" class="nobar" role="tree" aria-label="频道树"></div>
+    <div id="me"></div>
+  </aside>
+  <main id="room"></main>
+</div>
+<section id="login" aria-label="登录" hidden>
+  <div class="wave" id="wave" aria-hidden="true"></div>
+  <div class="brand" id="brand"></div>
+  <div class="shell"><div class="lc" id="lc"></div></div>
+</section>
+<script>
+const ICON={"mic":"<path d=\"M12 19v3\"/><path d=\"M19 10v2a7 7 0 0 1-14 0v-2\"/><rect x=\"9\" y=\"2\" width=\"6\" height=\"13\" rx=\"3\"/>","mic-off":"<path d=\"M12 19v3\"/><path d=\"M15 9.34V5a3 3 0 0 0-5.68-1.33\"/><path d=\"M16.95 16.95A7 7 0 0 1 5 12v-2\"/><path d=\"M18.89 13.23A7 7 0 0 0 19 12v-2\"/><path d=\"m2 2 20 20\"/><path d=\"M9 9v3a3 3 0 0 0 5.12 2.12\"/>","headphones":"<path d=\"M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3\"/>","headphone-off":"<path d=\"M21 14h-1.343\"/><path d=\"M9.128 3.47A9 9 0 0 1 21 12v3.343\"/><path d=\"m2 2 20 20\"/><path d=\"M20.414 20.414A2 2 0 0 1 19 21h-1a2 2 0 0 1-2-2v-3\"/><path d=\"M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 2.636-6.364\"/>","log-out":"<path d=\"m16 17 5-5-5-5\"/><path d=\"M21 12H9\"/><path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"/>","volume-2":"<path d=\"M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z\"/><path d=\"M16 9a5 5 0 0 1 0 6\"/><path d=\"M19.364 18.364a9 9 0 0 0 0-12.728\"/>","volume-x":"<path d=\"M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z\"/><path d=\"m16.5 14.5 5-5\"/><path d=\"m16.5 9.5 5 5\"/>","lock":"<rect width=\"18\" height=\"11\" x=\"3\" y=\"11\" rx=\"2\" ry=\"2\"/><path d=\"M7 11V7a5 5 0 0 1 10 0v4\"/>","moon":"<path d=\"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401\"/>","plus":"<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>","chevron-right":"<path d=\"m9 18 6-6-6-6\"/>","chevron-left":"<path d=\"m15 18-6-6 6-6\"/>","arrow-up":"<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>","settings-2":"<path d=\"M14 17H5\"/><path d=\"M19 7h-9\"/><circle cx=\"17\" cy=\"17\" r=\"3\"/><circle cx=\"7\" cy=\"7\" r=\"3\"/>","pencil":"<path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/><path d=\"m15 5 4 4\"/>","trash":"<path d=\"M10 11v6\"/><path d=\"M14 11v6\"/><path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/><path d=\"M3 6h18\"/><path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/>","folder-plus":"<path d=\"M12 10v6\"/><path d=\"M9 13h6\"/><path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>","message-square-plus":"<path d=\"M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z\"/><path d=\"M12 8v6\"/><path d=\"M9 11h6\"/>","check":"<path d=\"M20 6 9 17l-5-5\"/>","log-in":"<path d=\"m10 17 5-5-5-5\"/><path d=\"M15 12H3\"/><path d=\"M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4\"/>","settings":"<path d=\"M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>","message-circle":"<path d=\"M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719\"/>","phone-off":"<path d=\"M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272\"/><path d=\"M22 2 2 22\"/><path d=\"M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473\"/>","link":"<path d=\"M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71\"/><path d=\"M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71\"/>","gauge":"<path d=\"m12 14 4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/>","bot":"<path d=\"M12 8V4H8\"/><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"/><path d=\"M2 14h2\"/><path d=\"M20 14h2\"/><path d=\"M15 13v2\"/><path d=\"M9 13v2\"/>","user-plus":"<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><line x1=\"19\" x2=\"19\" y1=\"8\" y2=\"14\"/><line x1=\"22\" x2=\"16\" y1=\"11\" y2=\"11\"/>","server":"<rect width=\"20\" height=\"8\" x=\"2\" y=\"2\" rx=\"2\" ry=\"2\"/><rect width=\"20\" height=\"8\" x=\"2\" y=\"14\" rx=\"2\" ry=\"2\"/><line x1=\"6\" x2=\"6.01\" y1=\"6\" y2=\"6\"/><line x1=\"6\" x2=\"6.01\" y1=\"18\" y2=\"18\"/>"};
+const ic=(n,s=16)=>`<svg class="i" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const phone=()=>matchMedia("(max-width:519px),(max-width:767px) and (max-aspect-ratio:4/5)").matches;
+
+/* ── 示例数据 ── */
+const cats=[{id:"top",name:""},{id:"play",name:"开黑"},{id:"work",name:"干活"},{id:"rest",name:"其他"}];
+let chans=[
+  {id:"hall",cat:"top",name:"大厅",max:30,kbps:32,line:"hk",desc:"进来先到这里"},
+  {id:"one",cat:"play",name:"一队",max:8,kbps:40,line:"hk",desc:"五排优先，缺人从大厅拉"},
+  {id:"two",cat:"play",name:"二队",max:8,kbps:40,line:"hk",desc:""},
+  {id:"lock",cat:"play",name:"内战房",max:10,kbps:40,line:"yk",lock:true,desc:"开打前十分钟发密码"},
+  {id:"dev",cat:"work",name:"IrSpeak 联调",max:12,kbps:40,line:"hk",desc:"测延迟、断线重连、换线路"},
+  {id:"quiet",cat:"work",name:"自习室",max:12,kbps:32,line:"hk",desc:"进房自动静音"},
+  {id:"afk",cat:"rest",name:"挂机",max:30,kbps:32,line:"hk",afk:true,desc:"十五分钟没动静移到这里"},
+];
+const ME="kumo";
+let people=[
+  {id:"kumo",name:"kumo",ch:"one",ms:38,ir:"Kumo-2"},
+  {id:"beichuan",name:"北川",ch:"one",ms:41},
+  {id:"lizi",name:"栗子",ch:"one",ms:36,vol:140},
+  {id:"ache",name:"阿澈",ch:"one",ms:52,mic:false},
+  {id:"lumen",name:"Lumen",ch:"one",ms:87,ir:"Winsov8-2"},
+  {id:"shiqi",name:"十七",ch:"hall",ms:44},
+  {id:"mori",name:"Mori",ch:"hall",ms:63,mic:false},
+  {id:"kestrel",name:"Kestrel",ch:"dev",ms:29,ir:"otae"},
+  {id:"nanzhi",name:"南枝",ch:"dev",ms:47},
+  {id:"you",name:"柚",ch:"dev",ms:71,snd:false,mic:false},
+  {id:"xiaoman",name:"小满",ch:"afk",ms:55,mic:false,away:true},
+].map(p=>({mic:true,snd:true,vol:100,lv:0,cells:[],...p}));
+const lines=[{id:"hk",name:"香港",ms:38,loss:"0%"},{id:"yk",name:"横滨",ms:64,loss:"0.2%"},{id:"sf",name:"横滨经 starfx",ms:71,loss:"0%"}];
+const logs={
+  one:[["ev","beichuan","从","大厅"],["m","beichuan","线路换到香港了，延迟降了一大截"],["m","lizi","我这边 36，之前一百多"],["m",ME,"那就定香港，人齐了开"],["ev","lumen","从","IrSpeak 联调"],["m","ache","等我两分钟，拿个水，先闭麦"]],
+  hall:[["ev","shiqi","进来了"],["m","shiqi","一队还有位置吗"]],
+};
+const set={mic:"MacBook Pro 麦克风",out:"AirPods Pro",ns:"强",gate:38,agc:true,ptt:"自动"};
+let view="one",line="hk",fold=new Set(),naming=null,holding=false;
+/* 服务器设置（示例数据） */
+let cap=32;const eff=c=>Math.min(c.kbps,cap);lines.forEach(l=>l.on=true);
+let irs=[{id:"Kumo-2",url:"ir.kumo.ltd",st:"on",ms:64,sync:"2 分钟前",groups:[["IrSpeak",4,true],["Iridium",9,true],["KDJ",3,false]]},
+  {id:"otae",url:"otae.example.com",st:"off",sync:"昨天 23:10",groups:[["otae 的群",5,true]]}];
+let ttl="5 分钟",agentOn=true,guestOn=true;
+const agents=[{name:"Codex",node:"starfx",mode:"native",interrupt:true}];
+let invites=[{ch:"one",code:"7Q2KMD",end:"6 天后失效",used:2},{ch:"hall",code:"M4XW9P",end:"今晚失效",used:0}];
+let mode="talk",setP="ir",pane="call",guest=null,adding=false;
+const seen={one:2};
+const unread=id=>(logs[id]||[]).slice(seen[id]||0).filter(m=>m[0]==="m"&&m[1]!==ME);
+const P=id=>people.find(p=>p.id===id),C=id=>chans.find(c=>c.id===id),me=()=>P(ME),L=id=>lines.find(l=>l.id===id);
+const inCh=id=>people.filter(p=>p.ch===id);
+
+/* 声轨记录写在频道上：{on, except}，on 是对所有人（含以后进来的）的设定，except 是例外的人 */
+chans.forEach(c=>c.trail={on:true,except:[]});
+const rec=(c,id)=>c.trail.on!==c.trail.except.includes(id);
+function setRec(c,id){
+  const t=c.trail;let word,who="";
+  if(id){t.except=t.except.includes(id)?t.except.filter(x=>x!==id):[...t.except,id];word=rec(c,id)?"开启了":"关闭了";who=P(id).name}
+  else{t.on=!t.on;t.except=[];word=t.on?"开启了":"关闭了"}
+  for(const p of inCh(c.id))if(!rec(c,p.id)||p.id===id)p.cells=[];
+  const l=logs[c.id]??=[],z=l[l.length-1];
+  if(z&&z[4]==="rec"&&z[1]===ME&&z[3]===who&&z[2]!==word)l.pop();else l.push(["ev",ME,word,who,"rec"]);
+}
+
+/* ── 头像：和 Ir 的 pattern.tsx 同一算法，同一个人在两边是同一张脸 ── */
+const PAIRS=[["#f47b20","#2f6fe0"],["#e5484d","#f5d90a"],["#30a46c","#0b7285"],["#8e4ec6","#f76b15"],["#0091ff","#ffc53d"],["#d6409f","#3e63dd"],["#12a594","#e93d82"],["#5b5bd6","#46a758"]];
+const faces={};
+function face(id){
+  const seed=P(id)?.seed||id;
+  if(!faces[seed]){let h=0x811c9dc5;for(const c of seed)h=Math.imul(h^c.charCodeAt(0),0x01000193);h>>>=0;
+    const[a,b]=PAIRS[h%8];let r="";
+    for(let y=0;y<5;y++)for(let x=0;x<3;x++){h=Math.imul(h^(h>>>15),0x2c1b3c6d)>>>0;if(h&1){r+=`<rect x="${x}" y="${y}" width="1" height="1"/>`;if(x<2)r+=`<rect x="${4-x}" y="${y}" width="1" height="1"/>`}}
+    faces[seed]=`<svg viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="5" height="5" fill="${b}"/><g fill="${a}">${r}</g></svg>`}
+  return `<span class="face" data-face="${id}">${faces[seed]}</span>`;
+}
+const marks=p=>(p.hush?ic("volume-x",14):"")+(p.mic?"":`<span class="bad">${ic("mic-off",14)}</span>`)+(p.snd?"":`<span class="bad">${ic("headphone-off",14)}</span>`);
+const badge=p=>p.mic&&p.snd?"":`<span class="bdg">${ic(p.snd?"mic-off":"headphone-off",11)}</span>`;
+const bface=p=>face(p.id).replace(/<\/span>$/,badge(p)+"</span>");
+
+/* ── 树 ── */
+function drawTree(){
+  $("#gear").hidden=!!guest;$("#add").hidden=!!guest||mode==="set";$("#gear").setAttribute("aria-expanded",mode==="set");
+  if(mode==="set")return drawNav();
+  const box=$("#tree"),was=new Map($$("[data-k]",box).map(e=>[e.dataset.k,e.getBoundingClientRect().top]));
+  let h="";
+  for(const c of cats){
+    const shut=fold.has(c.id),list=chans.filter(x=>x.cat===c.id&&(!guest||x.id===guest));if(guest&&!list.length)continue;
+    if(c.name){const all=list.flatMap(x=>inCh(x.id));
+      h+=`<button class="cat" data-k="c:${c.id}" data-cat="${c.id}" role="treeitem" aria-expanded="${!shut}"><span class="chev">${ic("chevron-right",14)}</span><span class="cut">${esc(c.name)}</span>${shut&&all.length?`<span class="stack">${all.slice(0,5).map(p=>face(p.id)).join("")}</span>`:""}</button>`}
+    if(shut)continue;
+    for(const x of list){
+      const n=inCh(x.id),mine=me().ch===x.id,i=x.lock?"lock":x.afk?"moon":"volume-2";
+      h+=`<div class="group" data-drop="${x.id}">`;
+      h+=naming===x.id?`<div class="ch sel" data-k="h:${x.id}">${ic(i)}<input id="naming" value="${esc(x.name)}" aria-label="频道名" maxlength="24"></div>`
+       :`<button class="ch${view===x.id?" sel":""}${mine?" mine":""}" data-k="h:${x.id}" data-ch="${x.id}" role="treeitem" aria-selected="${view===x.id}">${ic(i)}<span class="cut">${esc(x.name)}</span>${x.line!=="hk"?`<span class="tag">${L(x.line).name}</span>`:""}<span class="cnt num${n.length>=x.max?" full":""}">${n.length?`${n.length}/${x.max}`:""}</span></button>`;
+      for(const p of n)h+=`<button class="who${p.id===ME?" me":""}${p.away?" off":""}" data-k="p:${p.id}" data-who="${p.id}" role="treeitem">${face(p.id)}<span class="cut">${esc(p.name)}</span><span class="st">${marks(p)}</span></button>`;
+      h+=`</div>`;
+    }
+  }
+  const y=box.scrollTop;box.innerHTML=h;box.scrollTop=y;
+  if(was.size)for(const e of $$("[data-k]",box)){const o=was.get(e.dataset.k),d=o===undefined?0:o-e.getBoundingClientRect().top;
+    if(o===undefined)e.animate([{opacity:0},{opacity:1}],{duration:180});
+    else if(Math.abs(d)>1)e.animate([{transform:`translateY(${d}px)`},{transform:"none"}],{duration:220,easing:"cubic-bezier(.25,.85,.35,1)"})}
+  const n=$("#naming");if(n){n.focus();n.select();
+    let done=false;const end=ok=>{if(done)return;done=true;const c=C(naming);if(ok&&n.value.trim())c.name=n.value.trim();naming=null;draw()};
+    n.onblur=()=>end(true);n.onkeydown=e=>{if(e.isComposing)return;if(e.key==="Enter")end(true);if(e.key==="Escape")end(false);e.stopPropagation()}}
+  faceEls=null;
+}
+
+/* ── 自己 ── */
+function drawMe(){
+  const m=me(),c=C(m.ch);
+  $("#sig").innerHTML=`${L(line).ms}<small>ms</small><span class="dot"></span>`;
+  $("#me").innerHTML=`<button class="self" ${mode==="set"?`data-do="set" aria-label="返回频道"`:`id="self" aria-label="声音设置"`}>${face(ME)}<span class="t"><span class="cut" style="font-weight:500;line-height:18px">${esc(m.name)}</span><span class="xs cut">${mode==="set"?"返回频道":c?esc(c.name):"未进房"}</span></span></button>`
+   +(c?micKeys()+`<button class="key" data-do="leave" aria-label="离开" data-tip="离开">${ic("log-out",17)}</button>`
+      :`<button class="key" data-do="audio" aria-label="声音设置">${ic("settings-2",17)}</button>`);
+  faceEls=null;
+}
+const micKeys=()=>{const m=me();return `<button class="key" data-do="mic" aria-label="${m.mic?"静音":"取消静音"}" aria-pressed="${!m.mic}" title="${m.mic?"静音":"取消静音"} M">${ic(m.mic?"mic":"mic-off",17)}</button>${sndKey()}`};
+const sndKey=()=>{const m=me();return `<button class="key" data-do="snd" aria-label="${m.snd?"关闭声音":"打开声音"}" aria-pressed="${!m.snd}" title="${m.snd?"关闭声音":"打开声音"} D">${ic(m.snd?"headphones":"headphone-off",17)}</button>`};
+
+/* ── 房间 ── */
+const sub=p=>!p.snd?`<span class="bad">听不到</span>`:!p.mic?`<span class="bad">静音</span>`:p.hush?`${ic("volume-x",12)}已屏蔽`:`<span class="num">${p.id===ME?L(line).ms:p.ms} ms</span>${p.vol!==100?`<span class="num" style="display:flex;align-items:center;gap:2px" title="音量 ${p.vol}%">${ic("volume-2",12)}${p.vol}</span>`:""}`;
+const talkKey=(id="talk")=>{const m=me();return `<button id="${id}" type="button" class="talk ${m.temp?"temp":m.mic?"":"mute"}" aria-label="${m.mic?"闭麦":"开麦"}" aria-pressed="${m.mic}" title="${m.mic?"闭麦 M":"开麦 M，按住临时开麦"}">${ic(m.mic?"mic":"mic-off",21)}</button>`};
+/* 只更新和麦克风有关的几处，不重画输入框和正按着的键 */
+function patch(){
+  drawTree();drawMe();
+  const m=me(),row=$(`#tracks [data-who="${ME}"]`);
+  if(row){$(".s",row).innerHTML=sub(m);$(".bdg",row)?.remove();$(".face",row).insertAdjacentHTML("beforeend",badge(m))}
+  for(const k of $$(".talk")){const t=document.createElement("div");t.innerHTML=talkKey();const n=t.firstChild;k.className=n.className;k.innerHTML=n.innerHTML;for(const a of["aria-label","aria-pressed","title"])k.setAttribute(a,n.getAttribute(a));k._on=null}
+  const h=$("#room .calls [data-do=snd]");if(h)h.outerHTML=sndCall();
+}
+const facts=c=>[["人数",`${inCh(c.id).length} / ${c.max}`],["音质",`Opus ${eff(c)} kbps`],["线路",L(c.line).name],...(c.lock?[["进入","需要密码"]]:[]),...(c.desc?[["说明",c.desc]]:[])];
+const trailWord=c=>{const n=inCh(c.id).filter(p=>!rec(c,p.id)).length;return n&&c.trail.on?`${n} 人不记录`:c.trail.on?"记录":"不记录"};
+const info=(c,all)=>`<dl class="info sm">${[...facts(c),...(all?[["声轨",trailWord(c)]]:[])].map(([k,v])=>`<dt>${k}</dt><dd class="num">${esc(v)}</dd>`).join("")}</dl>`;
+const sndCall=()=>{const m=me();return `<button class="ck" data-do="snd" aria-pressed="${!m.snd}"><span class="cd${m.snd?"":" red"}">${ic(m.snd?"headphones":"headphone-off",24)}</span>${m.snd?"声音":"听不到"}</button>`};
+/* 手机通话页底下的一排键：聊天、声音、麦克风、离开；有没看的消息时，上面露出最新一条 */
+const calls=()=>{const u=unread(view),z=u[u.length-1];return `<div class="calls only-phone">${z?`<button class="peek" data-do="chat">${face(z[1])}<b>${esc(P(z[1]).name)}</b><span class="cut">${esc(z[2])}</span></button>`:""}
+  <div class="cr"><button class="ck" data-do="chat"><span class="cd">${ic("message-circle",24)}${u.length?`<u class="num">${u.length}</u>`:""}</span>聊天</button>${sndCall()}<div class="ck">${talkKey("talk2")}<span>麦克风</span></div><button class="ck" data-do="leave"><span class="cd red">${ic("phone-off",24)}</span>离开</button></div></div>`};
+let draft="",th=0;try{th=+localStorage.getItem("irspeak.split")||0}catch{}
+/* 分栏高度：0 是自动（按人数，最多一半） */
+function split(v){
+  const t=$("#tracks"),l=$("#log"),low=l.scrollHeight-l.scrollTop-l.clientHeight<4;
+  th=v?Math.round(Math.min(Math.max(82,v),$("#room").clientHeight-228)):0;
+  t.classList.toggle("set",!!th);t.style.setProperty("--th",th+"px");if(low)l.scrollTop=1e6;
+  try{localStorage.setItem("irspeak.split",th)}catch{}
+}
+function drawRoom(){
+  if(mode==="set")return drawSet();
+  const c=C(view),mine=me().ch===view,ps=inCh(view);
+  let h=`<div class="bar"><button class="key back" data-do="back" aria-label="返回">${ic("chevron-left",20)}</button><span class="chi" style="color:var(--ink-2)">${ic(c.lock?"lock":c.afk?"moon":"volume-2",18)}</span><b class="cut">${esc(c.name)}</b>
+   <button class="facts num"${mine?"":" hidden"} id="facts" aria-label="频道信息"><span>${L(c.line).name}</span><span>${eff(c)} kbps</span><span>${ps.length}/${c.max}</span></button><span class="sp only-phone"></span>${mine&&pane==="chat"?`<button class="live only-phone" data-do="call" aria-label="回到通话">${ps.slice(0,5).map(p=>face(p.id)).join("")}</button>`:""}</div>`;
+  if(mine)$("#room").dataset.pane=pane;else delete $("#room").dataset.pane;
+  if(mine&&(pane==="chat"||!phone()))seen[view]=(logs[view]||[]).length;
+  if(mine){
+    h+=`<div id="tracks" class="nobar${th?" set":""}" style="--th:${th}px"><div class="col"><div class="scale num"${ps.some(p=>rec(c,p.id))?"":" hidden"}><span id="ago"></span><span>现在</span></div>${ps.map(p=>`<button class="tr${p.away?" off":""}" data-who="${p.id}">${bface(p)}<span class="t"><span class="n cut">${esc(p.name)}</span><span class="s xs">${sub(p)}</span></span>${rec(c,p.id)?`<canvas data-cv="${p.id}"></canvas>`:`<span class="norec xs">不记录</span>`}</button>`).join("")}</div></div>
+     <div id="split" role="separator" aria-orientation="horizontal" aria-label="声轨与聊天的分界" tabindex="0"></div>
+     <div id="log" class="nobar"><div class="col">${(logs[view]||[]).map(msg).join("")}</div></div>
+     <div class="compose col row"><form class="box" id="say"><input id="txt" placeholder="发到 ${esc(c.name)}" aria-label="消息" autocomplete="off" value="${esc(draft)}"><button class="send" aria-label="发送" ${draft.trim()?"":"disabled"}>${ic("arrow-up",18)}</button></form>${talkKey()}</div>${calls()}`;
+  }else{
+    const full=ps.length>=c.max;
+    h+=`<div id="log" class="nobar"><div class="col" style="justify-content:flex-start;padding-top:14px">${ps.map(p=>`<button class="tr plain${p.away?" off":""}" data-who="${p.id}">${bface(p)}<span class="t"><span class="n cut">${esc(p.name)}</span>${p.mic&&p.snd?"":`<span class="s xs">${sub(p)}</span>`}</span></button>`).join("")}${info(c,1)}<form id="enter" class="${c.lock?"box":""}">${c.lock?`<input id="pw" type="password" placeholder="密码" aria-label="密码" autocomplete="off">`:""}<button class="solid" ${full?"disabled":""}>${full?"已满":"加入"}</button></form></div></div>`;
+  }
+  $("#room").innerHTML=h;
+  const lg=$("#log");if(mine)lg.scrollTop=1e6;
+  faceEls=null;fit();
+}
+function msg(m,i,a){
+  const p=P(m[1]);
+  if(m[4]==="rec")return `<div class="ev"><em>${esc(p.name)}</em> ${m[2]}${m[3]?` ${m[3]===p.name?"自己":`<em>${esc(m[3])}</em>`} 的`:""}声轨记录</div>`;
+  if(m[0]==="ev")return `<div class="ev"><em>${esc(p.name)}</em> ${m[2]}${m[3]?` <em>${esc(m[3])}</em>${m[2]==="从"?" 进入":""}`:""}</div>`;
+  if(m[1]===ME)return `<div class="own"><p>${esc(m[2])}</p></div>`;
+  const run=i&&a[i-1][0]==="m"&&a[i-1][1]===m[1];
+  return run?`<div class="msg" style="margin-top:0"><span></span><p>${esc(m[2])}</p></div>`:`<div class="msg">${face(m[1])}<span class="n">${esc(p.name)}</span><p>${esc(m[2])}</p></div>`;
+}
+function draw(){drawTree();drawMe();drawRoom()}
+
+/* ── 进房、拖人换房 ── */
+function move(id,to,ok){
+  const p=P(id),c=C(to),from=C(p.ch);
+  if(p.ch===to)return;
+  if(id===ME&&c.lock&&!ok){look(to);const f=$("#pw");f&&f.focus();return}
+  if(inCh(to).length>=c.max)return;
+  people=people.filter(x=>x!==p);p.ch=to;p.away=false;p.cells=[];people.push(p);
+  if(from)(logs[from.id]??=[]).push(["ev",id,"去了",c.name]);
+  (logs[to]??=[]).push(from?["ev",id,"从",from.name]:["ev",id,"进来了"]);
+  if(id===ME){view=to;draft="";pane="call";if(to==="quiet")p.mic=false}
+  draw();
+}
+function look(id){if(view!==id){view=id;draft=""}pane="call";drawTree();drawRoom();if(phone())$("#app").classList.add("in")}
+function go(to){pane=to;drawRoom();const e=$("#room"),x=to==="chat"?28:-28;for(const c of e.children)if(!c.matches(".bar"))c.animate([{opacity:0,transform:`translateX(${x}px)`},{opacity:1,transform:"none"}],{duration:200,easing:"cubic-bezier(.25,.85,.35,1)"})}
+function act(k){
+  const m=me();
+  if(k==="chat"||k==="call")return go(k);
+  if(k==="back"&&mode==="talk"&&pane==="chat"&&m.ch===view)return go("call");
+  if(k==="set"){shut();mode=mode==="set"?"talk":"set";adding=false;$("#app").classList.remove("in");draw();$("#tree").animate([{opacity:0},{opacity:1}],{duration:160});return}
+  if(k==="mic"){m.mic=!m.mic;if(m.mic)m.snd=true}
+  if(k==="snd"){m.snd=!m.snd;if(!m.snd){m._mic=m.mic;m.mic=false}else m.mic=m._mic??true}
+  if(k==="leave"){if(!m.ch)return;const c=m.ch;(logs[c]??=[]).push(["ev",ME,"离开了"]);m.ch=null;m.cells=[];$("#app").classList.remove("in")}
+  if(k==="back"){$("#app").classList.remove("in");return}
+  if(k==="audio")return audio($("#self"));
+  if(k==="mic"||k==="snd")return patch();
+  draw();
+}
+
+/* ── 弹层：同时只开一个，点外面或 Esc 收起 ── */
+let popAt=null;
+function shut(){const p=$("#pop");if(p)p.remove();if(popAt){popAt.setAttribute?.("aria-expanded","false");popAt=null}}
+function pop(at,html,cls="",xy){
+  const again=popAt===at&&!xy;shut();if(again)return null;
+  const d=document.createElement("div");d.id="pop";d.className=cls;d.innerHTML=html;document.body.append(d);
+  popAt=at;at.setAttribute("aria-expanded","true");
+  const r=xy?{left:xy[0],right:xy[0],top:xy[1],bottom:xy[1]}:at.getBoundingClientRect(),w=d.offsetWidth,h=d.offsetHeight;
+  let x=at.closest("#side")&&!xy&&at.matches(".who")&&!phone()?r.right+8:at.id==="facts"||at.id==="add"?r.right-w:r.left,y=r.bottom+6;
+  if(at.matches(".who")&&!phone()&&!xy)y=r.top-10;
+  if(y+h>innerHeight-10){y=Math.max(10,(at.matches(".who")&&!phone()&&!xy?innerHeight-10:r.top-6)-h);d.style.setProperty("--from","4px")}
+  d.style.left=Math.min(Math.max(10,x),innerWidth-w-10)+"px";d.style.top=y+"px";
+  return d;
+}
+const rg=(id,v,min,max)=>`<input type="range" class="rg" id="${id}" min="${min}" max="${max}" value="${v}" style="--p:${(v-min)/(max-min)*100}%">`;
+function card(at,id){
+  const p=P(id);if(id===ME)return audio(at);
+  const go=me().ch&&p.ch!==me().ch;
+  const d=pop(at,`<div class="card-h">${face(id)}<div class="cut"><div class="n cut">${esc(p.name)}</div><div class="xs num" style="color:var(--ink-3)">${esc(C(p.ch).name)}　${p.ms} ms</div></div></div>
+   <div style="margin-top:8px"><div class="line"><span>音量</span>${rg("vol",p.vol,0,200)}<span class="v num">${p.vol}%</span></div>${p.ir?`<div class="line"><span>Ir 账号</span><span class="sm">${p.ir} / ${esc(p.name)}</span></div>`:""}</div>
+   <div class="keys"><button id="hush">${p.hush?"取消屏蔽":"屏蔽"}</button>${go?`<button id="pull" class="solid">拉到${esc(C(me().ch).name)}</button>`:""}</div>`);
+  if(!d)return;faceEls=null;
+  $("#vol").oninput=e=>{p.vol=+e.target.value;e.target.style.setProperty("--p",p.vol/2+"%");$(".v",d).textContent=p.vol+"%";
+    const s=$(`#tracks [data-who="${id}"] .s`);if(s)s.innerHTML=sub(p)};
+  $("#hush").onclick=()=>{p.hush=!p.hush;shut();draw()};
+  if(go)$("#pull").onclick=()=>{shut();move(id,me().ch)};
+}
+const pills=(k,o)=>`<div class="pills" role="radiogroup" data-pills="${k}">${o.map(v=>`<button role="radio" aria-checked="${set[k]===v}">${v}</button>`).join("")}</div>`;
+const pick=(k,o)=>`<span class="sel-w"><select data-set="${k}" aria-label="${k==="mic"?"麦克风":"扬声器"}">${o.map(v=>`<option${set[k]===v?" selected":""}>${v}</option>`).join("")}</select>${ic("chevron-right",14)}</span>`;
+function audio(at){
+  set.theme=document.documentElement.dataset.theme==="dark"?"深色":"浅色";
+  const d=pop(at,`<div class="line"><span>麦克风</span>${pick("mic",["MacBook Pro 麦克风","AirPods Pro","Shure MV7"])}</div>
+   <div class="line"><span>扬声器</span>${pick("out",["AirPods Pro","MacBook Pro 扬声器","外接耳机"])}</div>
+   <div class="line"><span>降噪</span>${pills("ns",["关","标准","强"])}</div>
+   <div class="line"><span>说话</span>${pills("ptt",["自动","按住空格"])}</div>
+   <div class="line" id="gl"><span>门限</span><div class="gate"><i id="meter"></i>${rg("gate",set.gate,0,100)}</div></div>
+   <div class="line"><span>自动增益</span><button class="sw" role="switch" aria-label="自动增益" aria-checked="${set.agc}"></button></div>
+   <div class="line"><span>主题</span>${pills("theme",["浅色","深色"])}</div>
+   <div class="line"><span>Ir 账号</span>${guest?`<button class="act" id="bind" style="margin-left:auto">绑定</button>`:`<span class="sm" style="margin-left:auto">Kumo-2 / kumo</span>`}</div>
+   <div class="line" style="justify-content:flex-end;margin-bottom:-8px"><button class="act" id="out" style="margin-right:-11px">退出登录</button></div>`,"wide");
+  if(!d)return;
+  $("#out").onclick=()=>{shut();signOut()};if(guest)$("#bind").onclick=()=>{shut();signOut("ir")};
+  $("#gate").oninput=e=>set.gate=+e.target.value;
+  $(".sw",d).onclick=e=>{set.agc=!set.agc;e.currentTarget.setAttribute("aria-checked",set.agc)};
+  $$("select",d).forEach(s=>s.onchange=()=>set[s.dataset.set]=s.value);
+  $$("[data-pills] button",d).forEach(b=>b.onclick=()=>{const k=b.parentNode.dataset.pills;set[k]=b.textContent;$$("button",b.parentNode).forEach(x=>x.setAttribute("aria-checked",x===b));
+    if(k==="theme"){const t=set.theme==="深色"?"dark":"light";document.documentElement.dataset.theme=t;try{localStorage.setItem("irspeak.theme",t)}catch{}ink()}});
+}
+function linePop(at){
+  const d=pop(at,lines.filter(l=>l.on).map(l=>`<button class="item" data-l="${l.id}"><span>${l.name}</span><span class="end num">${l.ms} ms　丢包 ${l.loss}</span><span class="tick">${line===l.id?ic("check",15):""}</span></button>`).join(""),"menu");
+  if(d)$$("[data-l]",d).forEach(b=>b.onclick=()=>{line=b.dataset.l;me().ms=L(line).ms;shut();draw()});
+}
+function addPop(at){
+  const d=pop(at,`<button class="item" id="nc">${ic("message-square-plus",15)}新建频道</button><button class="item" id="ng">${ic("folder-plus",15)}新建分类</button>`,"menu");
+  if(!d)return;
+  const mk=cat=>{const id="n"+Date.now();chans.push({id,cat,name:"新频道",max:12,kbps:40,line:"hk",desc:"",trail:{on:true,except:[]}});fold.delete(cat);naming=id;view=id;shut();draw()};
+  $("#nc").onclick=()=>mk(C(view).cat);
+  $("#ng").onclick=()=>{const id="g"+Date.now();cats.push({id,name:"新分类"});mk(id)};
+}
+function chanCard(at){
+  const c=C(view),d=pop(at,"");if(!d)return;
+  const fill=()=>{d.innerHTML=`<div class="card-h"><div class="n cut">${esc(c.name)}</div></div>${info(c)}<div class="recs"><div class="line"><span>记录声轨</span><button class="sw" role="switch" aria-label="记录声轨" aria-checked="${c.trail.on}"></button></div>${inCh(c.id).map(p=>`<button class="item" role="menuitemcheckbox" aria-checked="${rec(c,p.id)}" data-rec="${p.id}">${face(p.id)}<span class="cut">${esc(p.name)}</span><span class="tick">${rec(c,p.id)?ic("check",15):""}</span></button>`).join("")}</div>`;
+    $(".info",d).style.marginTop="10px";faceEls=null;
+    const go=id=>{setRec(c,id);drawRoom();popAt=$("#facts");popAt.setAttribute("aria-expanded","true");fill();(id?$(`[data-rec="${id}"]`,d):$(".sw",d)).focus({focusVisible:false})};
+    $(".sw",d).onclick=()=>go();$$("[data-rec]",d).forEach(b=>b.onclick=()=>go(b.dataset.rec))};
+  fill();const r=at.getBoundingClientRect();if(!phone())d.style.left=Math.max(10,r.right-d.offsetWidth)+"px";
+}
+function chanMenu(at,id,xy){
+  const here=me().ch===id;
+  const d=pop(at,(here?`<button class="item" data-a="leave">${ic("log-out",15)}离开</button>`:`<button class="item" data-a="join">${ic("log-in",15)}加入</button>`)
+   +`<button class="item" data-a="name">${ic("pencil",15)}改名</button>`+(id==="hall"?"":`<button class="item" data-a="del">${ic("trash",15)}<span>删除</span></button>`),"menu",xy);
+  $$("[data-a]",d).forEach(b=>b.onclick=()=>{const a=b.dataset.a;
+    if(a==="del"&&!b.classList.contains("sure")){b.classList.add("sure");$("span",b).textContent="确认删除";return}
+    shut();
+    if(a==="join")move(ME,id);if(a==="leave")act("leave");
+    if(a==="name"){naming=id;drawTree()}
+    if(a==="del"){inCh(id).map(p=>p.id).forEach(p=>move(p,"hall"));chans=chans.filter(c=>c.id!==id);if(view===id)view=me().ch||"hall";draw()}});
+}
+
+/* ── 服务器设置 ── */
+const PAGES={ir:["Ir 联动","link","oklch(.6 .09 195)"],net:["语音与带宽","gauge","oklch(.66 .12 70)"],guest:["访客","user-plus","oklch(.6 .11 150)"],agent:["语音 Agent","bot","oklch(.58 .13 300)"]};
+function drawNav(){$("#tree").innerHTML=Object.entries(PAGES).map(([k,[n,i,c]])=>`<button class="nav${setP===k?" sel":""}" data-page="${k}"><span style="color:${c}">${ic(i,18)}</span>${n}${k==="agent"?`<span class="tag">实验</span>`:""}</button>`).join("");faceEls=null}
+const sw=(k,on,label)=>`<button class="sw" role="switch" data-sw="${k}" aria-label="${label}" aria-checked="${on}"></button>`;
+const pl=(k,v,o)=>`<div class="pills" role="radiogroup" data-pl="${k}">${o.map(x=>`<button role="radio" aria-checked="${x===v}">${x}</button>`).join("")}</div>`;
+const sr=(n,v)=>`<div class="sr"><span>${n}</span><span class="v num">${v}</span></div>`;
+const BODY={
+  ir:()=>irs.map((n,i)=>`<section class="sec"><div class="sr"><span class="disc">${ic("server",17)}</span><span class="cut"><span style="font-weight:500">${esc(n.id)}</span><span class="sub num"><span style="display:flex;align-items:center;gap:5px"><i class="stat ${n.st==="on"?"":n.st==="ask"?"ask":"no"}"></i>${n.st==="on"?n.ms+" ms":n.st==="ask"?"等待对方允许":"已断开"}</span><span>${esc(n.url)}</span></span></span><span class="v"><button class="act" data-rm="${i}">移除</button></span></div>
+     ${n.st==="ask"?"":sr("身份与头像",`同步于 ${n.sync}${n.st==="on"?`<button class="act" data-sync="${i}" style="margin:0 -11px 0 -6px">同步</button>`:""}`)+n.groups.map((g,j)=>`<div class="sr"><span>${esc(g[0])}</span><span class="v num"><span style="color:var(--ink-3)">${g[1]} 人</span>${sw(`g:${i}:${j}`,g[2],"同步 "+esc(g[0]))}</span></div>`).join("")}</section>`).join("")
+   +`<section class="sec">${adding?`<form class="sr" id="addir"><input class="fld" placeholder="Ir 地址" aria-label="Ir 地址" autocomplete="off"><button class="act">请求连接</button></form>`:`<button class="sr add-r" data-add="ir"><span class="disc">${ic("plus",17)}</span>添加 Ir</button>`}</section>
+   <section class="sec"><div class="sr"><span>缓存有效期</span><span class="v">${pl("ttl",ttl,["1 分钟","5 分钟","30 分钟"])}</span></div></section>`,
+  net:()=>`<section class="sec"><h2>香港出口</h2><div class="big num"><b id="now">0.00</b><span>/ 3 Mbps</span></div><div class="cap"><i id="used"></i></div><canvas id="net"></canvas>${sr("近一分钟峰值",`<span id="peak">—</span>`)}</section>
+   <section class="sec"><div class="sr"><span>码率上限</span><span class="v">${pl("cap",cap+" kbps",["24 kbps","32 kbps","40 kbps"])}</span></div>${sr("可同时转发",`约 ${Math.floor(3000/(cap+20))} 路`)}${sr("视频与屏幕共享","禁用")}</section>
+   <section class="sec"><h2>线路</h2>${lines.map((l,i)=>`<div class="sr"><span>${l.name}</span><span class="v num"><span style="color:var(--ink-3)">${l.ms} ms　丢包 ${l.loss}</span>${i?sw("l:"+i,l.on,l.name):`<span style="width:38px;text-align:right;font-size:13px">主</span>`}</span></div>`).join("")}</section>`,
+  guest:()=>`<section class="sec"><div class="sr"><span>允许访客</span><span class="v">${sw("guest",guestOn,"允许访客")}</span></div></section>
+   ${guestOn?`<section class="sec"><h2>邀请链接</h2>${invites.map((v,i)=>`<div class="sr"><span class="cut"><span>${esc(C(v.ch)?.name||"已删除的频道")}</span><span class="sub num"><span>${v.end}</span><span>用过 ${v.used} 次</span></span></span><span class="v"><code>speak.example.com/j/${v.code}</code><button class="act" data-un="${i}" style="margin-right:-11px">撤销</button></span></div>`).join("")}<button class="sr add-r" data-add="inv"><span class="disc">${ic("plus",17)}</span>新建邀请</button></section>`:""}`,
+  agent:()=>`<section class="sec"><div class="sr"><span>允许邀请语音 Agent</span><span class="v">${sw("agent",agentOn,"允许邀请语音 Agent")}</span></div></section>
+   ${agentOn?`<section class="sec"><h2>可邀请</h2>${agents.map(a=>`<div class="sr"><span class="disc">${ic("bot",18)}</span><span><span style="font-weight:500">${a.name}</span><span class="sub"><span>${a.node}</span><span>原生语音</span>${a.interrupt?"<span>可插话打断</span>":""}</span></span></div>`).join("")}</section>`:""}`,
+};
+function drawSet(){
+  const [n,i,c]=PAGES[setP],y=$(".pg")?.scrollTop||0,same=$(".pg")?.dataset.p===setP;delete $("#room").dataset.pane;
+  $("#room").innerHTML=`<div class="bar"><button class="key back" data-do="back" aria-label="返回">${ic("chevron-left",20)}</button><span class="chi" style="color:${c}">${ic(i,18)}</span><div class="crumb"><span>设置</span><i>/</i>${n}${setP==="agent"?`<span class="tag">实验</span>`:""}</div></div><div class="pg nobar" data-p="${setP}"><div>${BODY[setP]()}</div></div>`;
+  if(same)$(".pg").scrollTop=y;faceEls=null;netFit();$("#addir input")?.focus();
+}
+/* 会删东西的键：第一下变红问一次，再按才做 */
+function sure(b,word,yes){if(b.classList.contains("sure"))return yes();b.classList.add("sure");b.textContent=word;setTimeout(()=>{if(b.isConnected){b.classList.remove("sure");b.textContent=word.slice(2)}},4000)}
+function setClick(b){
+  const d=b.dataset;
+  if(d.page){setP=d.page;adding=false;drawNav();drawSet();if(phone())$("#app").classList.add("in")}
+  else if(d.sw){const[k,i,j]=d.sw.split(":");
+    if(k==="g")irs[i].groups[j][2]=!irs[i].groups[j][2];
+    if(k==="l"){lines[i].on=!lines[i].on;if(!L(line).on){line="hk";drawMe()}}
+    if(k==="guest")guestOn=!guestOn;if(k==="agent")agentOn=!agentOn;
+    const on=b.getAttribute("aria-checked")!=="true";b.setAttribute("aria-checked",on);if(k==="guest"||k==="agent")setTimeout(drawSet,180)}
+  else if(b.parentNode.dataset.pl){const k=b.parentNode.dataset.pl;if(k==="ttl")ttl=b.textContent;else cap=parseInt(b.textContent);drawSet()}
+  else if(d.sync){b.textContent="同步中";setTimeout(()=>{irs[d.sync].sync="刚刚";if(mode==="set")drawSet()},700)}
+  else if(d.rm)sure(b,"确认移除",()=>{irs.splice(d.rm,1);drawSet()});
+  else if(d.un)sure(b,"确认撤销",()=>{invites.splice(d.un,1);drawSet()});
+  else if(d.add==="ir"){adding=true;drawSet()}
+  else if(d.add==="inv"){const p=pop(b,chans.map(c=>`<button class="item" data-to="${c.id}">${ic(c.lock?"lock":c.afk?"moon":"volume-2",15)}${esc(c.name)}</button>`).join(""),"menu");
+    if(p)$$("[data-to]",p).forEach(x=>x.onclick=()=>{const code=Array.from({length:6},()=>"23456789ABCDEFGHJKMNPQRSTUVWXYZ"[Math.random()*31|0]).join("");invites.push({ch:x.dataset.to,code,end:"7 天后失效",used:0});shut();drawSet()})}
+  else return false;
+  return true;
+}
+/* 出口占用：每个房间 正在说的人数 ×（在听的人数）×（码率 + 约 20 kbps 包头） */
+const net=Array.from({length:120},()=>0);let netCell=0;
+function netStep(){let k=0;for(const c of chans){const n=inCh(c.id).length;if(n<2)continue;const talk=c.id===me().ch?(people.some(p=>p.ch===c.id&&p.lv>.06)?1:0):(Math.random()<.6?1:0);k+=talk*(n-1)*(eff(c)+20)}net.push(k/1000);net.shift();
+  const e=$("#now");if(e){e.textContent=net.at(-1).toFixed(2);$("#used").style.transform=`scaleX(${Math.min(1,net.at(-1)/3)})`;$("#peak").textContent=Math.max(...net).toFixed(2)+" Mbps"}}
+for(let i=0;i<120;i++){net.push(Math.random()<.75?[.05,.1,.21,.26,.31][Math.random()*5|0]:0);net.shift()}
+function netFit(){const c=$("#net");if(c){const r=devicePixelRatio||1;c.width=c.clientWidth*r;c.height=c.clientHeight*r;netStep()}}
+function netDraw(frac){const c=$("#net");if(!c)return;const g=c.getContext("2d"),r=devicePixelRatio||1,n=Math.min(120,Math.floor(c.clientWidth/7)),s=c.width/n,w=s*.6,top=Math.max(.3,...net);g.clearRect(0,0,c.width,c.height);g.fillStyle=col.ink;
+  for(let i=0;i<=n;i++){const v=net[net.length-1-i]||0,h=Math.max(2.5*r,v/top*c.height*.94),x=c.width-(i+frac)*s;g.globalAlpha=v?.7:.3;g.beginPath();g.roundRect(x,c.height-h,w,h,Math.min(w/2,3*r));g.fill()}}
+
+/* ── 登录 ── */
+const markIs=s=>`<svg width="${s}" height="${s}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M19 18h6v28h-6z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.5 0-6.2-1.5-7.300-4.300" transform="translate(0 -1.500)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>`;
+const markIr=s=>`<svg width="${s}" height="${s}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M20 18h6v28h-6zM32 28h5.6v3.200c1.400-2.400 3.600-3.600 6.400-3.600v5.800c-3.800 0-6.200 1.600-6.200 6V46H32z" fill="var(--paper)"/></svg>`;
+$("#wave").innerHTML=[5,8,13,9,17,24,15,20,11,6,4,7,14,22,16,10,18,12,7,4].map((h,i)=>`<i style="height:${h}px;animation-delay:${-i*.55}s"></i>`).join("");
+let lt="ir";
+function showLogin(tab){if(tab)lt=tab;$("#login").hidden=false;$("#app").inert=true;form()}
+function form(){
+  $("#wave").hidden=false;$("#brand").innerHTML=markIs(26)+"IrSpeak";
+  const on=irs.filter(n=>n.st!=="ask");
+  $("#lc").innerHTML=`<div class="tabs" role="tablist"><button role="tab" aria-selected="${lt==="ir"}" data-lt="ir">用 Ir 登录</button><button role="tab" aria-selected="${lt==="guest"}" data-lt="guest">访客</button></div>`+(lt==="ir"
+    ?on.map((n,i)=>`<button class="${i?"ghost-b":"btn"}" data-ask="${esc(n.id)}" ${i?`style="margin-top:${i===1?10:0}px"`:""}>${i?`用 ${esc(n.id)} 登录`:`用 ${esc(n.id)} 登录`}</button>`).join("")
+    :`<form id="gf"><input id="gl2" placeholder="邀请链接" aria-label="邀请链接" autocomplete="off" value="speak.example.com/j/7Q2KMD"><input id="gn" placeholder="昵称" aria-label="昵称" maxlength="20" autocomplete="off"><button class="btn">进入</button></form><p class="lmsg" id="lm" role="alert"></p>`);
+}
+/* 这一屏在 Ir 那边：要 Ir 新增的确认页 */
+function ask(id){
+  $("#wave").hidden=true;$("#brand").innerHTML=markIr(26)+esc(id);
+  $("#lc").innerHTML=`<div class="ask-h">${markIs(48)}<span><b>IrSpeak</b><span>请求登录　speak.example.com</span></span></div>
+   <div class="give">${face(ME)}<span>kumo<span>提供名字和头像</span></span></div><button class="btn" data-ok="1">允许</button><button class="ghost-b" data-no="1" style="margin-top:10px">拒绝</button>`;
+}
+function enter(as,ch){
+  const b=$("#lc .btn"),er=$("#lm");if(er)er.textContent="";b.innerHTML=`<span class="bars" role="status" aria-label="正在进入">${[0,1,2,3,4].map(i=>`<i style="animation-delay:${i*.12-1}s"></i>`).join("")}</span>`;$("#lc").inert=true;
+  setTimeout(()=>{const m=me();m.name=as||"kumo";m.seed=as?"guest:"+as:null;guest=as?ch:null;m.mic=m.snd=true;m.ch=null;mode="talk";view=ch||"hall";if(ch)move(ME,ch,true);else draw();
+    if(phone()&&ch)$("#app").classList.add("in");
+    const l=$("#login");$("#app").inert=false;l.animate([{opacity:1},{opacity:0}],{duration:240}).onfinish=()=>{l.hidden=true;$("#lc").inert=false}},900);
+}
+function signOut(tab){const m=me();if(m.ch){(logs[m.ch]??=[]).push(["ev",ME,"离开了"]);m.ch=null}m.cells=[];mode="talk";$("#app").classList.remove("in");draw();showLogin(tab||"ir")}
+$("#login").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const d=b.dataset;
+  if(d.lt){lt=d.lt;form();if(lt==="guest"&&!phone())$("#gn").focus()}else if(d.ask)ask(d.ask);else if(d.no)form();else if(d.ok)enter()});
+$("#login").addEventListener("submit",e=>{e.preventDefault();e.stopPropagation();const code=$("#gl2").value.trim().split("/").pop().toUpperCase(),v=guestOn&&invites.find(x=>x.code===code),n=$("#gn").value.trim();
+  if(!v)$("#lm").textContent="链接无效或已过期";else if(!n){$("#lm").textContent="填写昵称";$("#gn").focus()}else{v.used++;enter(n,v.ch)}});
+
+/* ── 事件 ── */
+/* 手机通话页底部往上滑进聊天 */
+let sy=null;
+addEventListener("touchstart",e=>{sy=e.target.closest(".calls")&&!e.target.closest(".talk")?e.touches[0].clientY:null},{passive:true});
+addEventListener("touchend",e=>{if(sy!==null&&sy-e.changedTouches[0].clientY>44)act("chat");sy=null});
+// 猛划后的半秒内浏览器会吞掉第一次轻点，返回通话在抬手时直接响应
+addEventListener("touchend",e=>{const l=e.target.closest(".live"),t=e.changedTouches[0];if(l&&l.contains(document.elementFromPoint(t.clientX,t.clientY))&&e.cancelable){e.preventDefault();l.click()}},{passive:false});
+/* 麦克风键：闭麦时按住 220 ms 开始临时开麦，松手、移出窗口、切走都收回 */
+let press=0,heldAt=-1e9;
+const letGo=()=>{clearTimeout(press);const m=me();if(!m.temp)return;m.temp=false;m.mic=false;heldAt=performance.now();patch()};
+addEventListener("pointerdown",e=>{const k=e.target.closest(".talk");if(!k||e.button)return;k.setPointerCapture(e.pointerId);clearTimeout(press);
+  if(!me().mic)press=setTimeout(()=>{const m=me();if(m.mic||!m.ch)return;m.temp=m.mic=true;navigator.vibrate?.(12);patch()},220)});
+for(const t of["pointerup","pointercancel","blur"])addEventListener(t,letGo);
+document.addEventListener("visibilitychange",()=>document.hidden&&letGo());
+addEventListener("pointerdown",e=>{const s=e.target.closest("#split");if(!s||e.button)return;e.preventDefault();
+  const y=e.clientY,h=$("#tracks").offsetHeight;let moved=false;s.setPointerCapture(e.pointerId);s.classList.add("on");
+  s.onpointermove=m=>{if(moved||Math.abs(m.clientY-y)>2){moved=true;split(h+m.clientY-y)}};
+  s.onpointerup=s.onpointercancel=()=>{s.onpointermove=null;s.classList.remove("on")}});
+addEventListener("dblclick",e=>{if(e.target.closest("#split"))split(0)});
+addEventListener("keydown",e=>{if(e.target.id==="split"&&(e.key==="ArrowUp"||e.key==="ArrowDown")){e.preventDefault();split($("#tracks").offsetHeight+(e.key==="ArrowDown"?16:-16))}});
+let drag=null,noClick=false;
+addEventListener("pointerdown",e=>{
+  if($("#pop")&&!e.target.closest("#pop")&&!(popAt&&popAt.contains(e.target)))shut();
+  const w=e.target.closest("#tree .who");
+  if(w&&e.button===0&&e.pointerType!=="touch"&&!guest)drag={id:w.dataset.who,x:e.clientX,y:e.clientY};
+});
+addEventListener("pointermove",e=>{
+  if(!drag)return;
+  if(!drag.g){if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return;
+    shut();const g=drag.g=document.createElement("div");g.className="ghost sm";g.innerHTML=face(drag.id)+esc(P(drag.id).name);document.body.append(g);$(`#tree [data-who="${drag.id}"]`).classList.add("lift")}
+  drag.g.style.transform=`translate(${e.clientX+10}px,${e.clientY-17}px)`;
+  const t=document.elementFromPoint(e.clientX,e.clientY)?.closest("[data-drop]");
+  if(t!==drag.t){drag.t?.classList.remove("drop");t?.classList.add("drop");drag.t=t}
+});
+const drop=()=>{if(!drag)return;const{g,t,id}=drag;drag=null;if(!g)return;g.remove();noClick=true;setTimeout(()=>noClick=false);$$(".drop,.lift").forEach(x=>x.classList.remove("drop","lift"));if(t)move(id,t.dataset.drop)};
+addEventListener("pointerup",drop);addEventListener("pointercancel",()=>{if(drag){drag.t=null;drop()}});
+addEventListener("click",e=>{
+  if(noClick){e.stopPropagation();return}
+  const b=e.target.closest("button");if(!b||b.closest("#pop"))return;const d=b.dataset;
+  if(b.closest("#login"))return;
+  if(b.classList.contains("talk")){if(performance.now()-heldAt>400)act("mic")}
+  else if(d.do)act(d.do);
+  else if(mode==="set"&&setClick(b))return;
+  else if(d.cat){fold.has(d.cat)?fold.delete(d.cat):fold.add(d.cat);drawTree()}
+  else if(d.ch){if(view!==d.ch||phone())look(d.ch)}
+  else if(d.who)card(b,d.who);
+  else if(b.id==="self")audio(b);
+  else if(b.id==="sig")linePop(b);
+  else if(b.id==="add")addPop(b);
+  else if(b.id==="facts")chanCard(b);
+});
+/* 双击：第一下已重画过那一行，所以按坐标找 */
+addEventListener("dblclick",e=>{const c=document.elementFromPoint(e.clientX,e.clientY)?.closest("[data-ch]");if(c)move(ME,c.dataset.ch)});
+addEventListener("contextmenu",e=>{if(guest&&e.target.closest("[data-ch]")){e.preventDefault();return}if(e.target.closest(".talk")){e.preventDefault();return}const c=e.target.closest("[data-ch]"),w=e.target.closest("[data-who]");if(!c&&!w)return;e.preventDefault();c?chanMenu(c,c.dataset.ch,[e.clientX,e.clientY]):card(w,w.dataset.who)});
+addEventListener("submit",e=>{e.preventDefault();
+  if(e.target.id==="say"){const t=$("#txt").value.trim();if(!t)return;(logs[view]??=[]).push(["m",ME,t]);draft="";drawRoom();$("#txt").focus()}
+  if(e.target.id==="addir"){const u=$("input",e.target).value.trim().replace(/^https?:\/\//,"").replace(/\/$/,"");if(u){irs.push({id:u.split(".")[0],url:u,st:"ask",sync:"",groups:[]});adding=false;drawSet()}}
+  if(e.target.id==="enter"){const p=$("#pw");if(p&&!p.value){const b=e.target;b.classList.remove("no");void b.offsetWidth;b.classList.add("no");p.focus();return}move(ME,view,true)}});
+addEventListener("input",e=>{if(e.target.id==="txt"){draft=e.target.value;$(".send").disabled=!draft.trim()}});
+const typing=e=>e.target.closest?.("input,select");
+addEventListener("keydown",e=>{
+  if(e.key==="Escape"){const a=popAt;shut();a?.focus?.();return}
+  if(typing(e)||e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.code==="Space"&&set.ptt!=="自动"&&me().ch){e.preventDefault();holding=true;return}
+  const k=e.key.toLowerCase();if(me().ch&&!e.repeat){if(k==="m")act("mic");if(k==="d")act("snd")}
+  const t=e.target.closest?.("#tree [role=treeitem]");
+  if(t&&(e.key==="ArrowDown"||e.key==="ArrowUp")){e.preventDefault();const a=$$("#tree [role=treeitem]");a[a.indexOf(t)+(e.key==="ArrowDown"?1:-1)]?.focus()}
+  if(t&&e.key==="Enter"&&t.dataset.ch&&view===t.dataset.ch){e.preventDefault();move(ME,t.dataset.ch)}
+});
+addEventListener("keyup",e=>{if(e.code==="Space")holding=false});
+addEventListener("blur",()=>holding=false);
+
+/* ── 声轨：半秒一格。正式版的数据来自 livekit-client 的 participant.audioLevel ── */
+const STEP=500;let span=60,col={},faceEls=null,t0=performance.now(),lastCell=0,turn={id:null,until:0};
+function ink(){const s=getComputedStyle(document.documentElement);col={run:s.getPropertyValue("--run"),ink:s.getPropertyValue("--ink-3"),dot:s.getPropertyValue("--ink-4")}}
+function fit(){
+  const cv=$$("[data-cv]");if(!cv.length)return;const w=cv[0].clientWidth;span=w>1000?90:w>640?60:w>300?30:20;
+  $("#ago").textContent=span+" 秒前";
+  for(const c of cv){const r=devicePixelRatio||1;c.width=Math.round(c.clientWidth*r);c.height=Math.round(c.clientHeight*r)}
+}
+const canTalk=p=>p.temp||p.mic&&p.snd&&!p.away&&(p.id!==ME||set.ptt==="自动"||holding);
+function nextTurn(now){const a=inCh(me().ch).filter(p=>canTalk(p)&&p.id!==turn.id);const p=a[Math.random()*a.length|0];
+  turn=turn.id&&Math.random()<.45?{id:null,until:now+500+Math.random()*1600}:{id:p?.id??null,until:now+1400+Math.random()*4800}}
+/* 预填一段，打开就有内容 */
+function seed(){const ps=inCh(me().ch);for(const p of ps)p.cells=Array(200).fill(0);let i=0,last=null;
+  while(i<200){const a=ps.filter(p=>p.id!==last&&p.id!=="ache"),p=a[Math.random()*a.length|0],n=3+Math.random()*11|0;for(let k=0;k<n&&i<200;k++,i++)p.cells[i]=.3+Math.random()*.7;last=p.id;i+=Math.random()*4|0}
+  const q=P("ache");if(q.ch===me().ch)for(let k=60;k<72;k++)q.cells[k]=.3+Math.random()*.6}
+function frame(now){
+  requestAnimationFrame(frame);
+  const room=me().ch,t=now-t0,cell=Math.floor(t/STEP);
+  if(room){if(now>turn.until||(turn.id&&(!P(turn.id)||P(turn.id).ch!==room||!canTalk(P(turn.id)))))nextTurn(now)}
+  for(const p of people){
+    const on=room&&p.ch===room&&canTalk(p)&&(turn.id===p.id||p.temp||(p.id===ME&&holding&&set.ptt!=="自动"));
+    const aim=on?.35+.65*Math.abs(Math.sin(now/170+p.ms)*Math.sin(now/61+p.ms*3)):0;
+    p.lv+=(aim-p.lv)*(aim>p.lv?.3:.14);if(p.lv<.01||!canTalk(p))p.lv=0;p.peak=Math.max(p.peak||0,on?p.lv:0);
+  }
+  if(cell!==lastCell){for(let k=lastCell;k<cell&&k<lastCell+200;k++)for(const p of people)if(p.ch===room){p.cells.push(p.peak||0);p.peak=0;if(p.cells.length>200)p.cells.shift()}lastCell=cell}
+  faceEls??=$$("[data-face]");
+  for(const e of faceEls){const p=P(e.dataset.face),on=!!room&&p.ch===room&&p.lv>.06&&!p.hush&&!e.closest(".msg,.stack");if(on)e.style.setProperty("--lv",p.lv.toFixed(2));if(e._on!==on){e._on=on;e.classList.toggle("on",on);e.parentNode.classList.toggle("speak",on)}}
+  if(cell!==netCell){netCell=cell;netStep()}
+  const frac=(t%STEP)/STEP,r=devicePixelRatio||1;
+  for(const c of $$("[data-cv]")){
+    const p=P(c.dataset.cv),g=c.getContext("2d"),W=c.width,H=c.height,n=span*1000/STEP,s=W/n,w=Math.max(2*r,s*.6),d=2.5*r;
+    g.clearRect(0,0,W,H);
+    let live=p.lv>.06||(p.peak||0)>.06;
+    for(let i=0;i<=n+1;i++){
+      const v=i===0?Math.max(p.peak||0,p.lv>.06?p.lv:0):p.cells[p.cells.length-i]||0,x=W-(i+frac)*s-(i===0?0:0)+s-w-(s-w)/2;
+      if(x>W)continue;
+      if(v<.06){live=false;g.fillStyle=col.dot;g.globalAlpha=p.mic&&p.snd?.5:.25;g.beginPath();g.roundRect(x+(w-d)/2,(H-d)/2,d,d,d/2);g.fill();continue}
+      const h=Math.max(w,v*H*.92);g.globalAlpha=p.hush?.3:live?1:.62;g.fillStyle=live&&!p.hush?col.run:col.ink;
+      g.beginPath();g.roundRect(x,(H-h)/2,w,h,Math.min(w/2,3*r));g.fill();
+    }
+  }
+  for(const k of $$(".talk")){const m=me(),on=m.lv>.06&&(m.mic||m.temp);k.style.setProperty("--lv",m.lv.toFixed(2));if(k._on!==on){k._on=on;k.classList.toggle("on",on)}}
+  netDraw(frac);
+  const m=$("#meter");if(m){const v=me().mic?Math.max(.08+.04*Math.sin(now/240),me().lv*.85):0;m.style.setProperty("--m",v.toFixed(3));m.style.setProperty("--c",v*100>set.gate?"var(--run)":"var(--ink-4)");$("#gl").style.opacity=set.ptt==="自动"?1:.4}
+}
+$("#add").innerHTML=ic("plus",18);$("#gear").innerHTML=ic("settings",17);
+new ResizeObserver(()=>{fit();const c=$("#net");if(c&&Math.abs(c.width-c.clientWidth*(devicePixelRatio||1))>1)netFit()}).observe($("#room"));
+ink();seed();draw();requestAnimationFrame(frame);
+if(document.documentElement.dataset.start==="login"){me().ch=null;view="hall";draw();showLogin()}
+</script>
+</body>
+</html>

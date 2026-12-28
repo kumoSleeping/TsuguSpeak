@@ -1,0 +1,28 @@
+# Iridium guild metadata
+.iridium/
+
+# Build outputs & binaries
+/bin/
+/dist/
+irspeak
+irspeak-*
+*.exe
+
+# Embedded LiveKit release archive (fetched by scripts/fetch-livekit.sh)
+internal/media/assets/livekit-*.tar.gz
+
+# SQLite databases & runtime data
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Frontend dependencies & build artifacts
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+
+# Local env & OS junk
+.env
+.env.local
+.DS_Store
