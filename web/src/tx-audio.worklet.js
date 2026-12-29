@@ -133,8 +133,7 @@ class Expander {
     const start = this.index - (model ? 30 : preview);
     const sustained = this.sustained(start, minimum);
     // A click on the first consonant can also cause a low VAD score.
-    // Use the rest of the model's preview to confirm a sustained quiet onset.
-    const quietOnset = soft && sustained && (fast || this.sustained(start, minimum, 26, 22));
+    // Confirm a sustained quiet onset after the level check below.
     this.index = (this.index + 1) & 31;
     this.detectedSum += power;
     // A 4:1 ratio of down/up steps tracks the lower fifth of quiet frames.
@@ -145,8 +144,12 @@ class Expander {
 
     // Check both paths: one impulse also lingers in the smoothed level.
     // The last qualifying window still contains about 12 ms of speech.
+    // Gate quietOnset on denoised energy and require speech probability on
+    // `above` when RNNoise is active, so loud broadband noise (e.g. hair dryer)
+    // cannot hold the gate open and bypass the 38 dB non-speech cut.
     const above = level >= threshold - (this.open ? 5 : 0);
-    if (quietOnset || (sustained && (above || (fast && instant > threshold + 5))))
+    const quietOnset = soft && sustained && above && (fast || this.sustained(start, minimum, 26, 22));
+    if (quietOnset || (sustained && fast && (above || instant > threshold + 5)))
       this.hold = 300 + support;
     else if (this.hold) this.hold--;
     this.open = this.hold > 0;
