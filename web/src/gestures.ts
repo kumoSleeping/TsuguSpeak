@@ -54,11 +54,11 @@ export function gestures(action: Actions) {
       action.temporary(true);
     }
   }
-  function release() {
+  function release(fromPointer = false) {
     clearTimeout(timer);
     pointer = undefined;
     if (held) {
-      skip = true;
+      if (fromPointer) skip = true;
       held = false;
       action.temporary(false);
     }
@@ -75,7 +75,7 @@ export function gestures(action: Actions) {
     if (commit && target) action.move(row.dataset.who!, target.dataset.drop!);
   }
   function cancel() {
-    skip = true;
+    if (pointer !== undefined || drag?.ghost) skip = true;
     release();
     drop(false);
     clearTimeout(pressing);
@@ -97,7 +97,7 @@ export function gestures(action: Actions) {
   });
   window.addEventListener("pointercancel", cancel);
   document.addEventListener("lostpointercapture", (e) => {
-    if (pointer === e.pointerId) release();
+    if (pointer === e.pointerId) release(true);
   });
   window.addEventListener("pointerdown", (e) => {
     if (e.button || !e.isPrimary) return;
@@ -192,7 +192,7 @@ export function gestures(action: Actions) {
     { passive: false },
   );
   window.addEventListener("pointerup", (e) => {
-    if (pointer === e.pointerId) release();
+    if (pointer === e.pointerId) release(true);
     if (!e.isPrimary) return;
     clearTimeout(pressing);
     drop(true);

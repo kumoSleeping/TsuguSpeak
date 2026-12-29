@@ -328,6 +328,7 @@ function refreshNetwork() {
       if (key !== revision) return;
       preview = result;
       selected = preview.IPs?.[0] || "";
+      if (!selected) previewFor = "";
       drawNetwork();
     }, 200);
   }
