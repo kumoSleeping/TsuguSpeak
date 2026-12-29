@@ -264,7 +264,7 @@ export class AudioEngine {
     const baseMs = this.ctx && Number.isFinite(this.ctx.baseLatency) ? Math.round(this.ctx.baseLatency * 1000) + " ms" : "—";
     return "采集 " + (settings?.sampleRate ?? "—") + " Hz  处理 " + (this.ctx?.sampleRate ?? "—") +
       " Hz  延迟 " + baseMs + "  码率上限 " + this.kbps + " kbps  DTX 开 RED 开  回声消除 " + ec +
-      "  浏览器AGC " + agc + "  自动补益 " + autoText + "  手动增益 " + manualText + "  降噪 " + mode + "  门限 " + gate;
+      "  浏览器AGC " + agc + "  自动增益 " + autoText + "  手动增益 " + manualText + "  降噪 " + mode + "  门限 " + gate;
   }
 
   diagnosticText() {
