@@ -1,10 +1,10 @@
-import { can, type api as endpoints, type Member, type Channel, type User } from "./api";
+import { can, Fault, type api as endpoints, type Member, type Channel, type User } from "./api";
 import { copy } from "./chat";
 import { crop, pick } from "./picture";
-import type { AudioEngine } from "./audio";
+import type { AudioEngine, MicTestMode, MicTestState } from "./audio";
 import type { Model } from "./model";
 import type { View } from "./view";
-import { bitrates, networkDetails } from "./settings";
+import { bitrates } from "./settings";
 import { icon, type Icon } from "./icon";
 import { bindScope, scope } from "./scope";
 import {
@@ -14,9 +14,11 @@ import {
   choose,
   chooser,
   dismiss,
+  draw,
   esc,
   line,
   list,
+  notice,
   pop,
   pref,
   segments,
@@ -78,7 +80,12 @@ export class Panels {
 
   private keep() {
     const { m, audio } = this;
-    const values = Object.fromEntries(kept.map((key) => [key, audio[key]]));
+    const values = {
+      ...Object.fromEntries(kept.map((key) => [key, audio[key]])),
+      // The one chosen, though another stands in while it is unplugged.
+      device: audio.preferredDevice,
+      output: audio.preferredOutput,
+    };
     pref("audio", JSON.stringify({ ...values, expander: audio.expander, ptt: m.ptt }));
   }
 
@@ -317,11 +324,18 @@ export class Panels {
             `<button class="item" data-line="${esc(r.id)}"><span class="cut">${esc(r.name)}</span><span class="hint num">${r.id === current ? (m.ms ?? "—") + " ms" : ""}</span>
       <span class="tick">${r.id === current ? icon("check", 14) : ""}</span></button>`,
         )
-        .join("") + `<div class="media-network">${networkDetails(m)}</div>`,
+        .join("") +
+        `<div class="media-network"></div>` +
+        (m.media === "live" ? row("noise", "activity", "刚才有杂音") : ""),
       "menu network-panel",
     );
-    if (d)
+    if (d) {
+      this.view.network();
       d.onclick = (e) => {
+        if (target(e)?.dataset.a === "noise") {
+          dismiss();
+          return void copy(this.audio.diagnosticText(), () => notice("最近 60 秒诊断已复制"));
+        }
         const route = target(e)?.dataset.line;
         if (!route) return;
         dismiss();
@@ -329,6 +343,7 @@ export class Panels {
         else m.route = route;
         this.view.draw();
       };
+    }
   }
 
   facts(at: HTMLElement) {
@@ -478,7 +493,9 @@ export class Panels {
           line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
           line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
           `<div class="not-phone">${line("说话", segments("ptt", "说话", Number(m.ptt), ["常开", "按住空格"]), "keyboard")}</div>` +
-          (window.AudioWorkletNode ? rule + scope(a) : "") +
+          (window.AudioWorkletNode
+            ? rule + scope(a) + line("试麦", '<span class="test" id="test"></span>', "mic") + '<i class="played" id="played"></i>'
+            : "") +
           rule +
           line(
             "主题",
@@ -492,7 +509,10 @@ export class Panels {
     );
     if (!d) return;
     this.view.tracks.bind();
-    if ($("#scope", d)) bindScope(d, a, () => this.keep());
+    if ($("#scope", d)) {
+      bindScope(d, a, () => this.keep());
+      this.test(d);
+    }
     const out = $("#out", d);
     out.onclick = () => {
       if (sure(out, "再次点击以退出")) this.actions.logout();
@@ -572,6 +592,57 @@ export class Panels {
       ?.enumerateDevices()
       .then((list) => this.devicesList(list))
       .catch(() => {});
+  }
+
+  // Five seconds of one's own voice, heard back as it goes out or as it came in.
+  private test(d: HTMLElement) {
+    const a = this.audio,
+      keys = $("#test", d),
+      played = $("#played", d);
+    const key = (id: string, inner: string, name: string) =>
+      `<button class="key" type="button" data-test="${id}" aria-label="${name}" title="${name}">${inner}</button>`;
+    const show = ({ phase, progress, mode, error }: MicTestState) => {
+      if (d.inert) return;
+      const recording = phase === "starting" || phase === "recording",
+        ready = phase === "ready" || phase === "playing";
+      draw(
+        keys,
+        recording
+          ? `<span class="val num">${phase === "starting" ? "" : Math.max(1, Math.ceil(5 * (1 - progress))) + " 秒"}</span>` +
+              key("stop", icon("square", 12), "停止")
+          : ready
+            ? segments("heard", "回放", modes.indexOf(mode), ["处理后", "原声"]) +
+              key("start", icon("rotate-ccw", 14), "重录")
+            : key("start", "<i></i>", "录音"),
+      );
+      played.className = "played" + (phase === "recording" ? " rec" : phase === "playing" ? " on" : "");
+      played.style.setProperty("--p", String(progress));
+      if (phase === "error") this.actions.fail(new Fault("mic_test", error || "无法试麦"));
+    };
+    const modes: MicTestMode[] = ["processed", "raw"];
+    const idle: MicTestState = { phase: "stopped", progress: 0, mode: "processed" };
+    let phase = idle.phase,
+      open = false;
+    keys.onclick = (e) => {
+      const b = target(e);
+      if (!b) return;
+      if (b.dataset.index) return a.playTest(modes[+b.dataset.index]);
+      if (b.dataset.test === "stop") return a.stopTest();
+      open ||= !!this.m.room && this.m.controls.mic;
+      a.testMic((state) => {
+        // What was just said is played at once, as the others would hear it.
+        const done = phase === "recording" && state.phase === "ready";
+        phase = state.phase;
+        show(state);
+        if (done && !d.inert) a.playTest("processed");
+      });
+    };
+    d.addEventListener("close", () => {
+      a.stopTest();
+      // A test in a call mutes it, and leaves it so.
+      if (open && this.m.room && !this.m.controls.mic) notice("已静音");
+    });
+    show(idle);
   }
 
   devicesList(list: MediaDeviceInfo[]) {

@@ -226,6 +226,7 @@ function fold(el: HTMLElement) {
   el.removeAttribute("id");
   el.inert = true;
   el.dataset.closed = "";
+  el.dispatchEvent(new Event("close"));
   window.setTimeout(() => el.remove(), 100);
 }
 

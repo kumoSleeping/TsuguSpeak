@@ -1,8 +1,12 @@
+import { Diagnostics } from "./diag";
+import { MicTest, type MicTestMode, type MicTestState } from "./mic-test";
+import { MemberMix } from "./mix";
 import { Playback } from "./playback";
 import { monitor, type Network } from "./network";
 import type { CoreRoom, LocalAudioTrack } from "livekit-client/core";
 import type { Controls, Ticket } from "./api";
 import type { Expander, TxAudio, TxMeter } from "./tx-audio";
+export type { MicTestMode, MicTestState } from "./mic-test";
 
 class Meter {
   private samples = new Float32Array(1024);
@@ -70,6 +74,7 @@ type SendEffects = {
   tx: TxAudio;
   track: MediaStreamTrack;
   noise: boolean;
+  loaded: boolean;
 };
 
 type Input = {
@@ -90,7 +95,7 @@ type Events = {
   playback: (blocked: boolean) => void;
   network: (stats?: Network) => void;
   devices: (list: MediaDeviceInfo[]) => void;
-  micFound: () => void;
+  isolate: () => boolean;
 };
 
 export class AudioEngine {
@@ -102,28 +107,41 @@ export class AudioEngine {
   private prepared?: MicRequest;
   private acquiring?: MicRequest;
   private remotes = new Map<string, Remote>();
-  private mix = new Map<string, { volume: number; hush: boolean }>();
+  private mix = new MemberMix();
+  private history = new Diagnostics();
+  private test?: MicTest;
   private current = 0;
   private capture = 0;
   private loading = false;
   private restartMic = false;
+  private deferredMic = false;
   private ready = false;
   private kbps = 48;
   private rateQueue = Promise.resolve();
   private stopMonitor?: () => void;
   private blocked = false;
-  private missingInput = false;
-  private temporary = false;
   private devicesRevision = 0;
   private mic = false;
   private snd = true;
   private id = "";
-  device = "";
+  private activeDevice = "";
   private sink = "";
+  private sinkQueue = Promise.resolve();
+  preferredDevice = "";
+  preferredOutput = "";
+  get device() {
+    return this.activeDevice;
+  }
+  set device(id: string) {
+    this.devicesRevision++;
+    if (id !== this.activeDevice) this.stopTest();
+    this.preferredDevice = this.activeDevice = id;
+  }
   get output() {
     return this.sink;
   }
   set output(id: string) {
+    this.preferredOutput = id;
     this.sink = typeof HTMLMediaElement.prototype.setSinkId === "function" ? id : "";
   }
   ns = true;
@@ -141,6 +159,65 @@ export class AudioEngine {
     private events: Events,
   ) {
     navigator.mediaDevices?.addEventListener("devicechange", () => void this.devicesChanged());
+    if (navigator.mediaDevices) queueMicrotask(() => void this.devicesChanged());
+  }
+
+  get testing() {
+    return !!this.test;
+  }
+
+  testMic(onState: (state: MicTestState) => void) {
+    this.stopTest();
+    const error = (error: string) => onState({ phase: "error", progress: 0, mode: "processed", error });
+    this.unlock();
+    if (!this.ctx?.audioWorklet) return error("当前环境不支持试麦");
+    if (!this.events.isolate()) return error("请在通话标签页试麦");
+    // Do not wait for a fade or a network acknowledgement before recording.
+    if (this.input) this.input.raw.enabled = this.input.track.enabled = false;
+    const test = new MicTest(
+      this.ctx,
+      this.requestMic(),
+      (state) => {
+        if (this.test !== test) return;
+        if (state.phase === "error" || state.phase === "stopped") this.test = undefined;
+        onState(state);
+      },
+      micError,
+    );
+    this.test = test;
+    void test.start(this.expander, this.ns);
+  }
+
+  playTest(mode: MicTestMode) {
+    this.unlock();
+    void this.test?.play(mode, this.output);
+  }
+
+  stopTest() {
+    this.test?.stop();
+  }
+
+  diagnostics() {
+    return this.history.members().filter((row) => this.remotes.has(row.id));
+  }
+
+  private setup() {
+    const input = this.input;
+    const settings = input?.raw.getSettings();
+    const mode = !input || !this.mic ? "闭麦" : input.effects?.loaded ? "RNNoise"
+      : settings?.noiseSuppression ? "浏览器" : input.effects?.noise ? "加载中" : "关";
+    const gate = !this.mic || !input?.effects || !this.expander.enabled ? "关" :
+      (this.expander.auto ? "自动 " : "手动 ") + Math.round(this.txMeter().thresholdDb) + " dB";
+    return "采集 " + (settings?.sampleRate ?? "—") + " Hz  处理 " + (this.ctx?.sampleRate ?? "—") +
+      " Hz  降噪 " + mode + "  门限 " + gate;
+  }
+
+  diagnosticText() {
+    return this.history.text(this.setup());
+  }
+
+  markConnection(event: "重连" | "重新连接成功" | "连接失败" | "断线" | "已连接") {
+    this.history.mark(event);
   }
 
   // Unlock playback from the user gesture, before awaiting the join request.
@@ -356,27 +433,36 @@ export class AudioEngine {
       });
       // A signaling-only reconnect during a server update leaves RTP running.
       room.on(RoomEvent.Reconnecting, () => {
-        if (this.room === room) this.events.reconnecting();
+        if (this.room !== room) return;
+        this.markConnection("重连");
+        this.events.reconnecting();
       });
       room.on(RoomEvent.Reconnected, () => {
         if (this.room !== room) return;
+        this.markConnection("重新连接成功");
         this.events.connected();
         this.applyRate();
       });
       room.on(RoomEvent.Disconnected, (reason) => {
         if (this.room !== room || !this.ready) return;
+        this.markConnection("断线");
         this.stop();
         this.events.disconnected(reason === DisconnectReason.DUPLICATE_IDENTITY);
       });
       await room.connect(ticket.livekit_url, ticket.token);
       if (this.room !== room) return;
       this.ready = true;
-      this.stopMonitor = monitor(room, this.events.network);
+      this.markConnection("已连接");
+      this.stopMonitor = monitor(room, (stats, tracks) => {
+        this.history.sample(tracks, this.setup());
+        this.events.network(stats);
+      });
       this.events.connected();
       this.playback(this.ctx.state !== "running" || !room.canPlaybackAudio || this.blocked);
       this.syncMic();
     } catch (err) {
       if (generation !== this.current) return;
+      this.markConnection("连接失败");
       this.warn(!window.AudioContext ? "浏览器不支持语音" : connectionError(err));
       this.stop();
       this.events.disconnected(false);
@@ -384,16 +470,16 @@ export class AudioEngine {
   }
 
   stop() {
+    this.stopTest();
     this.current++;
     this.capture++;
     this.cancelMic();
     this.devicesRevision++;
-    this.missingInput = false;
     this.stopMonitor?.();
     this.stopMonitor = undefined;
     this.events.network();
     this.playback(false);
-    this.restartMic = this.loading = this.ready = false;
+    this.deferredMic = this.restartMic = this.loading = this.ready = false;
     this.release();
     for (const id of this.remotes.keys()) this.remove(id);
     const room = this.room;
@@ -437,9 +523,11 @@ export class AudioEngine {
       () => this.warn("自动音量平衡暂不可用，已恢复手动音量"),
     );
     this.remotes.set(id, { source, playback, meter: new Meter(source), track });
-    if (this.output)
-      void playback.setOutput(this.output).catch((error) => {
-        this.output = "";
+    const sink = this.output;
+    if (sink)
+      void playback.setOutput(sink).catch((error) => {
+        if (this.output !== sink || this.remotes.get(id)?.track !== track) return;
+        void this.routeOutput("").catch(() => this.playback(true));
         if (error?.name !== "NotSupportedError") this.warn("扬声器不可用");
       });
     this.apply(id);
@@ -459,17 +547,16 @@ export class AudioEngine {
   }
 
   get(id: string) {
-    return this.mix.get(id) ?? { volume: 100, hush: false };
+    return this.mix.get(id);
   }
   set(id: string, change: { volume?: number; hush?: boolean }) {
-    this.mix.set(id, { ...this.get(id), ...change });
+    this.mix.set(id, change);
     this.apply(id);
   }
 
-  controls({ mic, snd, temp }: Controls, gesture = false) {
-    this.temporary = temp;
+  controls({ mic, snd }: Controls, gesture = false) {
     this.snd = snd;
-    this.mic = mic && snd;
+    this.mic = mic && snd && !this.testing;
     if (!this.mic) this.cancelMic();
     else if (gesture && !this.input && !this.prepared && !this.acquiring) {
       this.unlock();
@@ -507,21 +594,25 @@ export class AudioEngine {
     const list = await navigator.mediaDevices.enumerateDevices().catch(() => undefined);
     if (!list || revision !== this.devicesRevision) return;
     const has = (kind: MediaDeviceKind, id: string) => list.some((d) => d.kind === kind && d.deviceId === id);
-    if (this.output && !has("audiooutput", this.output)) {
-      try {
-        await this.setOutput("");
-      } catch {
-        this.playback(true);
+    // Device IDs can be redacted before the first permission grant.
+    const visible = list.some((d) => d.deviceId);
+    const input = has("audioinput", this.preferredDevice) ? this.preferredDevice : "";
+    const output = has("audiooutput", this.preferredOutput) ? this.preferredOutput : "";
+    if (visible || !list.length) {
+      if (this.device !== input) {
+        this.activeDevice = input;
+        if (this.test) this.stopTest();
+        if (this.input || this.loading) void this.replaceMic();
+      }
+      if (this.output !== output && typeof HTMLMediaElement.prototype.setSinkId === "function") {
+        try {
+          await this.routeOutput(output);
+        } catch {
+          if (!output) this.playback(true);
+        }
       }
     }
-    if (this.device && !has("audioinput", this.device)) {
-      this.device = "";
-      await this.replaceMic();
-    }
-    if (this.ready && this.missingInput && list.some((d) => d.kind === "audioinput")) {
-      this.missingInput = false;
-      this.events.micFound();
-    }
+    if (revision !== this.devicesRevision) return;
     if (this.ready && this.ctx?.state !== "running") this.unlock();
     this.events.devices(list);
   }
@@ -530,13 +621,15 @@ export class AudioEngine {
     if (!this.ready) return;
     const allowed = this.room?.localParticipant.permissions?.canPublish !== false;
     if (this.input) {
-      if (this.mic && allowed && !this.loading && this.input.raw.readyState === "ended") {
+      const changed = this.deferredMic || this.input.device !== this.device || this.input.raw.readyState === "ended";
+      if (this.mic && allowed && !this.loading && changed) {
+        this.deferredMic = false;
         void this.replaceMic();
         return;
       }
       const input = this.input,
         effect = input.effects;
-      const active = this.mic && allowed;
+      const active = this.mic && allowed && !this.testing;
       if (!effect) {
         input.raw.enabled = active;
       } else if (active) {
@@ -562,6 +655,12 @@ export class AudioEngine {
     }
     const input = this.input;
     if (!input?.local) return this.syncMic();
+    // Never request or enable another capture as a side effect of plugging
+    // a headset into a muted call. Apply it on the next explicit unmute.
+    if (!this.mic || this.testing) {
+      this.deferredMic = true;
+      return;
+    }
     const capture = this.capture;
     this.loading = true;
     const device = this.device;
@@ -570,7 +669,7 @@ export class AudioEngine {
     try {
       const processingOnly = input.device === device && input.raw.readyState === "live";
       if (processingOnly) {
-        if (await this.configure(input.raw)) return;
+        if (await this.configure(input.raw)) return this.syncMic();
         if (this.input !== input || this.restartMic) return;
       }
       let stream = await this.captureStream(processingOnly);
@@ -591,8 +690,7 @@ export class AudioEngine {
       next = this.makeInput(stream, device);
       await this.attach(next);
       if (this.input !== input || this.restartMic) return;
-      const enabled = input.raw.enabled && this.mic;
-      next.raw.enabled = next.track.enabled = enabled;
+      next.raw.enabled = next.track.enabled = false;
       await input.local.replaceTrack(next.track, { userProvidedTrack: true });
       if (this.input !== input) return;
       next.local = input.local;
@@ -602,11 +700,8 @@ export class AudioEngine {
       this.syncMic();
     } catch (err) {
       if (this.input !== input) return;
-      if (this.device === device) this.device = input.device;
-      if (input.raw.readyState === "ended") {
-        this.missingInput = this.mic && !this.temporary;
-        this.failed();
-      }
+      if (this.device === device) this.activeDevice = input.device;
+      if (input.raw.readyState === "ended") this.failed();
       this.warn(micError(err));
     } finally {
       if (next && this.input !== next) this.dispose(next);
@@ -639,7 +734,7 @@ export class AudioEngine {
     const input: Input = { raw, device, track: raw, source, level: new Meter(source) };
     raw.onended = () => {
       if (this.input !== input) return;
-      this.device = "";
+      this.activeDevice = "";
       void this.replaceMic();
       void this.devicesChanged();
       this.warn("麦克风已断开，改用系统默认");
@@ -650,7 +745,9 @@ export class AudioEngine {
   private adopt(input: Input) {
     // A device may ignore the requested capture rate even with a 48 kHz graph.
     const expected = this.useModel;
+    const first = !this.input;
     this.input = input;
+    if (first) void this.devicesChanged();
     if (expected !== this.useModel) this.restartMic = true;
   }
 
@@ -673,7 +770,6 @@ export class AudioEngine {
     let raw: MediaStreamTrack | undefined;
     const automatic = !this.prepared;
     try {
-      this.missingInput = false;
       const prepared = this.prepared;
       this.prepared = undefined;
       const request = (this.acquiring = prepared ?? this.requestMic(true));
@@ -704,12 +800,9 @@ export class AudioEngine {
       raw?.stop();
       if (capture !== this.capture) return;
       this.release();
-      if (err instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(err.name)) {
-        if (this.device) {
-          this.device = "";
-          return void this.replaceMic();
-        }
-        this.missingInput = this.mic && !this.temporary;
+      if (this.device && err instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(err.name)) {
+        this.activeDevice = "";
+        return void this.replaceMic();
       }
       this.failed();
       if (automatic || (err instanceof DOMException && err.name === "TimeoutError")) this.promptMic();
@@ -731,6 +824,7 @@ export class AudioEngine {
   }
 
   txMeter(): TxMeter {
+    if (this.test?.meter) return this.test.meter;
     const input = this.input;
     const active = this.mic && input?.raw.enabled && input.track.enabled;
     const meter = active && input.effects?.tx.meter;
@@ -792,7 +886,8 @@ export class AudioEngine {
           this.warn("麦克风输入过载，建议调低系统音量");
         },
         onFallback: () => {
-          if (this.input !== input || input.effects?.tx !== tx || !this.useModel) return;
+          if (this.input !== input || !input.effects || input.effects.tx !== tx || !this.useModel) return;
+          input.effects.loaded = false;
           this.modelFailed = true;
           this.warn("已改用浏览器降噪");
           void this.replaceMic();
@@ -810,7 +905,7 @@ export class AudioEngine {
       const output = ctx.createMediaStreamDestination();
       output.channelCount = 1;
       input.source.connect(tx.node).connect(output);
-      return { tx, track: output.stream.getAudioTracks()[0], noise: false };
+      return { tx, track: output.stream.getAudioTracks()[0], noise: false, loaded: false };
     } catch {
       tx?.close();
       if (input.raw.readyState === "live") this.unavailable();
@@ -833,7 +928,10 @@ export class AudioEngine {
     if (effect.noise === noise) return;
     // Never wait for the model download while holding the microphone lock.
     effect.noise = noise;
-    void effect.tx.setRNNoise(noise);
+    effect.loaded = false;
+    void effect.tx.setRNNoise(noise).then(() => {
+      if (effect.noise && noise && this.useModel) effect.loaded = true;
+    });
   }
 
   private async switchProcessing() {
@@ -850,7 +948,7 @@ export class AudioEngine {
       if (input !== this.input || !!next !== this.processing) return;
       const track = next?.track ?? input.raw;
       if (track === input.track) return;
-      track.enabled = this.mic && this.room?.localParticipant.permissions?.canPublish !== false;
+      track.enabled = false;
       await input.local.replaceTrack(track, { userProvidedTrack: true });
       if (input !== this.input) return;
       this.detach(input, input.effects);
@@ -872,9 +970,25 @@ export class AudioEngine {
     return this.remotes.get(id)?.meter.level() ?? 0;
   }
 
+  private routeOutput(id: string) {
+    const change = this.sinkQueue.then(async () => {
+      const players = [...this.remotes.values()].map((peer) => peer.playback);
+      try {
+        await Promise.all(players.map((p) => p.setOutput(id)));
+        this.sink = id;
+      } catch (error) {
+        await Promise.allSettled(players.map((p) => p.setOutput(this.sink)));
+        throw error;
+      }
+    });
+    this.sinkQueue = change.catch(() => {});
+    return change;
+  }
+
   async setOutput(id: string) {
     if (typeof HTMLMediaElement.prototype.setSinkId !== "function") return;
-    await Promise.all([...this.remotes.values()].map((peer) => peer.playback.setOutput(id)));
-    this.output = id;
+    this.devicesRevision++;
+    await this.routeOutput(id);
+    this.preferredOutput = id;
   }
 }

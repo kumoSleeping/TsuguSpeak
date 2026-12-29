@@ -94,7 +94,22 @@ export class View {
   }
 
   network() {
-    for (const el of all(".media-network")) html(el, networkDetails(this.m));
+    for (const el of all(".media-network")) html(el, networkDetails(this.m) + (el.closest("#pop") ? this.heard() : ""));
+  }
+
+  // How each one's voice came through in the last minute.
+  private heard() {
+    const m = this.m;
+    if (m.media !== "live") return "";
+    const share = (value: number | null) =>
+      `<span${(value ?? 0) >= 2 ? ' class="bad"' : ""}>${value === null ? "—" : value.toFixed(1) + "%"}</span>`;
+    const rows = this.audio.diagnostics().flatMap(({ id, loss, jitter, concealed }) => {
+      const p = m.member(id);
+      if (!p) return [];
+      return `<span class="cut">${esc(p.name)}</span>${share(loss)}<span>${jitter === null ? "—" : Math.round(jitter) + " ms"}</span>${share(concealed)}`;
+    });
+    if (!rows.length) return "";
+    return `<div class="heard num"><b>最近 60 秒</b><b>丢包</b><b>抖动</b><b>补偿</b>${rows.join("")}</div>`;
   }
 
   private media() {

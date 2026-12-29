@@ -54,8 +54,14 @@ export class Voice {
         this.actions.update();
       },
       devices: (list) => actions.devices(list),
-      micFound: () => {
-        if (this.lease.held && this.slot && !m.ptt && m.controls.snd && can(m.me, "talk")) this.set({ mic: true });
+      isolate: () => {
+        if (this.joining || this.claiming || (m.room && !this.lease?.held)) return false;
+        if (m.room) {
+          this.restore = false;
+          this.previous = undefined;
+          this.set({ mic: false, temp: false });
+        }
+        return true;
       },
     });
   }
@@ -69,7 +75,7 @@ export class Voice {
     const m = this.m;
     if (m.room && !this.lease.held) return;
     const next = (m.controls = { ...m.controls, ...update });
-    if (!can(m.me, "talk") || !next.snd) next.mic = next.temp = false;
+    if (this.audio.testing || !can(m.me, "talk") || !next.snd) next.mic = next.temp = false;
     this.audio.controls(next, gesture && (m.media === "connecting" || m.media === "live"));
     this.actions.update();
     if (!m.room) return;
@@ -83,7 +89,7 @@ export class Voice {
 
   mic() {
     const m = this.m;
-    if (!m.room || m.controls.temp) return;
+    if (!m.room || m.controls.temp || this.audio.testing) return;
     if (!can(m.me, "talk")) return notice("已禁言");
     this.set({ mic: !m.controls.mic, snd: true }, true);
     this.audio.cue(m.controls.mic ? "on" : "off");
@@ -91,7 +97,7 @@ export class Voice {
 
   sound() {
     const m = this.m;
-    if (!m.room || m.controls.temp) return;
+    if (!m.room || m.controls.temp || this.audio.testing) return;
     if (m.controls.snd) {
       this.restore = m.controls.mic;
       this.set({ snd: false, mic: false });
@@ -102,7 +108,7 @@ export class Voice {
   temporary(on: boolean) {
     const m = this.m;
     if (on) {
-      if (!m.room || !this.lease.held || !can(m.me, "talk")) return;
+      if (this.audio.testing || !m.room || !this.lease.held || !can(m.me, "talk")) return;
       this.previous = m.controls;
       this.set({ temp: true, mic: true, snd: true }, true);
     } else if (this.previous) {
@@ -218,6 +224,7 @@ export class Voice {
   private async refresh() {
     if (!this.lease.held || !this.slot || this.joining) return;
     const revision = ++this.revision;
+    this.audio.markConnection("重连");
     this.status(this.retries ? "recovering" : "connecting");
     try {
       const ticket = await this.api.refresh(this.slot);
@@ -226,6 +233,7 @@ export class Voice {
       this.start(ticket);
     } catch (e) {
       if (revision !== this.revision) return;
+      this.audio.markConnection("连接失败");
       if (e instanceof Fault && e.code === "unauthorized") return this.actions.fail(e);
       if (e instanceof Fault && e.code === "not_joined") return this.leave(true);
       this.recover();

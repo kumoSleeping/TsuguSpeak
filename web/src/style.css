@@ -1656,6 +1656,43 @@ button.quote:hover {
 .ln .val#gate-db {
   width: auto;
 }
+/* One's own voice heard back: its keys on the line, how far it is under them. */
+.test {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.test .val {
+  width: auto;
+  margin-right: 4px;
+}
+.test .key {
+  width: 28px;
+  height: 28px;
+}
+.test .key > i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--err);
+}
+.played {
+  display: block;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--ink-3);
+  opacity: 0;
+  transform: scaleX(var(--p, 0));
+  transform-origin: 0 0;
+}
+.played.on,
+.played.rec {
+  opacity: 1;
+}
+.played.rec {
+  background: var(--err);
+}
 .rg {
   appearance: none;
   -webkit-appearance: none;
@@ -2487,6 +2524,28 @@ button.quote:hover {
   margin: 0;
   padding: 0;
   border: 0;
+}
+.heard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 52px);
+  gap: 6px 0;
+  margin-top: 6px;
+  padding: 8px 10px 6px;
+  border-top: 1px solid var(--edge);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+.heard b {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+.heard > :not(:nth-child(4n + 1)) {
+  display: block;
+  text-align: right;
+}
+.network-panel [data-a="noise"] {
+  margin-top: 4px;
 }
 .network-panel .fd {
   min-height: 28px;
