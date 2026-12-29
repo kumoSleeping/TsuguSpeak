@@ -91,11 +91,11 @@ export class Tracks {
   private members: Member[] = [];
   private recorded = new Set<string>();
   private listening = false;
-  private lastSample = 0;
   private lastFrame = 0;
   private lastNeed = 0;
   private animation = 0;
   private idleTimer = 0;
+  private sampleTimer = 0;
   private hasRoom = false;
   private labels: HTMLElement[] = [];
   private canvases: HTMLCanvasElement[] = [];
@@ -178,10 +178,23 @@ export class Tracks {
       clearTimeout(this.idleTimer);
       this.idleTimer = 0;
     }
+    if (this.sampleTimer) {
+      clearInterval(this.sampleTimer);
+      this.sampleTimer = 0;
+    }
   }
 
   private kick() {
     if (!this.hasRoom || document.hidden) return;
+    if (!this.sampleTimer) {
+      this.sample();
+      this.syncLabels();
+      this.sampleTimer = window.setInterval(() => {
+        if (!this.hasRoom || document.hidden) return;
+        this.sample();
+        this.syncLabels();
+      }, 33);
+    }
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = 0;
@@ -310,12 +323,6 @@ export class Tracks {
   private frame = (at: number) => {
     this.animation = 0;
     if (!this.hasRoom || document.hidden) return;
-    const sinceSample = at - this.lastSample;
-    if (sinceSample >= 33 || this.lastSample === 0) {
-      this.lastSample = at;
-      this.sample();
-      this.syncLabels();
-    }
     const passed = this.lastFrame ? at - this.lastFrame : 16;
     this.lastFrame = at;
     if (!this.width) {
