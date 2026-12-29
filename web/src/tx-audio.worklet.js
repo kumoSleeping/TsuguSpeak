@@ -253,6 +253,8 @@ class SendGain {
   modelFrames = 0;
   history = new Uint8Array(40);
   bins = new Uint16Array(121);
+  recent = new Float64Array(4);
+  recentCursor = 0;
   count = 0;
   settled = 0;
   targetLufs = -18;
@@ -270,7 +272,7 @@ class SendGain {
       }
     }
     if (Number.isFinite(initialAutoDb)) {
-      this.autoDb = this.targetDb = Math.max(-12, Math.min(18, initialAutoDb));
+      this.autoDb = this.targetDb = Math.max(-12, Math.min(12, initialAutoDb));
       this.savedDb = this.autoDb;
     }
   }
@@ -321,16 +323,21 @@ class SendGain {
 
   update(port) {
     const model = this.modelFrames >= 5;
+    const mean = this.speechFrames >= 6 ? this.total / this.speechFrames : 0;
+    this.recent[this.recentCursor++ % 4] = mean;
+    const sustained = (this.recent[0] + this.recent[1] + this.recent[2] + this.recent[3]) / 4;
     if (this.speechFrames < 6) {
       this.active = false;
       return;
     }
-    const mean = this.total / this.speechFrames;
     const meanDb = 10 * Math.log10(Math.max(1e-8, mean));
-    const minDb = model ? -48 : -42;
+    const sustainedDb = 10 * Math.log10(Math.max(1e-8, sustained));
+    const minDb = -36;
     const crest = model ? 12 : 8;
-    // Reject near-silence, sharp transients (keystrokes), and brief clicks.
-    if (meanDb < minDb || this.strongest > mean * crest) {
+    // Match the receive-side -36 dBFS learning floor and require 400 ms of
+    // sustained voiced energy so quiet speaker leak (-45..-40 dBFS), typing,
+    // and clicks never lift auto gain.
+    if (meanDb < minDb || sustainedDb < minDb || this.strongest > mean * crest) {
       this.active = false;
       return;
     }
@@ -350,7 +357,7 @@ class SendGain {
       i++;
     }
     const estDb = -60 + i / 2;
-    this.targetDb = Math.max(-12, Math.min(18, this.targetLufs - estDb));
+    this.targetDb = Math.max(-12, Math.min(12, this.targetLufs - estDb));
     if (Math.abs(this.targetDb - this.autoDb) <= 0.3) this.settled++;
     else this.settled = 0;
     const moved = Number.isFinite(this.savedDb)
@@ -369,6 +376,7 @@ class SendGain {
   resetWindow() {
     this.samples = this.sum = this.peak = this.frames = 0;
     this.total = this.strongest = this.speechFrames = this.modelFrames = 0;
+    this.recent.fill(0);
     this.active = false;
   }
 

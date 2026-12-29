@@ -9,12 +9,12 @@ import type { Controls, Ticket } from "./api";
 import type { Expander, MicGain, TxAudio, TxMeter } from "./tx-audio";
 export type { MicTestMode, MicTestState } from "./mic-test";
 
-const txGainKey = "tsuguspeak.txgain.v1";
+const txGainKey = "tsuguspeak.txgain.v2";
 function readAutoGain(device: string) {
   try {
     const raw = JSON.parse(localStorage.getItem(txGainKey) ?? "{}");
     const v = raw?.[device || "default"];
-    return Number.isFinite(v) ? Math.max(-12, Math.min(18, v)) : undefined;
+    return Number.isFinite(v) ? Math.max(-12, Math.min(12, v)) : undefined;
   } catch {
     return undefined;
   }
@@ -22,7 +22,7 @@ function readAutoGain(device: string) {
 function saveAutoGain(device: string, db: number) {
   try {
     const raw = JSON.parse(localStorage.getItem(txGainKey) ?? "{}");
-    raw[device || "default"] = Math.max(-12, Math.min(18, Math.round(db * 100) / 100));
+    raw[device || "default"] = Math.max(-12, Math.min(12, Math.round(db * 100) / 100));
     localStorage.setItem(txGainKey, JSON.stringify(raw));
   } catch {}
 }
