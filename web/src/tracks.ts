@@ -292,28 +292,27 @@ export class Tracks {
     }
   }
 
-  private scheduleNext(at: number, bar: number) {
+  private scheduleNext(at: number) {
     if (!this.hasRoom || document.hidden) return;
-    // Stay on 60/120 Hz rAF only while actively gliding/interacting; otherwise sleep on a calm timer.
-    if (this.gliding || this.dirty) {
+    // Stay vsync-locked while live or gliding so scrolling never stutters;
+    // TrackCache skips every sub-pixel frame with zero canvas draw calls.
+    if (this.live || this.gliding || this.dirty) {
       this.animation = requestAnimationFrame(this.frame);
       return;
     }
-    const anyoneSpeaking = [...this.levels.values()].some((v) => v > 0.05);
-    const delay = anyoneSpeaking ? 50 : this.live ? clip(bar / 2, 100, 500) : 250;
     this.idleTimer = window.setTimeout(() => {
       this.idleTimer = 0;
       if (this.hasRoom && !document.hidden && !this.animation) {
         this.animation = requestAnimationFrame(this.frame);
       }
-    }, Math.max(50, delay - (performance.now() - at)));
+    }, Math.max(50, 200 - (performance.now() - at)));
   }
 
   private frame = (at: number) => {
     this.animation = 0;
     if (!this.hasRoom || document.hidden) return;
     const sinceSample = at - this.lastSample;
-    if (sinceSample >= 45 || this.lastSample === 0) {
+    if (sinceSample >= 33 || this.lastSample === 0) {
       this.lastSample = at;
       this.sample();
       this.syncLabels();
@@ -321,13 +320,13 @@ export class Tracks {
     const passed = this.lastFrame ? at - this.lastFrame : 16;
     this.lastFrame = at;
     if (!this.width) {
-      this.scheduleNext(at, 200);
+      this.scheduleNext(at);
       return;
     }
     this.glide(Math.min(passed, 50));
     const level = this.level,
       bar = point * 2 ** level;
-    if (this.dirty || (this.live && at - this.lastPaint > clip(bar / 2, 95, 500))) {
+    if (this.dirty || this.live || this.gliding) {
       this.dirty = false;
       this.lastPaint = at;
       this.paint(level, bar);
@@ -340,7 +339,7 @@ export class Tracks {
         });
       }
     }
-    this.scheduleNext(at, bar);
+    this.scheduleNext(at);
   };
 
   /** Bars twice as wide wherever they would stand too close. */
