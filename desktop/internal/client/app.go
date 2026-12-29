@@ -210,12 +210,16 @@ func (d *desktop) start() {
 }
 
 func (d *desktop) show() {
+	d.reveal(true)
+}
+
+func (d *desktop) reveal(focusContent bool) {
 	if d.win.IsMinimized() {
 		d.win.Restore()
 	}
 	d.win.Show()
 	d.win.Focus()
-	if d.shown != nil && d.pending == nil {
+	if focusContent && d.shown != nil && d.pending == nil {
 		d.shown.Focus()
 	}
 }

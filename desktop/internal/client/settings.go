@@ -25,25 +25,26 @@ func (d *desktop) showHome(view string) {
 	}
 	d.homeView = view
 	d.syncWindowTheme()
-	d.show()
+	// Avoid focusing the outgoing WebView right before switching to home (IME reactivation churn).
+	d.reveal(d.shown == d.home)
 	dark := d.currentDark()
 	if d.shown != d.home && d.homeReady && (!d.homeDarkSet || d.homeDark != dark) {
 		d.homeDark = dark
 		d.homeDarkSet = true
 		p := d.home.Page()
 		_ = preferenceTheme.EmitPage(p, dark)
+		// Apply root dark attribute immediately without stalling on rAF inside a hidden WebView.
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 			defer cancel()
 			_, _ = p.EvalContext(ctx, fmt.Sprintf(`(() => {
 				const dark = %t;
 				document.documentElement.dataset.dark = String(dark);
 				const meta = document.querySelector('meta[name="color-scheme"]');
 				if (meta) meta.content = dark ? "dark" : "light";
-				return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 			})()`, dark))
 			mygo.RunOnMain(func() {
-				if !d.quitting && d.home != nil {
+				if !d.quitting && d.home != nil && d.shown != d.home {
 					d.display(d.home)
 					d.publish()
 				}
