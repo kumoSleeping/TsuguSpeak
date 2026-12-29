@@ -17,7 +17,7 @@ func TestServerSelection(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"ok":true}`)
+		fmt.Fprint(w, `{"ok":true,"service":"tsuguspeak"}`)
 	}))
 	defer s.Close()
 	origin, err := address(s.Listener.Addr().String())
@@ -26,6 +26,41 @@ func TestServerSelection(t *testing.T) {
 	}
 	if err = check(t.Context(), origin, false); err != nil {
 		t.Fatal(err)
+	}
+	legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_ir/health":
+			fmt.Fprint(w, `{"ok":true}`)
+		case "/":
+			fmt.Fprint(w, `<!doctype html><head><title>TsuguSpeak</title></head>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer legacy.Close()
+	if err = check(t.Context(), legacy.URL, true); err != nil {
+		t.Fatalf("legacy TsuguSpeak rejected: %v", err)
+	}
+	iridium := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_ir/health":
+			fmt.Fprint(w, `{"ok":true}`)
+		case "/":
+			fmt.Fprint(w, `<!doctype html><head><title>Iridium</title></head>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer iridium.Close()
+	if err = check(t.Context(), iridium.URL, true); err == nil || !strings.Contains(err.Error(), "TsuguSpeak") {
+		t.Fatalf("iridium server should be rejected: %v", err)
+	}
+	wrongService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"service":"iridium"}`)
+	}))
+	defer wrongService.Close()
+	if err = check(t.Context(), wrongService.URL, true); err == nil || !strings.Contains(err.Error(), "TsuguSpeak") {
+		t.Fatalf("wrong service should be rejected: %v", err)
 	}
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.URL+"/_ir/health", http.StatusFound)

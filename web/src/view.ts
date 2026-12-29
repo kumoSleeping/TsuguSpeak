@@ -5,7 +5,7 @@ import { icon, type Icon } from "./icon";
 import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { allowedPage, networkDetails, settings } from "./settings";
-import { knob, ruler, track, Tracks } from "./tracks";
+import { fader, ruler, track, Tracks } from "./tracks";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 
@@ -24,9 +24,6 @@ const key = (action: string, text: string, i: Icon, off = false) =>
 
 const callAction = (action: string, i: Icon, label: string, hint: string) =>
   `<button class="call-action" data-do="${action}" title="${hint}" aria-label="${label}，${hint}">${icon(i, 14)}<span>${label}</span></button>`;
-
-const takeCallBar = callAction("take", "headphones", "接管通话", "通话在其他设备或标签页");
-const takeCallDock = callAction("take", "headphones", "接管", "通话在其他设备或标签页");
 
 export class View {
   tracks: Tracks;
@@ -190,7 +187,6 @@ export class View {
   private callHint() {
     const m = this.m;
     if (!m.room) return "";
-    if (m.media === "other") return takeCallBar;
     if (m.media === "failed") return callAction("reconnect", "rotate-ccw", "重连", "语音已断开");
     if (m.media === "recovering") return "重连中";
     return m.blocked && m.me.snd ? callAction("resume", "play", "播放声音", "浏览器已暂停播放") : "";
@@ -203,7 +199,8 @@ export class View {
     status.hidden = !content;
     html(status, content);
     const passive = this.m.media === "other";
-    for (const b of all<HTMLButtonElement>(".talk,[data-do=mic],[data-do=snd],[data-do=leave]")) b.disabled = passive;
+    // The microphone's key is the way to bring the call here.
+    for (const b of all<HTMLButtonElement>("[data-do=snd],[data-do=leave]")) b.disabled = passive;
   }
 
   updates() {
@@ -247,11 +244,8 @@ export class View {
       $("#me"),
       `<button class="self" id="self" data-do="${m.page ? "set" : "audio"}" aria-label="${m.page ? "返回" : esc(p.name)}">
       ${avatar(p)}<span class="t"><span class="cut">${esc(p.name)}</span>${m.room ? `<span class="xs cut">${esc(m.room.name)}</span>` : ""}</span></button>` +
-        (m.room
-          ? m.media === "other"
-            ? takeCallDock
-            : key("mic", p.mic ? "静音" : "开麦", p.mic ? "mic" : "mic-off", !p.mic) +
-              this.held(p)
+        (m.room && m.media !== "other"
+          ? key("mic", p.mic ? "静音" : "开麦", p.mic ? "mic" : "mic-off", !p.mic) + this.held(p)
           : "") +
         `<button class="key" id="gear" data-do="set" aria-label="${m.page ? "返回" : "设置"}" title="${m.page ? "返回" : "设置"}">${icon(m.page ? "chevron-left" : "settings", 17)}${waiting && !m.page && can(m.user, "admin") ? `<span id="request-count" class="num">${waiting}</span>` : ""}</button>`,
     );
@@ -331,11 +325,11 @@ export class View {
     }
   }
 
-  private status(p: Member) {
+  private status(p: Member, showDuck = true) {
     const { volume, hush } = this.audio.get(p.id),
       other = p.id !== this.m.user.id;
     if (hush) return icon("volume-x", 12) + "已屏蔽";
-    if (other && this.audio.lowered(p.id)) {
+    if (showDuck && other && this.audio.lowered(p.id)) {
       const pct = Math.round(this.audio.factor(p.id) * 100);
       return `<span class="num vol-pct">${pct ? pct + "%" : "静音"}</span>`;
     }
@@ -361,8 +355,9 @@ export class View {
         if (!other)
           return `<div class="tr${off}"><div class="who-head"><button class="by-whom" type="button" data-who="${id}">${who}</button></div>${track(id, records(c, p.id))}</div>`;
         const f = this.audio.factor(p.id),
+          pct = Math.round(f * 100),
           dim = f < 0.995;
-        return `<div class="tr${off}${dim ? " under" : ""}"><div class="who-head"><button class="by-whom" type="button" data-who="${id}">${who}</button>${knob(id, name, f)}</div>${track(id, records(c, p.id))}</div>`;
+        return `<div class="tr${off}${dim ? " under" : ""}"><div class="who-head has-fader"><button class="av-btn" type="button" data-who="${id}" aria-label="${name}">${avatar(p)}</button><div class="who-meta"><div class="nm-line"><button class="by-whom-nm" type="button" data-who="${id}"><span class="n cut">${name}</span></button><span class="f-pct num${dim ? " active" : ""}${!pct ? " zero" : ""}">${pct ? pct + "%" : "静音"}</span></div>${fader(id, name, f)}<span class="s xs"></span></div></div>${track(id, records(c, p.id))}</div>`;
       })
       .join("");
   }
@@ -469,7 +464,8 @@ export class View {
     );
     for (const [i, row] of all("#tracks .tr").entries()) {
       const p = ps[i];
-      html($(".s", row), this.status(p));
+      const said = row.querySelector<HTMLElement>(".s");
+      if (said) html(said, this.status(p, !row.querySelector(".has-fader")));
       const el = $(".face", row);
       let badge = $(".bdg", el);
       if (p.snd && p.mic && !p.gagged) badge?.remove();
@@ -494,7 +490,9 @@ export class View {
   }
 
   private controls() {
-    const p = this.m.me;
+    // What another device's microphone does is not this key's to show.
+    const passive = this.m.media === "other",
+      p = passive ? { ...this.m.me, mic: false, temp: false } : this.m.me;
     const el = $("#talk");
     el.dataset.face = p.id;
     el.classList.toggle("temp", p.temp);
@@ -502,8 +500,8 @@ export class View {
     el.setAttribute("aria-pressed", String(p.mic));
     const label = p.temp ? "松开" : p.mic ? "静音" : "开麦";
     el.setAttribute("aria-label", label);
-    el.title = p.temp ? "松开静音" : p.mic ? "静音" : "点击开麦，按住临时说话";
-    html(el, icon(p.mic ? "mic" : "mic-off", 18) + label);
+    el.title = p.temp ? "松开静音" : p.mic ? "静音" : passive ? "通话在其他设备，点击转到这里并开麦" : "点击开麦，按住临时说话";
+    html(el, icon(p.mic ? "mic" : "mic-off", 19));
     html($(".held"), this.held(p));
   }
 

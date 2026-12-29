@@ -2,7 +2,7 @@ import { can, type Account, type LoginRequest, type api as endpoints } from "./a
 import { icon } from "./icon";
 import type { Model } from "./model";
 import { block, field, head, settle } from "./settings";
-import { $, chooser, dismiss, esc, face, issued, list, loginUrl, pop, sure, toggle, type Option } from "./ui";
+import { $, chooser, dismiss, esc, face, issued, list, loginUrl, onDismiss, pop, sure, toggle, type Option } from "./ui";
 
 const date = (time: number) =>
   new Date(time).toLocaleString("zh-CN", {
@@ -119,12 +119,22 @@ export class Directory {
   private queueVersion = 0;
   private memberVersion = 0;
   private timer = 0;
+  private dismissed = new Set<string>();
+  private showing = "";
+  private deciding = false;
   constructor(
     private m: Model,
     private api: typeof endpoints,
     private draw: () => void,
     private fail: (error: unknown) => void,
-  ) {}
+  ) {
+    onDismiss(() => {
+      if (this.showing && !this.deciding) this.dismissed.add(this.showing);
+      this.showing = "";
+      this.deciding = false;
+      this.askNext();
+    });
+  }
 
   reset() {
     const m = this.m;
@@ -151,6 +161,7 @@ export class Directory {
       if (version !== this.queueVersion) return;
       this.m.queue = { open: queue.open, requests: queue.requests ?? [] };
       this.expire();
+      this.askNext();
     } catch (err) {
       if (version === this.queueVersion) this.error(err);
     }
@@ -182,8 +193,12 @@ export class Directory {
     const now = Date.now();
     queue.requests = queue.requests.filter((r) => r.status === "pending" && r.expires_at > now);
     for (const id of this.m.bindings.keys()) if (!queue.requests.some((r) => r.id === id)) this.m.bindings.delete(id);
+    for (const id of [...this.dismissed]) if (!queue.requests.some((r) => r.id === id)) this.dismissed.delete(id);
     const card = $("#pop .review");
-    if (card && !queue.requests.some((r) => r.id === card.dataset.request)) dismiss();
+    if (card && !queue.requests.some((r) => r.id === card.dataset.request)) {
+      this.showing = "";
+      dismiss();
+    }
     if (queue.requests.length)
       this.timer = window.setTimeout(
         () => this.expire(),
@@ -196,11 +211,13 @@ export class Directory {
     if (!this.m.queue) return void this.loadQueue();
     this.m.queue.open = open;
     this.draw();
+    if (open) this.askNext();
   }
 
   request(r: LoginRequest, added = false) {
     const m = this.m;
     if (!can(m.user, "admin")) return;
+    if (added) this.dismissed.delete(r.id);
     if (m.queue) {
       m.queue.requests = m.queue.requests.filter((x) => x.id !== r.id);
       if (added && r.status === "pending") m.queue.requests.unshift(r);
@@ -210,10 +227,17 @@ export class Directory {
     if (added) this.ask(r);
   }
 
-  // While applications are taken, a new one asks at once.
+  private askNext() {
+    if (!this.m.queue?.open || this.m.page === "members" || $("#pop")) return;
+    const next = this.m.queue.requests.find((r) => !this.dismissed.has(r.id));
+    if (next) this.ask(next);
+  }
+
+  // While applications are taken, a new one asks at once (or once any open popover closes).
   private ask(r: LoginRequest) {
     if (!this.m.queue?.open || $("#pop")) return;
     const at = $("#app.in .bar") ?? $("#gear");
+    if (!at) return;
     const panel = pop(
       at,
       `<div class="review" data-request="${esc(r.id)}"><div class="review-h"><b class="cut">${esc(r.name)}</b>${face(r)}</div>
@@ -221,11 +245,13 @@ export class Directory {
       <div class="pair"><button type="button" data-deny="${esc(r.id)}">拒绝</button><button class="primary" type="button" data-allow="${esc(r.id)}">批准</button></div></div>`,
       "pad",
     );
-    if (panel)
+    if (panel) {
+      this.showing = r.id;
       panel.onclick = (e) => {
         const b = (e.target as Element).closest("button");
         if (b) void this.click(b);
       };
+    }
   }
 
   private toggleFold(b: HTMLElement, id: string) {
@@ -265,11 +291,17 @@ export class Directory {
       if (id) {
         const review = !!b.closest(".review");
         const application = m.queue?.requests.find((r) => r.id === id);
-        await this.api.approve(id, !!d.allow, (d.allow && !review && m.bindings.get(id)) || undefined);
-        if (application) this.request(application);
-        else if (review) dismiss();
-        const next = m.queue?.requests.at(-1);
-        if (review && next) this.ask(next);
+        if (review) this.deciding = true;
+        try {
+          await this.api.approve(id, !!d.allow, (d.allow && !review && m.bindings.get(id)) || undefined);
+          if (review) this.showing = "";
+          if (application) this.request(application);
+          else if (review) dismiss();
+          const next = m.queue?.requests.find((r) => r.id !== id && !this.dismissed.has(r.id));
+          if (review && next) this.ask(next);
+        } finally {
+          if (review) this.deciding = false;
+        }
         return;
       }
       const target = b.closest<HTMLElement>("[data-account]")?.dataset.account;

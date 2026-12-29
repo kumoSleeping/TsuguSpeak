@@ -296,6 +296,10 @@ function fold(el: HTMLElement) {
 
 let anchor: HTMLElement | null = null;
 let opener: HTMLElement | null = null;
+const dismissListeners = new Set<() => void>();
+export function onDismiss(fn: () => void) {
+  dismissListeners.add(fn);
+}
 function shut(restore = false) {
   const list = $("#list");
   if (list) fold(list);
@@ -306,7 +310,12 @@ function shut(restore = false) {
 export function dismiss(restore = false) {
   shut();
   const el = $("#pop");
-  if (el) fold(el);
+  if (el) {
+    fold(el);
+    window.setTimeout(() => {
+      if (!$("#pop")) for (const fn of dismissListeners) fn();
+    }, 220);
+  }
   if (!anchor?.matches(".cat")) anchor?.removeAttribute("aria-expanded");
   if (restore) anchor?.focus();
   anchor = null;

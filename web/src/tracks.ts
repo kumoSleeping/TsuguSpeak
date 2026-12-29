@@ -31,12 +31,13 @@ export const ruler = (shown: boolean, uneven: boolean) =>
   `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}>${chooser("span", "时间范围")}<div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
 export const track = (id: string, recorded: boolean) =>
   `<div class="lane">${recorded ? `<canvas class="wave" data-cv="${id}"></canvas>` : '<span class="norec xs">未记录</span>'}</div>`;
-/** Studio 270° rotary attenuator: full clockwise = 100%, counter-clockwise = 0%. */
-export const knob = (id: string, name: string, factor: number) => {
+/** Flat hairline horizontal volume bar under the teammate's name (Scheme A),
+ *  with rightward rubber-band tension and a magnetic focus-snap detent. */
+export const fader = (id: string, name: string, factor: number) => {
   const pct = Math.round(factor * 100),
     dim = factor < 0.995,
     text = pct ? pct + "%" : "静音";
-  return `<button class="knob${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" data-duck="${id}" aria-label="${name}的增益旋钮" title="拖动或滚轮调节，单击 15%，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><svg class="k-ring" viewBox="0 0 30 30" aria-hidden="true"><circle class="k-tr" cx="15" cy="15" r="13"/><circle class="k-val" cx="15" cy="15" r="13"/></svg><span class="k-cap" aria-hidden="true"></span></button>`;
+  return `<button class="hfader${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" data-duck="${id}" aria-label="${name}的音量" title="左右拖动或滚轮调节，继续右拉压低其他人，单击 15%，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><span class="hf-track" aria-hidden="true"><i class="hf-fill"></i><b class="hf-notch"></b></span></button>`;
 };
 
 type ScrubState = {
@@ -44,9 +45,9 @@ type ScrubState = {
   el: HTMLElement;
   pointer: number;
   startX: number;
-  startY: number;
   snap: ScrubSnapshot;
   moved: boolean;
+  snapped: boolean;
 };
 
 export class Tracks {
@@ -331,7 +332,13 @@ export class Tracks {
       el.setAttribute("aria-valuenow", String(pct));
       el.setAttribute("aria-valuetext", pct ? pct + "%" : "静音");
       row?.classList.toggle("under", dim);
-      if ((dim || id === activeId) && row && !this.audio.get(id).hush) {
+      const badge = row?.querySelector<HTMLElement>(".f-pct");
+      if (badge) {
+        const text = pct ? pct + "%" : "静音";
+        if (badge.textContent !== text) badge.textContent = text;
+        badge.classList.toggle("active", dim);
+        badge.classList.toggle("zero", !pct);
+      } else if ((dim || id === activeId) && row && !this.audio.get(id).hush) {
         const s = $(".s", row);
         if (s) s.innerHTML = `<span class="num vol-pct">${pct ? pct + "%" : "静音"}</span>`;
       }
@@ -354,7 +361,12 @@ export class Tracks {
       true,
     );
 
-    // Rotary gain knob: drag left/down turns one down; drag right/up turns everyone else down.
+    // Horizontal hairline fader: drag left lowers target; pulling past 100% stretches
+    // with rubber-band tension and clicks into focus mode, lowering everyone else.
+    const rangePx = 92,
+      snapPx = 38,
+      unsnapPx = 22,
+      pushRangePx = 72;
     room.addEventListener("pointerdown", (e) => {
       const el = (e.target as Element).closest<HTMLElement>("[data-duck]");
       if (!el || e.button || !e.isPrimary) return;
@@ -365,31 +377,79 @@ export class Tracks {
         el,
         pointer: e.pointerId,
         startX: e.clientX,
-        startY: e.clientY,
         snap: this.audio.beginScrub(peers),
         moved: false,
+        snapped: false,
       };
     });
     room.addEventListener("pointermove", (e) => {
       const s = this.scrub;
       if (!s || s.pointer !== e.pointerId) return;
-      const dx = e.clientX - s.startX,
-        dy = e.clientY - s.startY;
+      const dx = e.clientX - s.startX;
       if (!s.moved) {
-        if (Math.hypot(dx, dy) < 3) return;
+        if (Math.abs(dx) < 3) return;
         s.moved = true;
         s.el.classList.add("dragging");
         $("#tracks")?.classList.add("scrubbing");
       }
-      this.audio.scrub(s.snap, s.id, (dx - dy) / 96);
+      const s0 = s.snap.start.get(s.id) ?? 1,
+        needPx = (1 - s0) * rangePx,
+        overPx = dx - needPx,
+        canFocus = s.snap.start.size > 1,
+        row = s.el.closest<HTMLElement>(".tr");
+      if (overPx <= 0 || !canFocus) {
+        s.snapped = false;
+        s.el.style.setProperty("--pull", "0px");
+        s.el.style.setProperty("--tension", "0");
+        s.el.classList.remove("tension", "snapped");
+        row?.classList.remove("focus-snap");
+        this.audio.scrub(s.snap, s.id, Math.min(1 - s0, dx / rangePx));
+      } else {
+        if (!s.snapped && overPx >= snapPx) {
+          s.snapped = true;
+          s.el.style.setProperty("--pull", "0px");
+          s.el.style.setProperty("--tension", "0");
+          s.el.classList.remove("tension");
+          s.el.classList.add("snapped");
+          if (row) {
+            row.classList.remove("focus-snap");
+            void row.offsetWidth;
+            row.classList.add("focus-snap");
+          }
+          try {
+            navigator.vibrate?.(12);
+          } catch {}
+        } else if (s.snapped && overPx < unsnapPx) {
+          s.snapped = false;
+          s.el.classList.remove("snapped");
+          row?.classList.remove("focus-snap");
+        }
+        if (s.snapped) {
+          const push = 0.5 + Math.min(0.5, (Math.max(0, overPx - snapPx) / pushRangePx) * 0.5);
+          s.el.style.setProperty("--pull", "0px");
+          s.el.style.setProperty("--tension", "0");
+          this.audio.scrub(s.snap, s.id, 1 - s0 + push);
+        } else {
+          const pull = Math.min(18, overPx * 0.45);
+          const tension = Math.min(1, overPx / snapPx);
+          s.el.style.setProperty("--pull", `${pull.toFixed(1)}px`);
+          s.el.style.setProperty("--tension", tension.toFixed(3));
+          s.el.classList.add("tension");
+          this.audio.scrub(s.snap, s.id, 1 - s0);
+        }
+      }
       this.syncKnobs(s.id);
     });
     const finishScrub = (e: PointerEvent) => {
       const s = this.scrub;
       if (!s || s.pointer !== e.pointerId) return;
       this.scrub = undefined;
-      s.el.classList.remove("dragging");
+      s.el.style.setProperty("--pull", "0px");
+      s.el.style.setProperty("--tension", "0");
+      s.el.classList.remove("dragging", "tension", "snapped");
       $("#tracks")?.classList.remove("scrubbing");
+      const row = s.el.closest<HTMLElement>(".tr");
+      if (row) window.setTimeout(() => row.classList.remove("focus-snap"), 420);
       if (s.moved) {
         this.scrubbedAt = performance.now();
         this.changed();

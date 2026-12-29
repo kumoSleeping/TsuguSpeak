@@ -94,7 +94,9 @@ type guildID struct {
 func (s Server) Handler(dist fs.FS) http.Handler {
 	s.limits = newMediaLimits(config.MediaRateKbps())
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_ir/health", reply(func(http.ResponseWriter, *http.Request) (any, error) { return nil, nil }))
+	mux.HandleFunc("GET /_ir/health", reply(func(http.ResponseWriter, *http.Request) (any, error) {
+		return map[string]any{"ok": true, "service": "tsuguspeak"}, nil
+	}))
 	s.images(mux)
 	s.sounds(mux)
 	mux.HandleFunc("GET /v1/internal/serverlinks", reply(func(http.ResponseWriter, *http.Request) (any, error) {

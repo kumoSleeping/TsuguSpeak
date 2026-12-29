@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,22 +93,46 @@ func transportFor(direct bool) *http.Transport {
 }
 
 func check(ctx context.Context, origin string, direct bool) error {
+	c := http.Client{Transport: transportFor(direct), Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/_ir/health", nil)
 	if err != nil {
 		return err
 	}
-	c := http.Client{Transport: transportFor(direct), Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
 	res, err := c.Do(req)
 	if err != nil {
 		return errors.New("无法连接服务器")
 	}
 	defer res.Body.Close()
-	var health struct{ OK bool }
+	var health struct {
+		OK      bool   `json:"ok"`
+		Service string `json:"service"`
+	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, 4097))
 	if res.StatusCode != http.StatusOK || err != nil || len(b) > 4096 || json.Unmarshal(b, &health) != nil || !health.OK {
 		return errors.New("服务器未就绪")
+	}
+	if health.Service == "tsuguspeak" {
+		return nil
+	}
+	if health.Service != "" {
+		return errors.New("不是 TsuguSpeak 服务器")
+	}
+	// Fallback for older TsuguSpeak servers that return {"ok":true} without service;
+	// rejects Iridium and other apps sharing the /_ir/health endpoint.
+	pageReq, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/", nil)
+	if err != nil {
+		return err
+	}
+	pageRes, err := c.Do(pageReq)
+	if err != nil {
+		return errors.New("无法连接服务器")
+	}
+	defer pageRes.Body.Close()
+	head, err := io.ReadAll(io.LimitReader(pageRes.Body, 4096))
+	if pageRes.StatusCode != http.StatusOK || err != nil || !bytes.Contains(bytes.ToLower(head), []byte("<title>tsuguspeak</title>")) {
+		return errors.New("不是 TsuguSpeak 服务器")
 	}
 	return nil
 }

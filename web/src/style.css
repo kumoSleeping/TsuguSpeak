@@ -24,12 +24,6 @@
   --run: oklch(0.63 0.17 150);
   --need: oklch(0.78 0.15 72);
   --err: oklch(0.62 0.21 27);
-  --knob-cap: linear-gradient(180deg, oklch(1 0 0), oklch(0.968 0 0));
-  --knob-shadow:
-    0 0 0 0.6px oklch(0 0 0/0.11), 0 1.5px 3px -0.5px oklch(0 0 0/0.16), 0 3px 6px -1.5px oklch(0 0 0/0.07),
-    inset 0 0.5px 0 oklch(1 0 0);
-  --knob-active:
-    0 0 0 0.8px oklch(0.63 0.17 150/0.5), 0 2px 5px -0.5px oklch(0 0 0/0.2), inset 0 0.5px 0 oklch(1 0 0);
   --move: 220ms;
   --fade: 150ms;
   --reveal: 110ms;
@@ -76,11 +70,6 @@
   --run: oklch(0.72 0.17 150);
   --need: oklch(0.8 0.14 72);
   --err: oklch(0.67 0.19 27);
-  --knob-cap: linear-gradient(180deg, oklch(0.31 0 0), oklch(0.245 0 0));
-  --knob-shadow:
-    0 0 0 0.6px oklch(0 0 0/0.68), 0 2px 4px oklch(0 0 0/0.52), inset 0 0.75px 0.5px oklch(1 0 0/0.16);
-  --knob-active:
-    0 0 0 0.8px oklch(0.72 0.17 150/0.55), 0 3px 7px oklch(0 0 0/0.65), inset 0 0.75px 0.5px oklch(1 0 0/0.22);
 }
 * {
   box-sizing: border-box;
@@ -673,13 +662,6 @@ svg.i {
 #me .xs {
   color: var(--ink-3);
 }
-/* Compact tactile takeover pill in the bottom dock. */
-#me .call-action {
-  height: 32px;
-  padding: 0 10px;
-  margin-right: 2px;
-  flex: none;
-}
 #gear {
   position: relative;
 }
@@ -981,130 +963,241 @@ svg.i {
   color: var(--ink-3);
   white-space: nowrap;
 }
-/* Precision 270° studio rotary attenuator: gravity-locked cap shadow, rotating engraved pointer & LED collar. */
-.knob {
-  position: relative;
+/* Scheme A: flat hairline horizontal fader under the teammate's name,
+   with rightward rubber-band tension and a magnetic focus-snap detent. */
+.who-head.has-fader {
+  gap: 10px;
+  align-items: center;
+}
+.av-btn {
   display: grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
   border-radius: 50%;
-  cursor: grab;
+}
+.who-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.who-meta .s {
+  height: 13px;
+  line-height: 13px;
+  font-size: 11px;
+}
+.who-meta .s:empty {
+  display: none;
+}
+.nm-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.by-whom-nm {
+  min-width: 0;
+  text-align: left;
+  color: var(--ink);
+}
+.by-whom-nm .n {
+  display: block;
+  font-weight: 500;
+  line-height: 17px;
+}
+.f-pct {
+  flex: none;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--ink-3);
+  transform-origin: right center;
+  transition:
+    color var(--dur-1) var(--ease-out),
+    transform var(--dur-2) var(--ease-spring);
+}
+.f-pct.active {
+  color: var(--run);
+  font-weight: 550;
+}
+.f-pct.zero {
+  color: var(--err);
+  font-weight: 500;
+}
+.hfader {
+  --v: 1;
+  --pull: 0px;
+  --tension: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 10px;
+  margin: -2px 0;
+  padding: 0;
+  cursor: ew-resize;
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
-.knob::before {
+.hfader::before {
   content: "";
   position: absolute;
-  inset: -6px;
+  inset: -7px -4px;
 }
-.knob.dragging {
-  cursor: grabbing;
-}
-.knob:focus-visible {
+.hfader:focus-visible {
   outline: 2px solid var(--ink-3);
   outline-offset: 2px;
+  border-radius: 4px;
 }
-.k-ring {
-  width: 30px;
-  height: 30px;
-  overflow: visible;
-  transform: rotate(135deg);
-}
-.k-tr,
-.k-val {
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-}
-.k-tr {
-  stroke: var(--fill-2);
-  stroke-dasharray: 61.26 81.68;
-  opacity: 0.55;
-  transition: opacity var(--dur-1) var(--ease-out);
-}
-.k-val {
-  stroke: var(--ink-3);
-  stroke-dasharray: calc(var(--v, 1) * 61.26) 81.68;
-  opacity: 0.38;
+.hf-track {
+  position: relative;
+  display: block;
+  width: calc(100% + var(--pull));
+  height: 3.5px;
+  border-radius: 99px;
+  background: var(--fill-2);
+  transform-origin: left center;
   transition:
-    stroke-dasharray var(--dur-2) cubic-bezier(0.22, 1, 0.36, 1),
-    stroke var(--dur-1) var(--ease-out),
-    opacity var(--dur-1) var(--ease-out);
-}
-.knob.on .k-tr,
-.knob.dragging .k-tr {
-  opacity: 1;
-}
-.knob.on .k-val,
-.knob.dragging .k-val {
-  stroke: var(--run);
-  opacity: 1;
-}
-.knob.zero .k-val {
-  stroke-dasharray: 0 81.68;
-  opacity: 0;
-}
-#tracks.scrubbing .k-val {
-  transition:
-    stroke var(--dur-1) var(--ease-out),
-    opacity var(--dur-1) var(--ease-out);
-}
-.k-cap {
-  position: absolute;
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  background: var(--knob-cap);
-  box-shadow: var(--knob-shadow);
-  transition: box-shadow var(--dur-1) var(--ease-out);
-}
-.knob.dragging .k-cap {
-  box-shadow: var(--knob-active);
-}
-.k-cap::after {
-  content: "";
-  position: absolute;
-  top: 2.4px;
-  left: calc(50% - 0.85px);
-  width: 1.7px;
-  height: 4.3px;
-  border-radius: 1px;
-  background: var(--ink);
-  transform-origin: 50% 7.1px;
-  transform: rotate(calc(-135deg + var(--v, 1) * 270deg));
-  transition:
-    transform var(--dur-2) cubic-bezier(0.22, 1, 0.36, 1),
+    width 240ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    height var(--dur-1) var(--ease-out),
     background-color var(--dur-1) var(--ease-out);
 }
-#tracks.scrubbing .k-cap::after {
+.hfader.dragging .hf-track {
+  height: 5px;
+  transition:
+    height var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+.hfader.tension .hf-track {
+  height: 5px;
   transition: background-color var(--dur-1) var(--ease-out);
 }
-.knob.zero .k-cap::after {
-  background: var(--ink-4);
+.hf-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  background: var(--ink-3);
+  opacity: 0.42;
+  transform-origin: left center;
+  transform: scaleX(var(--v));
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
+}
+.hfader.dragging .hf-fill {
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
+}
+.hfader.on .hf-fill,
+.hfader.dragging .hf-fill,
+.hfader.tension .hf-fill,
+.hfader.snapped .hf-fill {
+  background: var(--run);
+  opacity: 1;
+}
+.hfader.zero .hf-fill {
+  opacity: 0;
+}
+/* Magnetic detent spark sliding ahead at the right edge while pulling toward focus snap. */
+.hf-notch {
+  position: absolute;
+  top: 50%;
+  right: -2px;
+  width: 2.5px;
+  height: calc(5px + var(--tension) * 9px);
+  border-radius: 99px;
+  background: var(--run);
+  opacity: calc(var(--tension) * 0.95);
+  transform: translateY(-50%) scaleX(calc(0.6 + var(--tension) * 0.6));
+  box-shadow: 0 0 calc(var(--tension) * 8px) color-mix(in oklch, var(--run) 65%, transparent);
+  pointer-events: none;
+}
+.hfader.tension .hf-notch::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 99px;
+  background: color-mix(in oklch, var(--run) 25%, transparent);
+}
+.hfader.snapped .hf-track,
+.tr.focus-snap .hf-track {
+  animation: hf-detent-recoil 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tr.focus-snap .hf-track::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -2px;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--run);
+  pointer-events: none;
+  animation: hf-snap-ring 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.tr.focus-snap::before {
+  animation: hf-row-flash 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tr.focus-snap .f-pct {
+  color: var(--run);
+  font-weight: 600;
+  transform: scale(1.1);
+}
+@keyframes hf-detent-recoil {
+  0% {
+    transform: scaleX(1.12) scaleY(1.25);
+  }
+  42% {
+    transform: scaleX(0.96) scaleY(0.95);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes hf-snap-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.5);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(3.4);
+  }
+}
+@keyframes hf-row-flash {
+  0% {
+    background: color-mix(in oklch, var(--run) 16%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
 }
 @media (hover: hover) {
-  .knob:hover .k-tr {
+  .hfader:hover .hf-track {
+    height: 4.5px;
+  }
+  .hfader:not(.zero):hover .hf-fill {
+    background: var(--run);
     opacity: 1;
   }
-  .knob:not(.zero):hover .k-val {
-    stroke: var(--run);
-    opacity: 1;
-  }
-  .knob:hover .k-cap {
-    box-shadow: var(--knob-active);
+  .tr:has(.hfader:hover) .f-pct {
+    color: var(--ink-2);
   }
 }
 .tr.under .n {
   color: var(--ink-2);
 }
-.tr:has(.knob.zero) .n {
+.tr:has(.hfader.zero) .n {
   color: var(--ink-3);
 }
-.tr:has(.knob.dragging) .vol-pct {
+.tr:has(.hfader.dragging) .f-pct,
+.tr:has(.hfader.tension) .f-pct {
   color: var(--run);
   font-weight: 600;
 }
@@ -1628,16 +1721,13 @@ button.quote:hover {
 .talk {
   --lv: 0;
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+  display: grid;
+  place-items: center;
   flex: none;
   align-self: flex-end;
-  width: 84px;
+  width: 48px;
   height: 48px;
-  border-radius: 24px;
-  font-weight: 500;
+  border-radius: 50%;
   background: var(--picked);
   box-shadow: var(--shadow-rest);
   color: var(--ink);
@@ -3403,10 +3493,6 @@ code.ver {
     background: var(--float);
     box-shadow: var(--shadow-float);
   }
-  #me .call-action {
-    height: 36px;
-    padding: 0 12px;
-  }
   #me .face {
     width: 30px;
     height: 30px;
@@ -3508,9 +3594,9 @@ code.ver {
     border-radius: 26px;
   }
   .talk {
-    width: 78px;
+    width: 52px;
     height: 52px;
-    border-radius: 26px;
+    border-radius: 50%;
   }
   .row {
     gap: 8px;
@@ -3581,6 +3667,21 @@ code.ver {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+#login-who {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  font-size: 16px;
+}
+#login-who .face {
+  width: 36px;
+  height: 36px;
+}
+#login-who b {
+  font-weight: 600;
 }
 .login-stack input {
   width: 100%;
@@ -3900,10 +4001,6 @@ code.ver {
 @media (min-width: 520px) and (max-width: 640px) and (aspect-ratio>4/5) {
   .col {
     padding-inline: 14px;
-  }
-  .talk {
-    width: 72px;
-    gap: 4px;
   }
 }
 @media (max-width: 360px), (min-width: 520px) and (max-width: 680px) and (aspect-ratio>4/5) {
