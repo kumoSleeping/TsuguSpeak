@@ -123,6 +123,8 @@ export class Tracks {
   private fullRedraw = true;
   private caches = new Map<string, TrackCache>();
   private scratch = document.createElement("canvas");
+  private dotSprite = document.createElement("canvas");
+  private dotKey = "";
   private lastScaleEnd = 0;
   private lastScaleSpan = 0;
   private lastScaleHover = -2;
@@ -826,18 +828,29 @@ export class Tracks {
     const barFrom = Math.max(from + (stripLeft - pitch) / px, this.line.first),
       first = Math.floor(barFrom / bar),
       last = Math.floor(end / bar);
-    // Use fillRect for silence dots to skip GPU path tessellation; Path2D roundRect only for speech bars.
-    g.fillStyle = this.colors.dot;
+    // Pre-render one round dot sprite per size/color to avoid Path2D roundRect tessellation while keeping true round dots.
+    const dotSize = Math.max(1, Math.round(thick)),
+      dotKey = `${dotSize}|${this.colors.dot}`;
+    if (dotKey !== this.dotKey) {
+      this.dotKey = dotKey;
+      this.dotSprite.width = dotSize;
+      this.dotSprite.height = dotSize;
+      const dg = this.dotSprite.getContext("2d")!;
+      dg.clearRect(0, 0, dotSize, dotSize);
+      dg.fillStyle = this.colors.dot;
+      dg.beginPath();
+      dg.arc(dotSize / 2, dotSize / 2, dotSize / 2, 0, Math.PI * 2);
+      dg.fill();
+    }
     g.globalAlpha = mic ? 0.8 : 0.45;
     const dotY = Math.round(h - thick),
-      dotSize = Math.max(1, Math.round(thick)),
       dotOff = (pitch - thick) / 2;
     let said: Path2D | undefined;
     for (let i = first; i <= last; i++) {
       const v = this.line.at(id, i, level),
         x = at(i * bar) + dotOff;
       if (v < quiet) {
-        g.fillRect(Math.round(x), dotY, dotSize, dotSize);
+        g.drawImage(this.dotSprite, Math.round(x), dotY);
       } else {
         const tall = Math.max(thick * 1.5, (v / 255) * h);
         (said ??= new Path2D()).roundRect(x, h - tall, thick, tall, thick / 2);

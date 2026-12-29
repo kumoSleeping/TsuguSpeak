@@ -91,6 +91,7 @@ export class Cues {
   private made = new Map<string, Promise<AudioBuffer>>();
   private way?: Way;
   private closing = 0;
+  private gains = new WeakMap<AudioBuffer, number>();
 
   /** The sounds of the pack in use, by what they are for. */
   use(ctx: AudioContext | undefined, files: Record<string, string> = {}) {
@@ -178,12 +179,18 @@ export class Cues {
     if (performance.now() - began > 1200) return;
     const source = ctx.createBufferSource(),
       gain = ctx.createGain();
-    const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i));
+    let base = this.gains.get(sound);
+    if (base === undefined) {
+      const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i));
+      base = evened(channels, sound.sampleRate);
+      this.gains.set(sound, base);
+    }
     source.buffer = sound;
-    gain.gain.value = evened(channels, sound.sampleRate) * (level[cue] ?? 1) * 0.5 * (this.volume / 100) ** 2;
+    gain.gain.value = base * (level[cue] ?? 1) * 0.5 * (this.volume / 100) ** 2;
     source.connect(gain).connect(way.gain);
     source.onended = () => gain.disconnect();
-    source.start();
-    source.stop(ctx.currentTime + longest);
+    const at = ctx.currentTime + 0.01;
+    source.start(at);
+    source.stop(at + longest);
   }
 }

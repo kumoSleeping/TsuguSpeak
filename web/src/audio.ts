@@ -1030,7 +1030,10 @@ export class AudioEngine {
           this.syncMic();
           if (this.mic && this.input === input && input.local) {
             this.emitMicState();
-            this.cue("mic_on");
+            // Let CoreAudio / WebRTC sender settle past the initial publish frame so the ready chime never clicks.
+            window.setTimeout(() => {
+              if (this.mic && this.input === input && input.local) this.cue("mic_on");
+            }, 120);
           }
         });
       if (early) return void publishing.catch(fail).finally(() => this.finishMic(capture));
