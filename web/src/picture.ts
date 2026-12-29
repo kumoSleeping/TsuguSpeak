@@ -15,13 +15,17 @@ export function pick(done: (files: File[]) => void, many = false, types = "image
   input.click();
 }
 
-/** The canvas as a small file: WebP, or JPEG where the browser writes none (Safari). */
-async function write(canvas: HTMLCanvasElement, quality: number) {
-  const as = (type: string) => new Promise<Blob | null>((done) => canvas.toBlob(done, type, quality));
-  const image = await as("image/webp");
-  const file = image?.type === "image/webp" ? image : await as("image/jpeg");
+async function write(canvas: HTMLCanvasElement, type: string, quality?: number) {
+  const file = await new Promise<Blob | null>((done) => canvas.toBlob(done, type, quality));
   if (!file) throw new Error("no image");
   return file;
+}
+
+function transparent(ctx: CanvasRenderingContext2D) {
+  const { width, height } = ctx.canvas;
+  const { data } = ctx.getImageData(0, 0, width, height);
+  for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return true;
+  return false;
 }
 
 export type Shot = { blob: Blob; url: string; width: number; height: number };
@@ -31,20 +35,32 @@ const most = 4.8 * 1024 * 1024;
  *  where it was taken stays here; a GIF goes as it is and moves. */
 export async function shrink(file: Blob): Promise<Shot> {
   const bitmap = await createImageBitmap(file);
-  let { width, height } = bitmap;
-  let blob = file;
-  const scale = Math.min(1, 2560 / Math.max(width, height));
-  const whole = file.type === "image/gif" || (file.type === "image/png" && scale === 1 && file.size < 1024 * 1024);
-  if (!whole) {
-    const canvas = document.createElement("canvas");
-    canvas.width = width = Math.max(1, Math.round(width * scale));
-    canvas.height = height = Math.max(1, Math.round(height * scale));
-    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, width, height);
-    for (const quality of [0.88, 0.7, 0.5]) if ((blob = await write(canvas, quality)).size <= most) break;
+  try {
+    let { width, height } = bitmap;
+    let blob = file;
+    const scale = Math.min(1, 2560 / Math.max(width, height));
+    const keepPNG = file.type === "image/png" && scale === 1 && file.size < 1024 * 1024;
+    if (file.type !== "image/gif" && !keepPNG) {
+      // Chat previews are made on the server from JPEG or PNG. Keep alpha for the original.
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d")!;
+      const draw = (ratio: number) => {
+        canvas.width = width = Math.max(1, Math.round(width * ratio));
+        canvas.height = height = Math.max(1, Math.round(height * ratio));
+        ctx.drawImage(bitmap, 0, 0, width, height);
+      };
+      draw(scale);
+      if (file.type !== "image/jpeg" && transparent(ctx)) {
+        while ((blob = await write(canvas, "image/png")).size > most) draw(0.9 * Math.sqrt(most / blob.size));
+      } else {
+        for (const quality of [0.88, 0.7, 0.5]) if ((blob = await write(canvas, "image/jpeg", quality)).size <= most) break;
+      }
+    }
+    if (blob.size > most) throw new Error("too big");
+    return { blob, url: URL.createObjectURL(blob), width, height };
+  } finally {
+    bitmap.close();
   }
-  bitmap.close();
-  if (blob.size > most) throw new Error("too big");
-  return { blob, url: URL.createObjectURL(blob), width, height };
 }
 
 /** Ir's pictureBox: a picture's own shape within 340 × 320, a long strip cut to one that can be read. */
@@ -118,7 +134,8 @@ export function crop(at: HTMLElement, file: Blob, send: (image: Blob) => Promise
     const k = 256 / size;
     canvas.getContext("2d")!.drawImage(img, ((size - w) / 2 + x) * k, ((size - h) / 2 + y) * k, w * k, h * k);
     try {
-      await send(await write(canvas, 0.9));
+      const avatar = await write(canvas, "image/webp", 0.9);
+      await send(avatar.type === "image/webp" ? avatar : await write(canvas, "image/jpeg", 0.9));
       if (panel.isConnected) dismiss();
     } catch {
       done.disabled = false;

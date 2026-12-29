@@ -11,6 +11,7 @@ import (
 	"tsuguspeak/internal/access"
 	"tsuguspeak/internal/agent"
 	"tsuguspeak/internal/auth"
+	"tsuguspeak/internal/config"
 	"tsuguspeak/internal/fault"
 	"tsuguspeak/internal/hub"
 	"tsuguspeak/internal/media"
@@ -19,6 +20,7 @@ import (
 )
 
 type Server struct {
+	limits  *mediaLimits
 	Updates update.Service
 	Auth    auth.Provider
 	Hub     *hub.Hub
@@ -88,6 +90,7 @@ type guildID struct {
 }
 
 func (s Server) Handler(dist fs.FS) http.Handler {
+	s.limits = newMediaLimits(config.MediaRateKbps())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_ir/health", reply(func(http.ResponseWriter, *http.Request) (any, error) { return nil, nil }))
 	s.images(mux)
@@ -166,7 +169,10 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 	missing := func(w http.ResponseWriter, r *http.Request) { fault.Write(w, fault.NotFound) }
 	mux.HandleFunc("GET /v1/", missing)
 	mux.HandleFunc("POST /v1/", missing)
-	mux.Handle("GET /", http.FileServerFS(dist))
+	files := http.FileServerFS(dist)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		files.ServeHTTP(s.MediaDownload(w, r), r)
+	})
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fault.Write(w, fault.Forbidden) }))
 	return protection.Handler(mux)

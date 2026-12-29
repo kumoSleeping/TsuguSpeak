@@ -1,11 +1,18 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	_ "image/png"
+	"math"
 	"strings"
 
 	"tsuguspeak/internal/fault"
@@ -98,14 +105,210 @@ func (s *SQLiteStore) Upload(channelID, userID string, img Image) (string, error
 	return imagePrefix(channelID) + id, tx.Commit()
 }
 
-func (s *SQLiteStore) ChatImage(channelID, id, userID string) (Image, error) {
+// A derivative goes through the same hub permissions and draft ownership checks
+// as the original. Upload IDs never contain a slash.
+const thumbSuffix = "/thumb"
+
+func ThumbnailKey(id string) string { return id + thumbSuffix }
+
+func (s *SQLiteStore) ChatImage(channelID, key, userID string) (Image, error) {
+	id, thumb := strings.CutSuffix(key, thumbSuffix)
+	const visible = ` WHERE i.channel_id=? AND i.id=? AND (i.log_id IS NOT NULL OR
+ (i.user_id=? AND i.created_at>unixepoch()-?))`
 	var img Image
-	err := s.db.QueryRow(`SELECT mime,body FROM chat_images WHERE channel_id=? AND id=?
- AND (log_id IS NOT NULL OR (user_id=? AND created_at>unixepoch()-?))`, channelID, id, userID, draftLifetime).Scan(&img.MIME, &img.Body)
+	var cached bool
+	query := `SELECT i.mime,i.body,0 FROM chat_images i`
+	if thumb {
+		// Disposable disk cache. Deleting an image, including through log retention
+		// or channel deletion, removes the derivative in the same transaction.
+		if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS chat_thumbs(
+    id TEXT PRIMARY KEY REFERENCES chat_images(id) ON DELETE CASCADE,
+    body BLOB NOT NULL)`); err != nil {
+			return img, err
+		}
+		query = `SELECT i.mime,coalesce(t.body,i.body), t.id IS NOT NULL
+     FROM chat_images i LEFT JOIN chat_thumbs t ON i.id=t.id`
+	}
+	err := s.db.QueryRow(query+visible, channelID, id, userID, draftLifetime).Scan(&img.MIME, &img.Body, &cached)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Image{}, fault.NotFound
 	}
-	return img, err
+	if err != nil || !thumb {
+		return img, err
+	}
+	if cached {
+		img.MIME = "image/jpeg"
+		return img, nil
+	}
+	if img.MIME != "image/png" && img.MIME != "image/jpeg" {
+		return img, nil
+	}
+	jpegBody, err := thumbnail(img.Body)
+	if err != nil || jpegBody == nil {
+		return img, err
+	}
+	// Resizing holds no SQLite connection. The message may have been withdrawn
+	// while it ran, so only cache if the source is still visible.
+	res, err := s.db.Exec(`INSERT INTO chat_thumbs(id,body) SELECT i.id,? FROM chat_images i`+visible+
+		` ON CONFLICT(id) DO UPDATE SET body=excluded.body`, jpegBody, channelID, id, userID, draftLifetime)
+	if err != nil {
+		return Image{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return Image{}, err
+	} else if n == 0 {
+		return Image{}, fault.NotFound
+	}
+	return Image{MIME: "image/jpeg", Body: jpegBody}, nil
+}
+
+// Like Ir, skip small originals and never upscale. Use a box filter so
+// shrinking a screenshot also samples its fine strokes. RGBA64At returns
+// premultiplied channels; composite transparent pixels on white for JPEG.
+func thumbnail(data []byte) ([]byte, error) {
+	const side = 960
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > 40_000_000 {
+		return nil, fault.ImageFormat
+	}
+	longest := max(cfg.Width, cfg.Height)
+	if longest <= side && len(data) <= 64<<10 {
+		return nil, nil
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fault.ImageFormat
+	}
+	pixels, ok := src.(image.RGBA64Image)
+	if !ok {
+		return nil, nil
+	}
+	w, h := cfg.Width, cfg.Height
+	if longest > side {
+		w, h = max(1, w*side/longest), max(1, h*side/longest)
+	}
+	dst := downsample(pixels, w, h)
+	if format == "jpeg" {
+		dst = orient(dst, jpegOrientation(data))
+	}
+	// Busy photos can still cost hundreds of KiB at 960 px. Reduce the
+	// preview further before sacrificing all the detail to JPEG artifacts.
+	const budget = 96 << 10
+	var out bytes.Buffer
+	for {
+		out.Reset()
+		if err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 76}); err != nil {
+			return nil, err
+		}
+		w, h = dst.Bounds().Dx(), dst.Bounds().Dy()
+		if out.Len() <= budget || max(w, h) <= 340 {
+			return out.Bytes(), nil
+		}
+		ratio := 0.9 * math.Sqrt(float64(budget)/float64(out.Len()))
+		dst = downsample(dst, max(1, int(float64(w)*ratio)), max(1, int(float64(h)*ratio)))
+	}
+}
+
+func downsample(pixels image.RGBA64Image, w, h int) *image.RGBA {
+	width, height := pixels.Bounds().Dx(), pixels.Bounds().Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		y0, y1 := y*height/h, (y+1)*height/h
+		for x := 0; x < w; x++ {
+			x0, x1 := x*width/w, (x+1)*width/w
+			var red, green, blue uint64
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					c := pixels.RGBA64At(sx, sy)
+					white := uint64(65535 - c.A)
+					red += uint64(c.R) + white
+					green += uint64(c.G) + white
+					blue += uint64(c.B) + white
+				}
+			}
+			div := uint64((x1-x0)*(y1-y0)) * 257
+			dst.SetRGBA(x, y, color.RGBA{R: uint8(red / div), G: uint8(green / div), B: uint8(blue / div), A: 255})
+		}
+	}
+	return dst
+}
+
+// orient applies an EXIF orientation (1–8).
+func orient(src *image.RGBA, o int) *image.RGBA {
+	if o < 2 || o > 8 {
+		return src
+	}
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	dw, dh := w, h
+	if o >= 5 {
+		dw, dh = h, w
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for y := 0; y < dh; y++ {
+		for x := 0; x < dw; x++ {
+			var sx, sy int
+			switch o {
+			case 2:
+				sx, sy = w-1-x, y
+			case 3:
+				sx, sy = w-1-x, h-1-y
+			case 4:
+				sx, sy = x, h-1-y
+			case 5:
+				sx, sy = y, x
+			case 6: // rotate 90° clockwise
+				sx, sy = y, h-1-x
+			case 7:
+				sx, sy = w-1-y, h-1-x
+			case 8: // rotate 90° counter-clockwise
+				sx, sy = w-1-y, x
+			}
+			dst.SetRGBA(x, y, src.RGBAAt(sx, sy))
+		}
+	}
+	return dst
+}
+
+// jpegOrientation is a JPEG's EXIF orientation tag; 1 when there is none.
+func jpegOrientation(data []byte) int {
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return 1
+	}
+	for i := 2; i+4 <= len(data); {
+		if data[i] != 0xFF || data[i+1] == 0xDA || data[i+1] == 0xD9 {
+			return 1
+		}
+		size := int(binary.BigEndian.Uint16(data[i+2:]))
+		if size < 2 || i+2+size > len(data) {
+			return 1
+		}
+		if seg := data[i+4 : i+2+size]; data[i+1] == 0xE1 && len(seg) > 14 && string(seg[:6]) == "Exif\x00\x00" {
+			t := seg[6:]
+			var bo binary.ByteOrder = binary.BigEndian
+			if string(t[:2]) == "II" {
+				bo = binary.LittleEndian
+			}
+			ifd := int(bo.Uint32(t[4:]))
+			if ifd < 8 || ifd+2 > len(t) {
+				return 1
+			}
+			for k, n := 0, int(bo.Uint16(t[ifd:])); k < n; k++ {
+				e := ifd + 2 + 12*k
+				if e+12 > len(t) {
+					return 1
+				}
+				if bo.Uint16(t[e:]) == 0x0112 {
+					if v := int(bo.Uint16(t[e+8:])); v >= 1 && v <= 8 {
+						return v
+					}
+					return 1
+				}
+			}
+			return 1
+		}
+		i += 2 + size
+	}
+	return 1
 }
 
 // Check the reply and claim the upload in the message transaction. Reject

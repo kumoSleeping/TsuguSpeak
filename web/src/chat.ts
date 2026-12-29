@@ -155,7 +155,7 @@ export function conversation(m: Model) {
           `<div class="m" data-log="${item.id}" data-time="${clock(at)}">` +
           (item.text || quote ? `<div class="bub">${quote}${words(item.text, people, me)}</div>` : "") +
           (item.image_url
-            ? `<button class="pic" data-pic="${esc(item.image_url)}" aria-label="图片" style="${box(item.image_width, item.image_height)}"><img src="${esc(item.image_url)}" alt="" loading="lazy" decoding="async" draggable="false"></button>`
+            ? `<button class="pic" data-pic="${esc(item.image_url)}" aria-label="图片" style="${box(item.image_width, item.image_height)}"><img src="${esc(item.image_url)}/thumb" alt="" loading="lazy" decoding="async" draggable="false"></button>`
             : "") +
           "</div>";
       }

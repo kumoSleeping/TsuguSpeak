@@ -17,8 +17,20 @@ type Config struct {
 	Port, TCP, UDP                                 int
 }
 
+const defaultMediaRate = 1000
+
+// The HTTP handler snapshots this process setting once when mounting its routes.
+var mediaRate = defaultMediaRate
+
+func MediaRateKbps() int { return mediaRate }
+
 func Parse() Config {
 	var c Config
+	rate, err := strconv.Atoi(env("MEDIA_RATE_KBPS", "1000"))
+	if err != nil || rate < 0 {
+		rate = defaultMediaRate
+	}
+	flag.IntVar(&mediaRate, "media-rate-kbps", rate, "shared HTTP media rate per direction in kbps (0 disables pacing)")
 	flag.StringVar(&c.Listen, "listen", env("LISTEN", ":8090"), "HTTP listen address")
 	flag.StringVar(&c.DataDir, "data-dir", env("DATA_DIR", "./data"), "directory for persistent state")
 	flag.StringVar(&c.AdminToken, "admin-token", env("ADMIN_TOKEN", ""), "admin bearer token for automation")
@@ -42,6 +54,9 @@ func Parse() Config {
 		args = append(append([]string{}, args[3:]...), args[:3]...)
 	}
 	flag.CommandLine.Parse(args)
+	if mediaRate < 0 {
+		mediaRate = defaultMediaRate
+	}
 	c.Command = flag.Args()
 	return c
 }

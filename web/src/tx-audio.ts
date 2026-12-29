@@ -30,7 +30,7 @@ function loadProcessor(ctx: BaseAudioContext) {
 async function loadModel() {
   // A proxy error or a truncated response can itself be cached.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), 60_000);
   try {
     const response = await fetch(modelURL, { cache: retry ? "reload" : "force-cache", signal: controller.signal });
     if (!response.ok) throw new Error("RNNoise download failed");

@@ -230,6 +230,17 @@ func TestImageValidation(t *testing.T) {
 	if !bytes.Equal(got, animation) {
 		t.Fatal("GIF lost its animation")
 	}
+	if got, h := owner.picture("GET", saved.URL+"/thumb", "", nil, 200); !bytes.Equal(got, animation) || h.Get("Content-Type") != "image/gif" {
+		t.Fatal("preview lost GIF animation")
+	}
+	for _, kind := range []string{"image/webp", "image/png", "image/jpeg"} {
+		img := picture(t, kind)
+		raw, _ = owner.picture("POST", upload, kind, img, 200)
+		decode(t, raw, &saved)
+		if got, h := owner.picture("GET", saved.URL+"/thumb", "", nil, 200); !bytes.Equal(got, img) || h.Get("Content-Type") != kind {
+			t.Fatalf("small %s changed", kind)
+		}
+	}
 	owner.picture("POST", upload, "image/gif", animation[:len(animation)-1], 422)
 	owner.picture("PUT", avatar, "image/png", make([]byte, 2<<20+1), 413)
 	owner.picture("POST", upload, "image/png", make([]byte, 5<<20+1), 413)
@@ -331,4 +342,81 @@ func TestRoomImageUsesCurrentLockAndMembership(t *testing.T) {
 	a.picture("GET", url, "", nil, 404)
 	owner.call("channel.delete", obj{"channel_id": "one"}, "", 200)
 	owner.picture("GET", url, "", nil, 404)
+}
+
+// Two simultaneous viewers can fetch a preview without changing the full
+// attachment. A cached preview follows the same access and deletion rules.
+func TestChatPreview(t *testing.T) {
+	f := setup(t)
+	owner, reader := f.claim(), f.login("Viewer", false)
+	owner.voice("join", obj{"channel_id": "one"})
+	src := image.NewRGBA(image.Rect(0, 0, 1920, 160))
+	for y := 0; y < src.Bounds().Dy(); y++ {
+		for x := 0; x < 1600; x++ {
+			src.SetRGBA(x, y, color.RGBA{uint8(x / 8), uint8(y), uint8(x / 16), 255})
+		}
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, src); err != nil {
+		t.Fatal(err)
+	}
+	url := owner.upload("one", data.Bytes())
+	preview := url + "/thumb"
+	f.browser().picture("GET", preview, "", nil, 401)
+	reader.picture("GET", preview, "", nil, 404)
+	var msg store.RoomLog
+	decode(t, owner.voice("chat.send", obj{"channel_id": "one", "image_url": url}), &msg)
+	t.Run("concurrent", func(t *testing.T) {
+		for range 3 {
+			t.Run("read", func(t *testing.T) {
+				t.Parallel()
+				c := *reader
+				c.t = t
+				b, h := c.picture("GET", preview, "", nil, 200)
+				img, err := jpeg.Decode(bytes.NewReader(b))
+				if err != nil || img.Bounds() != image.Rect(0, 0, 960, 80) || h.Get("Content-Type") != "image/jpeg" || !strings.Contains(h.Get("Cache-Control"), "no-store") {
+					t.Fatalf("invalid preview (%d bytes): %v", len(b), err)
+				}
+				r, g, bv, _ := img.At(925, 40).RGBA()
+				if min(r, g, bv) < 60000 {
+					t.Fatal("transparent background was not flattened on white")
+				}
+			})
+		}
+	})
+	if b, _ := owner.picture("GET", url, "", nil, 200); !bytes.Equal(b, data.Bytes()) {
+		t.Fatal("original changed")
+	}
+	owner.call("channel.update", obj{"channel_id": "one", "data": obj{"password": "room code"}}, "", 200)
+	reader.picture("GET", preview, "", nil, 404)
+	reader.voice("join", obj{"channel_id": "one", "password": "room code"})
+	reader.picture("GET", preview, "", nil, 200)
+	reader.voice("leave", obj{})
+	reader.picture("GET", preview, "", nil, 404)
+	owner.voice("chat.delete", obj{"channel_id": "one", "id": msg.ID})
+	owner.picture("GET", preview, "", nil, 404)
+}
+
+func TestPreviewFollowsHistoryLimit(t *testing.T) {
+	owner := setup(t).claim()
+	owner.voice("join", obj{"channel_id": "one"})
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewRGBA(image.Rect(0, 0, 30, 1440)), nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := owner.picture("POST", "/v1/internal/voice.upload?channel_id=one", "image/jpeg", data.Bytes(), 200)
+	var file struct{ URL string }
+	decode(t, raw, &file)
+	owner.voice("chat.send", obj{"channel_id": "one", "image_url": file.URL})
+	preview := file.URL + "/thumb"
+	b, _ := owner.picture("GET", preview, "", nil, 200)
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(b))
+	if err != nil || cfg.Width != 20 || cfg.Height != 960 {
+		t.Fatalf("portrait preview: %+v %v", cfg, err)
+	}
+	for range 200 {
+		owner.voice("chat.send", obj{"channel_id": "one", "text": "next"})
+	}
+	owner.picture("GET", preview, "", nil, 404)
+	owner.picture("GET", file.URL, "", nil, 404)
 }

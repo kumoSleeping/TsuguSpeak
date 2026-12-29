@@ -66,7 +66,9 @@ func (s Server) images(mux *http.ServeMux) {
 		s.serveAvatar(w, r, store.ChannelFace(r.PathValue("id")))
 	})
 	mux.HandleFunc("POST /v1/internal/voice.upload", reply(s.upload))
-	mux.HandleFunc("GET /v1/internal/voice.images/{channel_id}/{id}", s.chatImage)
+	const images = "GET /v1/internal/voice.images/{channel_id}/{id}"
+	mux.HandleFunc(images, s.chatImage)
+	mux.HandleFunc(images+"/thumb", s.chatImage)
 }
 
 func (s Server) changeAvatar(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -74,7 +76,7 @@ func (s Server) changeAvatar(w http.ResponseWriter, r *http.Request) (any, error
 	if err != nil {
 		return nil, err
 	}
-	img, err := readImage(w, r, avatarLimit)
+	img, err := s.readImage(w, r, avatarLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +98,7 @@ func (s Server) changeFace(w http.ResponseWriter, r *http.Request) (any, error) 
 	if err = access.Check(u, access.Admin, ""); err != nil {
 		return nil, err
 	}
-	img, err := readImage(w, r, avatarLimit)
+	img, err := s.readImage(w, r, avatarLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +115,7 @@ func (s Server) changeChannelFace(w http.ResponseWriter, r *http.Request) (any, 
 	if err = s.Hub.CanEdit(u, id); err != nil {
 		return nil, err
 	}
-	img, err := readImage(w, r, avatarLimit)
+	img, err := s.readImage(w, r, avatarLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +134,7 @@ func (s Server) upload(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err = s.Hub.CanUpload(u, room); err != nil {
 		return nil, err
 	}
-	img, err := readImage(w, r, imageLimit)
+	img, err := s.readImage(w, r, imageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +158,7 @@ func (s Server) serveAvatar(w http.ResponseWriter, r *http.Request, owner string
 	} else {
 		w.Header().Set("Cache-Control", "private, no-cache")
 	}
-	serveImage(w, r, a.Image)
+	serveImage(s.MediaDownload(w, r), r, a.Image)
 }
 
 func (s Server) chatImage(w http.ResponseWriter, r *http.Request) {
@@ -166,12 +168,30 @@ func (s Server) chatImage(w http.ResponseWriter, r *http.Request) {
 		fault.Write(w, err)
 		return
 	}
-	img, err := s.Hub.ChatImage(u, r.PathValue("channel_id"), r.PathValue("id"))
+	img, err := s.loadChatImage(u, r)
 	if err != nil {
 		fault.Write(w, err)
 		return
 	}
-	serveImage(w, r, img)
+	serveImage(s.MediaDownload(w, r), r, img)
+}
+
+func (s Server) loadChatImage(u store.User, r *http.Request) (store.Image, error) {
+	id := r.PathValue("id")
+	if strings.Contains(id, "/") {
+		return store.Image{}, fault.NotFound
+	}
+	if strings.HasSuffix(r.Pattern, "/thumb") {
+		// Share the full-decode slot with upload validation, never with file transmission.
+		select {
+		case decodeSlot <- struct{}{}:
+			defer func() { <-decodeSlot }()
+		case <-r.Context().Done():
+			return store.Image{}, r.Context().Err()
+		}
+		id = store.ThumbnailKey(id)
+	}
+	return s.Hub.ChatImage(u, r.PathValue("channel_id"), id)
 }
 
 func serveImage(w http.ResponseWriter, r *http.Request, img store.Image) {
@@ -182,7 +202,7 @@ func serveImage(w http.ResponseWriter, r *http.Request, img store.Image) {
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(img.Body))
 }
 
-func readImage(w http.ResponseWriter, r *http.Request, limit int) (store.Image, error) {
+func (s Server) readImage(w http.ResponseWriter, r *http.Request, limit int) (store.Image, error) {
 	if r.Method == http.MethodDelete {
 		return store.Image{}, nil
 	}
@@ -199,7 +219,13 @@ func readImage(w http.ResponseWriter, r *http.Request, limit int) (store.Image, 
 	if r.ContentLength > int64(maxBody) {
 		return store.Image{}, tooLarge
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(maxBody)))
+	var body io.Reader
+	if jsonAvatar {
+		body = http.MaxBytesReader(w, r.Body, int64(maxBody))
+	} else {
+		body = s.MediaUpload(w, r, int64(maxBody))
+	}
+	data, err := io.ReadAll(body)
 	if err != nil {
 		var size *http.MaxBytesError
 		if errors.As(err, &size) {
