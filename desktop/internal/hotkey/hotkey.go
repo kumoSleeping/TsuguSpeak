@@ -31,16 +31,26 @@ type registry interface {
 }
 
 type binding struct {
-	action  Action
-	acc     string
-	display string
-	pressed func() bool
-	release func()
+	action   Action
+	acc      string
+	display  string
+	pressed  func() bool
+	release  func()
+	stop     chan struct{}
+}
+
+type soloProbe struct {
+	pressed  func() bool
+	otherMod func() bool
+	tapCount func() uint32
+	release  func()
 }
 
 type shortcuts struct {
 	registry registry
 	watch    func([]string) (func() bool, func())
+	solo     func(string) soloProbe
+	run      func(func())
 	send     func(Action)
 	label    func(Action, string)
 	active   map[Action]*binding
@@ -49,7 +59,7 @@ type shortcuts struct {
 }
 
 func New() Service {
-	return &shortcuts{registry: mygo.GlobalShortcut, watch: keyState}
+	return &shortcuts{registry: mygo.GlobalShortcut, watch: keyState, solo: probeSolo, run: mygo.RunOnMain}
 }
 
 func (s *shortcuts) Start(send func(Action), label func(Action, string)) {
@@ -58,8 +68,19 @@ func (s *shortcuts) Start(send func(Action), label func(Action, string)) {
 }
 
 // The picker emits modifiers in a fixed order. Accept only keys whose
-// release the native implementations can identify.
+// release the native implementations can identify, plus solo Option/Alt.
 var validKey = regexp.MustCompile(`^(Ctrl\+)?(Alt\+)?(Shift\+)?(Super\+)?([A-Z0-9]|F([1-9]|1[0-9]|20)|Space|Enter|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Left|Right|Up|Down)$`)
+
+func isSoloMod(acc string) bool {
+	return acc == "Alt" || acc == "LAlt" || acc == "RAlt"
+}
+
+func keysConflict(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return (a == "Alt" && (b == "LAlt" || b == "RAlt")) || (b == "Alt" && (a == "LAlt" || a == "RAlt"))
+}
 
 // Acquire the replacement before dropping the old registration. A failed
 // bind or settings write leaves the working shortcut unchanged.
@@ -72,35 +93,51 @@ func (s *shortcuts) Bind(action Action, acc string, save func() error) error {
 		return nil
 	}
 	var next *binding
+	var probe soloProbe
 	if acc != "" {
-		if !validKey.MatchString(acc) {
+		solo := isSoloMod(acc)
+		if !solo && !validKey.MatchString(acc) {
 			return errors.New("不支持此按键")
 		}
 		for _, b := range s.active {
-			if b.acc == acc {
+			if keysConflict(b.acc, acc) {
 				return errors.New("快捷键已绑定")
 			}
 		}
 		next = &binding{action: action, acc: acc, display: acc}
-		next.pressed, next.release = s.watch(strings.Split(acc, "+"))
-		if action == Down && next.pressed == nil {
-			next.free()
-			return errors.New("当前系统不支持全局按住说话")
-		}
-		title := "开闭麦"
-		if action == Down {
-			title = "按住说话"
-		}
-		opts := mygo.GlobalShortcutOptions{Description: title, OnKeys: func(keys string) {
-			// Wayland may assign a different key or decline the request.
-			next.display = keys
-			if s.active[action] == next {
-				s.label(action, keys)
+		if solo {
+			// Carbon/system chord APIs reject standalone modifiers, so poll key state directly.
+			if s.solo != nil {
+				probe = s.solo(acc)
 			}
-		}}
-		if err := s.registry.RegisterWith(acc, opts, func() { s.press(next) }); err != nil {
-			next.free()
-			return errors.New("快捷键不可用，请换一个")
+			if probe.pressed == nil {
+				if probe.release != nil {
+					probe.release()
+				}
+				return errors.New("当前系统不支持单键 Option")
+			}
+			next.pressed, next.release = probe.pressed, probe.release
+		} else {
+			next.pressed, next.release = s.watch(strings.Split(acc, "+"))
+			if action == Down && next.pressed == nil {
+				next.free()
+				return errors.New("当前系统不支持全局按住说话")
+			}
+			title := "开闭麦"
+			if action == Down {
+				title = "按住说话"
+			}
+			opts := mygo.GlobalShortcutOptions{Description: title, OnKeys: func(keys string) {
+				// Wayland may assign a different key or decline the request.
+				next.display = keys
+				if s.active[action] == next {
+					s.label(action, keys)
+				}
+			}}
+			if err := s.registry.RegisterWith(acc, opts, func() { s.press(next) }); err != nil {
+				next.free()
+				return errors.New("快捷键不可用，请换一个")
+			}
 		}
 	}
 	if save != nil {
@@ -115,6 +152,9 @@ func (s *shortcuts) Bind(action Action, acc string, save func() error) error {
 		s.label(action, "")
 	} else {
 		s.active[action] = next
+		if isSoloMod(next.acc) {
+			s.startSolo(next, probe)
+		}
 		s.label(action, next.display)
 	}
 	return nil
@@ -123,7 +163,80 @@ func (s *shortcuts) Bind(action Action, acc string, save func() error) error {
 func (b *binding) free() {
 	if b.release != nil {
 		b.release()
+		b.release = nil
 	}
+}
+
+func (s *shortcuts) runOnMain(fn func()) {
+	if s.run != nil {
+		s.run(fn)
+		return
+	}
+	mygo.RunOnMain(fn)
+}
+
+func (s *shortcuts) startSolo(b *binding, probe soloProbe) {
+	stop := make(chan struct{})
+	b.stop = stop
+	release := b.release
+	b.release = nil // owned by the poller goroutine so it never frees while polling
+	go func() {
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		ticker := time.NewTicker(24 * time.Millisecond)
+		defer ticker.Stop()
+		var wasDown, chorded bool
+		var downAt time.Time
+		var downCount uint32
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			isDown := probe.pressed()
+			if isDown && !wasDown {
+				wasDown = true
+				downAt = time.Now()
+				chorded = probe.otherMod != nil && probe.otherMod()
+				if probe.tapCount != nil {
+					downCount = probe.tapCount()
+				}
+				if b.action == Down {
+					s.runOnMain(func() {
+						if s.active[Down] == b && s.held == nil {
+							s.held = b
+							s.send(Down)
+						}
+					})
+				}
+			} else if isDown && wasDown {
+				if b.action == Toggle && !chorded {
+					if (probe.otherMod != nil && probe.otherMod()) || (probe.tapCount != nil && probe.tapCount() != downCount) {
+						chorded = true
+					}
+				}
+			} else if !isDown && wasDown {
+				wasDown = false
+				if b.action == Down {
+					s.runOnMain(func() {
+						if s.held == b {
+							s.end(b)
+						}
+					})
+				} else if b.action == Toggle && !chorded && time.Since(downAt) < 800*time.Millisecond {
+					s.runOnMain(func() {
+						if s.active[Toggle] == b && s.held == nil {
+							s.send(Toggle)
+						}
+					})
+				}
+			}
+		}
+	}()
 }
 
 func (s *shortcuts) remove(b *binding) {
@@ -131,10 +244,19 @@ func (s *shortcuts) remove(b *binding) {
 		return
 	}
 	if b == s.held {
-		s.timer.Stop()
+		if s.timer != nil {
+			s.timer.Stop()
+		}
 		s.end(b)
 	}
-	s.registry.Unregister(b.acc)
+	if b.stop != nil {
+		close(b.stop)
+		b.stop = nil
+		return
+	}
+	if !isSoloMod(b.acc) {
+		s.registry.Unregister(b.acc)
+	}
 	b.free()
 }
 

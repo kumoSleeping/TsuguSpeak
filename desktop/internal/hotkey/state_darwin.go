@@ -4,7 +4,7 @@ import "github.com/ebitengine/purego"
 
 // Use the same ANSI virtual key codes as the MyGo Carbon accelerator.
 var macKeys = map[string]codes{
-	"Ctrl": {59, 62}, "Shift": {56, 60}, "Alt": {58, 61}, "Super": {55, 54},
+	"Ctrl": {59, 62}, "Shift": {56, 60}, "Alt": {58, 61}, "LAlt": {58}, "RAlt": {61}, "Super": {55, 54},
 	"A": {0}, "B": {11}, "C": {8}, "D": {2}, "E": {14}, "F": {3}, "G": {5}, "H": {4}, "I": {34},
 	"J": {38}, "K": {40}, "L": {37}, "M": {46}, "N": {45}, "O": {31}, "P": {35}, "Q": {12},
 	"R": {15}, "S": {1}, "T": {17}, "U": {32}, "V": {9}, "W": {13}, "X": {7}, "Y": {16}, "Z": {6},
@@ -30,4 +30,50 @@ func keyState(parts []string) (func() bool, func()) {
 	var down func(int32, uint16) bool
 	purego.RegisterFunc(&down, fn)
 	return chord(parts, func(key string) (codes, bool) { v, ok := macKeys[key]; return v, ok }, func(key uint16) bool { return down(0, key) }), func() { purego.Dlclose(lib) }
+}
+
+func probeSolo(acc string) soloProbe {
+	target, ok := macKeys[acc]
+	if !ok {
+		return soloProbe{}
+	}
+	lib, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_LAZY)
+	if err != nil {
+		return soloProbe{}
+	}
+	fn, err := purego.Dlsym(lib, "CGEventSourceKeyState")
+	if err != nil {
+		purego.Dlclose(lib)
+		return soloProbe{}
+	}
+	var down func(int32, uint16) bool
+	purego.RegisterFunc(&down, fn)
+	var tapCount func() uint32
+	if cfn, err := purego.Dlsym(lib, "CGEventSourceCounterForEventType"); err == nil {
+		var counter func(int32, uint32) uint32
+		purego.RegisterFunc(&counter, cfn)
+		// kCGEventSourceStateCombinedSessionState = 0, kCGEventKeyDown = 10
+		tapCount = func() uint32 { return counter(0, 10) }
+	}
+	others := []uint16{59, 62, 56, 60, 55, 54} // Ctrl, Shift, Command
+	if acc == "LAlt" {
+		others = append(others, 61)
+	} else if acc == "RAlt" {
+		others = append(others, 58)
+	}
+	return soloProbe{
+		pressed: func() bool {
+			return down(0, target[0]) || (target[1] != 0 && down(0, target[1]))
+		},
+		otherMod: func() bool {
+			for _, k := range others {
+				if down(0, k) {
+					return true
+				}
+			}
+			return false
+		},
+		tapCount: tapCount,
+		release:  func() { purego.Dlclose(lib) },
+	}
 }

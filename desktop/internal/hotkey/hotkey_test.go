@@ -3,8 +3,10 @@ package hotkey
 import (
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -77,6 +79,121 @@ func TestClearWhileTalking(t *testing.T) {
 		fire()
 		if !slices.Equal(sent, []Action{Down, Up}) || len(r) != 0 {
 			t.Fatal("unbinding must close the microphone once", sent)
+		}
+	})
+}
+
+func TestSoloOptionHoldAndClear(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var held, freed atomic.Bool
+		var sent []Action
+		s := &shortcuts{
+			registry: fakeRegistry{},
+			watch:    keyState,
+			run:      func(fn func()) { fn() },
+			solo: func(acc string) soloProbe {
+				if acc != "RAlt" {
+					t.Fatalf("unexpected solo key %q", acc)
+				}
+				return soloProbe{
+					pressed: held.Load,
+					release: func() { freed.Store(true) },
+				}
+			},
+		}
+		s.Start(func(a Action) { sent = append(sent, a) }, func(Action, string) {})
+		if err := s.Bind(Down, "RAlt", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bind(Toggle, "Alt", nil); err == nil {
+			t.Fatal("overlapping Alt and RAlt must conflict")
+		}
+		held.Store(true)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		if !slices.Equal(sent, []Action{Down}) {
+			t.Fatalf("expected Down on press, got %v", sent)
+		}
+		held.Store(false)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		if !slices.Equal(sent, []Action{Down, Up}) {
+			t.Fatalf("expected Up on release, got %v", sent)
+		}
+		// Clearing while held closes the microphone once and releases the probe.
+		held.Store(true)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		if err := s.Bind(Down, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !slices.Equal(sent, []Action{Down, Up, Down, Up}) || !freed.Load() {
+			t.Fatalf("expected Up and probe release, sent=%v freed=%v", sent, freed.Load())
+		}
+	})
+}
+
+func TestSoloOptionToggleTapVsChord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var down, other atomic.Bool
+		var count atomic.Uint32
+		var sent []Action
+		s := &shortcuts{
+			registry: fakeRegistry{},
+			watch:    keyState,
+			run:      func(fn func()) { fn() },
+			solo: func(acc string) soloProbe {
+				return soloProbe{
+					pressed:  down.Load,
+					otherMod: other.Load,
+					tapCount: count.Load,
+				}
+			},
+		}
+		s.Start(func(a Action) { sent = append(sent, a) }, func(Action, string) {})
+		defer s.Close()
+		if err := s.Bind(Toggle, "LAlt", nil); err != nil {
+			t.Fatal(err)
+		}
+		// Clean short tap triggers Toggle.
+		down.Store(true)
+		time.Sleep(60 * time.Millisecond)
+		synctest.Wait()
+		down.Store(false)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		if !slices.Equal(sent, []Action{Toggle}) {
+			t.Fatalf("clean tap should toggle, got %v", sent)
+		}
+		// Option + regular key must NOT toggle.
+		down.Store(true)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		count.Add(1)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		down.Store(false)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		// Option + another modifier must NOT toggle.
+		down.Store(true)
+		other.Store(true)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		down.Store(false)
+		other.Store(false)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		// Holding longer than 800ms must NOT toggle.
+		down.Store(true)
+		time.Sleep(850 * time.Millisecond)
+		synctest.Wait()
+		down.Store(false)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		if !slices.Equal(sent, []Action{Toggle}) {
+			t.Fatalf("chord or long hold must not toggle, got %v", sent)
 		}
 	})
 }

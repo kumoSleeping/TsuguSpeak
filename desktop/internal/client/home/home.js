@@ -11,7 +11,14 @@ const forceBtn = $("#force"), keyError = $("#key-error");
 
 let view = "add", railShown = false, current = "", pending = "", answered = "";
 let network = {}, preview = {}, selected = "", revision = 0, timer, editingTarget = false;
-let recording, binding = false;
+let recording, pendingSolo = "", binding = false;
+const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+const soloNames = isMac
+  ? { Alt: "Option", LAlt: "左 Option", RAlt: "右 Option" }
+  : { Alt: "Alt", LAlt: "左 Alt", RAlt: "右 Alt" };
+function keyLabel(key) {
+  return soloNames[key] || key;
+}
 
 function say(text, error = false) {
   const el = $("#status");
@@ -168,7 +175,7 @@ function shortcut(line, saved, actual) {
   if (!saved) return;
   for (const key of (actual || saved).split("+")) {
     const el = document.createElement("kbd");
-    el.textContent = key;
+    el.textContent = keyLabel(key);
     button.append(el);
   }
   if (!actual) button.append(" 未生效");
@@ -178,6 +185,7 @@ function stopRecording() {
   if (!recording) return;
   const button = recording;
   recording = undefined;
+  pendingSolo = "";
   button.onkeyup = null;
   action("record", "off");
   const row = button.closest(".srow");
@@ -207,7 +215,25 @@ function readKey(e) {
   }
   e.preventDefault();
   e.stopPropagation();
-  if (e.repeat || e.isComposing || /^(Control|Alt|Meta|Shift)$/.test(e.key)) return;
+  if (e.isComposing) return;
+  if (e.key === "Alt" && !e.ctrlKey && !e.shiftKey && !e.metaKey) {
+    if (e.repeat) return;
+    const token = e.code === "AltRight" ? "RAlt" : e.code === "AltLeft" ? "LAlt" : "Alt";
+    const button = recording;
+    pendingSolo = token;
+    button.textContent = keyLabel(token);
+    button.onkeyup = up => {
+      if (recording !== button || !pendingSolo) return;
+      if (up.code !== e.code && up.key !== "Alt") return;
+      up.preventDefault();
+      const acc = pendingSolo;
+      pendingSolo = "";
+      bindKey(button.closest(".srow"), acc);
+    };
+    return;
+  }
+  pendingSolo = "";
+  if (e.repeat || /^(Control|Alt|Meta|Shift)$/.test(e.key)) return;
   const key = e.code.replace(/^(Key|Digit|Arrow)/, "");
   const keys = [];
   if (e.ctrlKey) keys.push("Ctrl");

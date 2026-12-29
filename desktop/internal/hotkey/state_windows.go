@@ -11,7 +11,7 @@ func keyState(parts []string) (func() bool, func()) {
 		return nil, nil
 	}
 	named := map[string]codes{
-		"Ctrl": {0x11}, "Shift": {0x10}, "Alt": {0x12}, "Super": {0x5b, 0x5c},
+		"Ctrl": {0x11}, "Shift": {0x10}, "Alt": {0x12}, "LAlt": {0xa4}, "RAlt": {0xa5}, "Super": {0x5b, 0x5c},
 		"Space": {0x20}, "Enter": {0x0d}, "Backspace": {0x08}, "Delete": {0x2e}, "Insert": {0x2d},
 		"Home": {0x24}, "End": {0x23}, "PageUp": {0x21}, "PageDown": {0x22},
 		"Left": {0x25}, "Up": {0x26}, "Right": {0x27}, "Down": {0x28},
@@ -31,4 +31,45 @@ func keyState(parts []string) (func() bool, func()) {
 		state, _, _ := get.Call(uintptr(key))
 		return state&0x8000 != 0
 	}), nil
+}
+
+func probeSolo(acc string) soloProbe {
+	get := syscall.NewLazyDLL("user32.dll").NewProc("GetAsyncKeyState")
+	if get.Find() != nil {
+		return soloProbe{}
+	}
+	var target codes
+	switch acc {
+	case "LAlt":
+		target = codes{0xa4}
+	case "RAlt":
+		target = codes{0xa5}
+	case "Alt":
+		target = codes{0xa4, 0xa5}
+	default:
+		return soloProbe{}
+	}
+	others := []uint16{0x11, 0x10, 0x5b, 0x5c}
+	if acc == "LAlt" {
+		others = append(others, 0xa5)
+	} else if acc == "RAlt" {
+		others = append(others, 0xa4)
+	}
+	down := func(key uint16) bool {
+		state, _, _ := get.Call(uintptr(key))
+		return state&0x8000 != 0
+	}
+	return soloProbe{
+		pressed: func() bool {
+			return down(target[0]) || (target[1] != 0 && down(target[1]))
+		},
+		otherMod: func() bool {
+			for _, k := range others {
+				if down(k) {
+					return true
+				}
+			}
+			return false
+		},
+	}
 }
