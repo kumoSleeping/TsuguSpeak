@@ -3782,10 +3782,17 @@ code.ver {
     height: 24px;
   }
   #me,
-  .compose,
-  .compose #txt {
+  .compose:not(:has(#txt:not(:placeholder-shown))),
+  .compose .mode-key,
+  .compose .voice-dock,
+  .compose .join-key,
+  .compose .talk,
+  .compose .typed .key,
+  .compose .send,
+  .compose #txt:placeholder-shown {
     touch-action: none;
   }
+  .compose #txt:not(:placeholder-shown),
   #ats {
     touch-action: pan-y;
   }
@@ -4507,9 +4514,6 @@ code.ver {
   .pop.sound-sheet .act {
     height: 30px;
     font-size: 13.5px;
-  }
-  .route-wrap.only-phone {
-    display: block;
   }
   .item {
     height: 42px;

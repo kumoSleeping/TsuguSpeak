@@ -122,7 +122,7 @@ export function gestures(action: Actions) {
       action.openAudio &&
       el.closest("#me, .compose") &&
       !el.closest("#ats") &&
-      !(el.matches("textarea") && document.activeElement === el && el.clientHeight >= 200 && el.scrollHeight > el.clientHeight + 8)
+      !(el.matches("textarea,input") && (el as HTMLInputElement | HTMLTextAreaElement).value)
     ) {
       pull = { id: e.pointerId, x: e.clientX, y: e.clientY, done: false };
     } else {
