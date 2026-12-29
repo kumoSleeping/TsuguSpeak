@@ -42,7 +42,7 @@ const clip = (v: number, low: number, high: number) => Math.max(low, Math.min(hi
 
 /** What stands over the tracks: a roomy rounded zoom capsule, the time axis, and the way back to now. */
 export const ruler = (shown: boolean, uneven: boolean) =>
-  `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}><div class="zoom-ctl" role="group" aria-label="缩放时间轴"><button class="zbtn" type="button" data-zoom="out" aria-label="拉远时间轴" title="拉远时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button><button class="choose zmid" type="button" data-pick="span" aria-label="时间范围" aria-haspopup="listbox" aria-expanded="false"><span>1 分钟</span><svg class="i" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="zbtn" type="button" data-zoom="in" aria-label="拉近时间轴" title="拉近时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button><i class="zoom-track" aria-hidden="true"><b class="zoom-fill"></b></i></div><div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
+  `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}><div class="zoom-ctl" role="group" aria-label="缩放时间轴"><button class="zbtn" type="button" data-zoom="out" aria-label="拉远时间轴" title="拉远时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button><button class="choose zmid" type="button" data-pick="span" aria-label="时间范围" aria-haspopup="listbox" aria-expanded="false"><span>1 分钟</span><svg class="i" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="zbtn" type="button" data-zoom="in" aria-label="拉近时间轴" title="拉近时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button></div><div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
 export const track = (id: string, recorded: boolean) =>
   `<div class="lane">${recorded ? `<canvas class="wave" data-cv="${id}"></canvas>` : '<span class="norec xs">未记录</span>'}</div>`;
 /** Flat hairline horizontal volume bar under the teammate's name (Scheme A),
@@ -179,15 +179,10 @@ export class Tracks {
       key.inert = this.live;
       key.classList.toggle("on", !this.live);
     }
-    const z = clip(1 - Math.log(this.goal / shortest) / Math.log(longest / shortest), 0, 1);
-    const zctl = $(".scale .zoom-ctl");
-    if (zctl) {
-      zctl.style.setProperty("--z", z.toFixed(3));
-      const zOut = $(".scale [data-zoom=out]") as HTMLButtonElement | null;
-      const zIn = $(".scale [data-zoom=in]") as HTMLButtonElement | null;
-      if (zOut) zOut.disabled = this.goal >= longest * 0.99;
-      if (zIn) zIn.disabled = this.goal <= shortest * 1.01;
-    }
+    const zOut = $(".scale [data-zoom=out]") as HTMLButtonElement | null;
+    const zIn = $(".scale [data-zoom=in]") as HTMLButtonElement | null;
+    if (zOut) zOut.disabled = this.goal >= longest * 0.99;
+    if (zIn) zIn.disabled = this.goal <= shortest * 1.01;
     this.pills = all(".scale .pill.on").reduce((sum, b) => sum + b.offsetWidth + 4, 0);
   }
 
