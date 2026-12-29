@@ -5,7 +5,8 @@ import type { AudioEngine, MicTestMode, MicTestState } from "./audio";
 import type { Model } from "./model";
 import type { View } from "./view";
 import { bitrates } from "./settings";
-import { icon, type Icon } from "./icon";
+import { appDownload, isDesktopApp, RELEASES_URL } from "./download";
+import { githubMark, icon, type Icon } from "./icon";
 import { bindScope, scope } from "./scope";
 import {
   $,
@@ -16,8 +17,10 @@ import {
   dismiss,
   draw,
   esc,
+  issued,
   line,
   list,
+  loginUrl,
   notice,
   pop,
   pref,
@@ -46,6 +49,8 @@ type Actions = {
   move: (id: string, to: string) => void;
   leave: () => void;
   look: (id: string) => void;
+  openPage: (page: string) => void;
+  checkUpdate: () => void;
   fail: (err: unknown) => void;
   ptt: (enabled: boolean) => void;
   logout: () => void;
@@ -324,7 +329,8 @@ export class Panels {
 
   routes(at: HTMLElement) {
     const m = this.m,
-      current = m.route || (m.room ? m.me.route_id : m.settings.default_route_id);
+      current = m.route || (m.room ? m.me.route_id : m.settings.default_route_id),
+      netMode = (window as Window & { _wails?: { netMode?: string } })._wails?.netMode || "";
     const d = pop(
       at,
       m.settings.routes
@@ -335,6 +341,9 @@ export class Panels {
       <span class="tick">${r.id === current ? icon("check", 14) : ""}</span></button>`,
         )
         .join("") +
+        (netMode
+          ? `<div class="net-mode" data-net-mode><span class="net-mode-k">本机连接</span><span class="net-mode-v">${esc(netMode)}</span></div>`
+          : "") +
         `<div class="media-network"></div>` +
         (m.media === "live" ? row("noise", "activity", "刚才有杂音") : ""),
       "menu network-panel",
@@ -495,6 +504,36 @@ export class Panels {
     };
   }
 
+  private versionHtml() {
+    const m = this.m,
+      admin = can(m.user, "admin"),
+      u = m.update;
+    const raw = u?.current || (m.data.build_id ? "b." + m.data.build_id.slice(0, 7) : "");
+    if (!raw && !admin) return "";
+    const newer = Boolean(u?.available || u?.phase === "restarting");
+    const spin = m.updatePending || u?.phase === "checking" || u?.phase === "downloading" || u?.phase === "restarting";
+    if (newer && admin) {
+      const pct = u?.phase === "downloading" && u.size ? Math.min(99, Math.floor(((u.got ?? 0) * 100) / u.size)) : null;
+      const state = pct !== null ? `${pct}%` : u?.phase === "restarting" ? "重启中" : "";
+      return `<button class="ln ln-ver-btn" type="button" data-open-page="update"><span class="mk">${icon("circle-arrow-up")}</span><span class="nm ver-nm"><span class="dot" data-q="bad"></span><span>版本</span></span>${state ? `<span class="ver-txt num">${state}</span>` : ""}<span class="ver-new num">${esc(u?.latest ?? "新版本")}</span>${icon("chevron-right", 14)}</button>`;
+    }
+    const failed = Boolean(m.updateError || (u?.phase === "failed" && u.error));
+    const status = u?.phase === "checking" || m.updatePending ? "检查中" : failed ? "检查失败" : raw || "—";
+    const canCheck = admin && (!u || Boolean(u.source));
+    return `<div class="ln"><span class="mk">${icon("circle-arrow-up")}</span><span class="nm">${admin ? `<button class="ln-go" type="button" data-open-page="update"><span>版本</span></button>` : "版本"}</span><span class="ver-actions"><span class="ver-txt num${failed ? " err" : ""}"${failed && (m.updateError || u?.error) ? ` title="${esc(m.updateError || u?.error || "")}"` : ""}>${esc(status)}</span>${canCheck ? `<button class="key ver-key" type="button" data-ver-check aria-label="检查更新" title="检查更新"${spin ? " disabled" : ""}><span class="ic${spin ? " spin" : ""}">${icon("refresh", 14)}</span></button>` : ""}</span></div>`;
+  }
+
+  private downloadHtml() {
+    if (isDesktopApp()) return "";
+    const direct = appDownload();
+    return `<div class="ln"><span class="mk">${icon("monitor-smartphone")}</span><span class="nm"><button class="ln-go" type="button" data-open-page="app"><span>下载应用</span>${icon("chevron-right", 14)}</button></span><span class="dl-actions"><a class="dl-gh" href="${RELEASES_URL}" target="_blank" rel="noreferrer" title="GitHub Releases">${githubMark(13)}<span>GitHub</span></a>${direct ? `<a class="dl-get" href="${esc(direct.url)}" title="下载 ${esc(direct.os)} 客户端">${icon("download", 13)}<span>下载</span></a>` : ""}</span></div>`;
+  }
+
+  refreshVersion() {
+    const slot = document.querySelector<HTMLElement>("#pop [data-ver-slot]");
+    if (slot) draw(slot, this.versionHtml());
+  }
+
   /** One's own card: the name changed in place, then what is set in place. */
   devices(at: HTMLElement) {
     const a = this.audio,
@@ -523,6 +562,12 @@ export class Panels {
             segments("theme", "主题", themes.indexOf(theme()), looks, ["浅色", "深色", "跟随系统"]),
             "sun-moon",
           ) +
+          line("密码", '<span class="pw-keys"></span>', "lock") +
+          line("登录链接", '<button class="act" type="button" id="issue">签发</button>', "link") +
+          '<div id="issued"></div>' +
+          rule +
+          `<div data-ver-slot>${this.versionHtml()}</div>` +
+          this.downloadHtml() +
           `<button class="out" id="out">${icon("log-out", 14)}<span data-label>退出登录</span></button>`,
         true,
       ),
@@ -530,10 +575,22 @@ export class Panels {
     );
     if (!d) return;
     this.view.tracks.bind();
+    d.addEventListener("click", (e) => {
+      const b = target(e);
+      if (!b) return;
+      if (b.dataset.openPage) {
+        this.actions.openPage(b.dataset.openPage);
+        return;
+      }
+      if ("verCheck" in b.dataset) {
+        this.actions.checkUpdate();
+      }
+    });
     if ($("#scope", d)) {
       bindScope(d, a, () => this.keep());
       this.test(d);
     }
+    this.account(d, m.user.id);
     const out = $("#out", d);
     out.onclick = () => {
       if (sure(out, "再次点击以退出")) this.actions.logout();
@@ -625,6 +682,63 @@ export class Panels {
       ?.enumerateDevices()
       .then((list) => this.devicesList(list))
       .catch(() => {});
+  }
+
+  // One's own ways back in: a password under one's name, or a link for another device.
+  private account(d: HTMLElement, id: string) {
+    const keys = $(".pw-keys", d);
+    const row = keys.closest<HTMLElement>(".ln")!;
+    const key = (act: string, name: string) =>
+      `<button class="act" type="button" data-pw="${act}"><span data-label>${name}</span></button>`;
+    let set = false;
+    const show = () => (keys.innerHTML = set ? key("clear", "移除") + key("edit", "修改") : key("edit", "设置"));
+    const fail = this.actions.fail;
+    void this.api.hasPassword().then((state) => {
+      set = state.set;
+      show();
+    }, fail);
+    const save = (password: string) =>
+      this.api.password(password).then(() => {
+        set = !!password;
+        show();
+        notice(password ? "密码已保存" : "密码已移除");
+      });
+    const edit = () => {
+      const form = document.createElement("form");
+      form.className = "ln pw";
+      form.innerHTML = `<input class="field" type="password" placeholder="新密码" aria-label="新密码" autocomplete="new-password" minlength="4" maxlength="128" required><button class="act primary">保存</button>`;
+      row.hidden = true;
+      row.after(form);
+      const close = () => {
+        form.remove();
+        row.hidden = false;
+      };
+      const input = $<HTMLInputElement>("input", form);
+      input.focus();
+      input.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") close();
+      };
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        void save(input.value).then(close, fail);
+      };
+    };
+    keys.onclick = (e) => {
+      const b = target(e);
+      if (b?.dataset.pw === "edit") edit();
+      if (b?.dataset.pw === "clear" && sure(b, "确认移除")) void save("").catch(fail);
+    };
+    const slot = $("#issued", d);
+    $("#issue", d).onclick = () =>
+      void this.api.issue({ user_id: id }).then(({ token }) => {
+        slot.innerHTML = issued(loginUrl(token));
+      }, fail);
+    slot.onclick = (e) => {
+      const b = target(e);
+      if (!b || !("copy" in b.dataset)) return;
+      void copy($("code", slot).textContent!, () => (b.innerHTML = icon("check", 14)));
+    };
   }
 
   // Five seconds of one's own voice, heard back as it goes out or as it came in.

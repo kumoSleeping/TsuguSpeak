@@ -1,9 +1,7 @@
 import { records, type api as endpoints, type Member } from "./api";
 import type { AudioEngine } from "./audio";
 import { jump } from "./chat";
-import { across, Fader, place } from "./fader";
-import { icon } from "./icon";
-import type { Stand } from "./mix";
+import type { ScrubSnapshot } from "./mix";
 import type { Model } from "./model";
 import { moment, point, quiet, Timeline } from "./timeline";
 import { $, all, chooser, list, notice, pref, reduced } from "./ui";
@@ -29,22 +27,36 @@ const two = (n: number) => String(n).padStart(2, "0");
 const clip = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
 
 /** What stands over the tracks: how much time they show, that time, and the way back to now. */
-export const ruler = (shown: boolean, mix: boolean, uneven: boolean) =>
-  `<div class="scale${shown ? "" : " bare"}"${shown || mix ? "" : " hidden"}>${chooser("span", "时间范围")}<div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div>${mix ? `<button class="key" type="button" data-do="mix" aria-label="混音" title="混音">${icon("sliders", 16)}</button>` : ""}</div>${mix ? '<canvas class="rope" aria-hidden="true"></canvas>' : ""}`;
-export const track = (id: string, recorded: boolean, name = "") =>
-  `<div class="lane">${recorded ? `<canvas class="wave" data-cv="${id}"></canvas>` : '<span class="norec xs">未记录</span>'}${name && `<i class="bead" role="slider" tabindex="0" aria-label="${name}的音量" aria-valuemin="0" aria-valuemax="200" data-fade="${id}" data-face="${id}"><b class="num"></b></i>`}</div>`;
-/** The big key turns one down, or with the other button turns all the others down; the small one mutes. */
-export const duo = (id: string, name: string, stand: Stand | undefined, hush: boolean) =>
-  `<span class="duo"><button type="button" data-dim="${id}" aria-pressed="${!hush && (stand === "low" || stand === "solo")}" aria-label="压低${name}" title="${stand === "solo" ? "取消聚焦" : stand === "low" ? "恢复" : "压低，右键聚焦"}">${icon(stand === "solo" ? "ear" : "volume-1", 16)}</button><button type="button" data-hush="${id}" aria-pressed="${hush}" aria-label="屏蔽${name}" title="${hush ? "取消屏蔽" : "屏蔽"}">${icon("volume-x", 13)}</button></span>`;
+export const ruler = (shown: boolean, uneven: boolean) =>
+  `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}>${chooser("span", "时间范围")}<div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
+export const track = (id: string, recorded: boolean) =>
+  `<div class="lane">${recorded ? `<canvas class="wave" data-cv="${id}"></canvas>` : '<span class="norec xs">未记录</span>'}</div>`;
+/** Studio 270° rotary attenuator: full clockwise = 100%, counter-clockwise = 0%. */
+export const knob = (id: string, name: string, factor: number) => {
+  const pct = Math.round(factor * 100),
+    dim = factor < 0.995,
+    text = pct ? pct + "%" : "静音";
+  return `<button class="knob${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" data-duck="${id}" aria-label="${name}的增益旋钮" title="拖动或滚轮调节，单击 15%，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><svg class="k-ring" viewBox="0 0 30 30" aria-hidden="true"><circle class="k-tr" cx="15" cy="15" r="13"/><circle class="k-val" cx="15" cy="15" r="13"/></svg><span class="k-cap" aria-hidden="true"></span></button>`;
+};
+
+type ScrubState = {
+  id: string;
+  el: HTMLElement;
+  pointer: number;
+  startX: number;
+  startY: number;
+  snap: ScrubSnapshot;
+  moved: boolean;
+};
 
 export class Tracks {
-  fader: Fader;
   private line: Timeline;
-  /** How far each track is lit: one held down fades and sinks. */
+  /** How far each track is lit: one held down fades and sinks proportionally. */
   private lit = new Map<string, number>();
   private members: Member[] = [];
   private recorded = new Set<string>();
   private listening = false;
+  private lastSample = 0;
   private lastFrame = 0;
   private lastPaint = 0;
   private lastNeed = 0;
@@ -55,6 +67,8 @@ export class Tracks {
   private colors = { run: "", ink: "", dot: "", edge: "", text: "", paper: "" };
   private font = "";
   private worker?: Worker;
+  private scrub?: ScrubState;
+  private scrubbedAt = 0;
 
   // The time in view: how much, up to when. Live, its end is now, or on its way there.
   private span = clip(Number(pref("span")) || minute, shortest, longest);
@@ -75,15 +89,11 @@ export class Tracks {
     private audio: AudioEngine,
     private m: Model,
     api: Pick<typeof endpoints, "timeline" | "report">,
-    changed: () => void,
+    private changed: () => void,
   ) {
-    this.fader = new Fader(audio, changed);
     this.line = new Timeline(api);
     const room = $("#room");
-    new ResizeObserver(() => {
-      this.fit();
-      this.fader.bind();
-    }).observe(room);
+    new ResizeObserver(() => this.fit()).observe(room);
     // A page out of sight draws nothing, yet the call goes on: a worker keeps its time.
     document.addEventListener("visibilitychange", () => this.wake());
     this.hands(room);
@@ -110,7 +120,7 @@ export class Tracks {
   }
 
   bind() {
-    this.labels = all("#me .face,#tree .face,.tr .face,.bead,.card-f .face,.talk");
+    this.labels = all("#me .face,#tree .face,.tr .face,.card-f .face,.talk");
     this.canvases = all<HTMLCanvasElement>("canvas[data-cv]");
     const s = getComputedStyle(document.documentElement),
       color = (name: string) => s.getPropertyValue(name);
@@ -123,7 +133,6 @@ export class Tracks {
       paper: color("--float"),
     };
     this.fit();
-    this.fader.bind();
   }
 
   private fit() {
@@ -184,16 +193,28 @@ export class Tracks {
 
   private frame = (at: number) => {
     this.animation = requestAnimationFrame(this.frame);
-    const passed = at - this.lastFrame;
-    if (passed < 33 && !this.gliding) return;
-    if (passed >= 33) {
+    const sinceSample = at - this.lastSample;
+    if (sinceSample < 33 && !this.gliding && !this.dirty) return;
+    if (sinceSample >= 33) {
+      this.lastSample = at;
       this.sample();
+      const me = this.m.user?.id ?? "";
       for (const e of this.labels) {
-        const level = this.levels.get(e.dataset.face!) ?? 0;
-        e.classList.toggle("on", level > 0.06);
-        if (level > 0.06) e.style.setProperty("--lv", level.toFixed(2));
+        const id = e.dataset.face!,
+          own = id === me || e.classList.contains("talk"),
+          arc = own ? 1 : this.audio.get(id).hush ? 0 : Math.min(1, this.audio.factor(id), this.audio.loud(id) / 100),
+          level = arc > 0.005 ? (this.levels.get(id) ?? 0) : 0,
+          on = level > 0.06;
+        e.classList.toggle("on", on);
+        e.classList.toggle("arc", on && arc < 0.995);
+        if (on) {
+          e.style.setProperty("--lv", level.toFixed(2));
+          if (arc < 0.995) e.style.setProperty("--arc", arc.toFixed(3));
+          else e.style.removeProperty("--arc");
+        }
       }
     }
+    const passed = this.lastFrame ? at - this.lastFrame : 16;
     this.lastFrame = at;
     if (!this.width) return;
     this.glide(Math.min(passed, 50));
@@ -271,11 +292,6 @@ export class Tracks {
     this.touch();
     this.say();
   }
-  /** The volumes are set by what is said now. */
-  mix() {
-    this.fader.toggle();
-    if (this.fader.open && !this.live) this.now();
-  }
   private now() {
     this.lag = Math.min(moment() - this.end, 2 * this.goal);
     this.live = true;
@@ -292,7 +308,97 @@ export class Tracks {
     else notice("附近没有消息");
   }
 
+  private syncKnobs(activeId?: string) {
+    const box = $("#tracks");
+    if (!box) return;
+    const uneven = this.audio.uneven;
+    const even = $(".scale .even", box) as HTMLButtonElement | null;
+    if (even) {
+      even.classList.toggle("on", uneven);
+      even.inert = !uneven;
+    }
+    const scale = $(".scale", box);
+    if (scale?.classList.contains("bare")) scale.hidden = !uneven;
+    for (const el of all<HTMLElement>("[data-duck]", box)) {
+      const id = el.dataset.duck!,
+        f = this.audio.factor(id),
+        pct = Math.round(f * 100),
+        dim = f < 0.995,
+        row = el.closest(".tr");
+      el.style.setProperty("--v", f.toFixed(3));
+      el.classList.toggle("on", dim);
+      el.classList.toggle("zero", !pct);
+      el.setAttribute("aria-valuenow", String(pct));
+      el.setAttribute("aria-valuetext", pct ? pct + "%" : "静音");
+      row?.classList.toggle("under", dim);
+      if ((dim || id === activeId) && row && !this.audio.get(id).hush) {
+        const s = $(".s", row);
+        if (s) s.innerHTML = `<span class="num vol-pct">${pct ? pct + "%" : "静音"}</span>`;
+      }
+    }
+    this.say();
+    this.dirty = true;
+  }
+
   private hands(room: HTMLElement) {
+    // Suppress trailing synthetic click after turning a rotary knob by drag.
+    room.addEventListener(
+      "click",
+      (e) => {
+        if (performance.now() - this.scrubbedAt < 400 && (e.target as Element).closest("[data-duck]")) {
+          e.stopPropagation();
+          e.preventDefault();
+          this.scrubbedAt = 0;
+        }
+      },
+      true,
+    );
+
+    // Rotary gain knob: drag left/down turns one down; drag right/up turns everyone else down.
+    room.addEventListener("pointerdown", (e) => {
+      const el = (e.target as Element).closest<HTMLElement>("[data-duck]");
+      if (!el || e.button || !e.isPrimary) return;
+      const peers = all<HTMLElement>("#tracks [data-duck]").map((b) => b.dataset.duck!);
+      el.setPointerCapture(e.pointerId);
+      this.scrub = {
+        id: el.dataset.duck!,
+        el,
+        pointer: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        snap: this.audio.beginScrub(peers),
+        moved: false,
+      };
+    });
+    room.addEventListener("pointermove", (e) => {
+      const s = this.scrub;
+      if (!s || s.pointer !== e.pointerId) return;
+      const dx = e.clientX - s.startX,
+        dy = e.clientY - s.startY;
+      if (!s.moved) {
+        if (Math.hypot(dx, dy) < 3) return;
+        s.moved = true;
+        s.el.classList.add("dragging");
+        $("#tracks")?.classList.add("scrubbing");
+      }
+      this.audio.scrub(s.snap, s.id, (dx - dy) / 96);
+      this.syncKnobs(s.id);
+    });
+    const finishScrub = (e: PointerEvent) => {
+      const s = this.scrub;
+      if (!s || s.pointer !== e.pointerId) return;
+      this.scrub = undefined;
+      s.el.classList.remove("dragging");
+      $("#tracks")?.classList.remove("scrubbing");
+      if (s.moved) {
+        this.scrubbedAt = performance.now();
+        this.changed();
+      }
+    };
+    room.addEventListener("pointerup", finishScrub);
+    room.addEventListener("pointercancel", finishScrub);
+    room.addEventListener("lostpointercapture", finishScrub);
+
     const on = (e: Event) => (e.target as Element).closest<HTMLElement>(".wave");
     const x = (e: MouseEvent) => {
       const r = $(".scale .ruler").getBoundingClientRect();
@@ -301,6 +407,15 @@ export class Tracks {
     room.addEventListener(
       "wheel",
       (e) => {
+        const k = (e.target as Element).closest<HTMLElement>("[data-duck]");
+        if (k) {
+          e.preventDefault();
+          const line = e.deltaMode ? 24 : 1,
+            turn = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : -e.deltaY;
+          this.audio.setFactor(k.dataset.duck!, clip(this.audio.factor(k.dataset.duck!) + turn * line * 0.0025, 0, 1));
+          this.changed();
+          return;
+        }
         if (!on(e)) return;
         e.preventDefault();
         const line = e.deltaMode ? 24 : 1,
@@ -390,7 +505,26 @@ export class Tracks {
       }
     });
     room.addEventListener("keydown", (e) => {
-      if (!(e.target as Element).matches(".ruler") || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const duckId = (e.target as HTMLElement).dataset?.duck;
+      if (duckId) {
+        const step = {
+          ArrowLeft: -0.05,
+          ArrowDown: -0.05,
+          ArrowRight: 0.05,
+          ArrowUp: 0.05,
+          PageDown: -0.15,
+          PageUp: 0.15,
+          Home: -1,
+          End: 1,
+        }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        this.audio.setFactor(duckId, clip(this.audio.factor(duckId) + step, 0, 1));
+        this.changed();
+        return;
+      }
+      if (!(e.target as Element).matches(".ruler")) return;
       const part = this.width / 8;
       if (e.key === "ArrowLeft") this.pan(part);
       else if (e.key === "ArrowRight") this.pan(-part);
@@ -441,7 +575,9 @@ export class Tracks {
       (v < quiet ? rest : said).roundRect(x, h - tall, thick, tall, thick / 2);
     }
     const hush = this.audio.get(id).hush,
-      want = this.audio.lowered(id) && !hush ? 0.42 : 1,
+      f = this.audio.factor(id),
+      silent = hush || !f,
+      want = hush ? 1 : f < 1 ? 0.24 + 0.76 * f : 1,
       had = this.lit.get(id) ?? want,
       lit = reduced() || Math.abs(want - had) < 0.01 ? want : had + (want - had) * 0.28;
     this.lit.set(id, lit);
@@ -454,14 +590,14 @@ export class Tracks {
     g.fill(rest);
     // Held down, it stands lower too.
     g.setTransform(1, 0, 0, lit, 0, h * (1 - lit));
-    g.globalAlpha = hush ? 0.5 : lit;
-    g.fillStyle = hush ? this.colors.ink : this.colors.run;
+    g.globalAlpha = silent ? 0.42 : lit;
+    g.fillStyle = silent ? this.colors.ink : this.colors.run;
     g.fill(said);
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalAlpha = 1;
     if (this.hover >= 0) {
       g.fillStyle = this.colors.ink;
-      g.fillRect(Math.round(this.hover * c.width), 0, hair, h);
+      g.fillRect(this.hover * c.width - hair / 2, 0, hair, h);
     }
   }
 
@@ -487,26 +623,10 @@ export class Tracks {
     g.textAlign = "center";
     const y = h / 2 - 2,
       right = w - Math.max(this.live ? 34 : 0, this.pills ? this.pills + 6 : 0);
-    // Over the string it is the volume that is ruled.
-    if (this.fader.open) {
-      g.fillStyle = this.colors.dot;
-      const wide = this.fader.width;
-      for (const v of wide > 300 ? [0, 25, 50, 100, 150, 200] : wide > 130 ? [0, 50, 100, 200] : [0, 100, 200]) {
-        const x = across(place(v), wide);
-        if (!this.audio.uneven || x + 12 < right) g.fillText(String(v), x, y);
-      }
-      // What is said now goes on beside it.
-      if (w - wide > 40 && !this.audio.uneven) {
-        g.fillStyle = this.colors.ink;
-        g.textAlign = "right";
-        g.fillText("现在", w, y);
-      }
-      return;
-    }
     const t = this.hover < 0 ? this.end : this.end - (1 - this.hover) * this.span,
       date = new Date(t).toDateString() === new Date().toDateString() ? "" : this.time(t, day) + " ",
       text = date + this.time(t, this.span > 2 * hour ? minute : 1),
-      wide = g.measureText(text).width + 14,
+      wide = Math.ceil(g.measureText(text.replace(/\d/g, "8")).width) + 14,
       spot = clip(this.hover * w, wide / 2, w - wide / 2);
     c.parentElement!.setAttribute("aria-valuetext", this.live && this.hover < 0 ? "现在" : text);
     g.fillStyle = this.colors.dot;

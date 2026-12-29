@@ -67,10 +67,20 @@ const compose = new Compose(
 const view = new View(m, voice.audio, compose, api);
 const login = new Login(api, () => void start());
 const directory = new Directory(m, api, () => view.directory(), fail);
-const updates = new Updates(m, api, () => view.updates(), fail);
+const updates = new Updates(
+  m,
+  api,
+  () => {
+    view.updates();
+    panels.refreshVersion();
+  },
+  fail,
+);
 const sounds = new Sounds(m, api, voice.audio, () => view.draw(), fail);
 const panels = new Panels(m, view, voice.audio, api, {
   look,
+  openPage,
+  checkUpdate: () => updates.run(m.update ? "check" : "read"),
   fail,
   join: (id, password, route) => void voice.join(id, password, route),
   move: (id, to) => voice.move(id, to),
@@ -275,16 +285,6 @@ function configure(patch: Partial<Settings>) {
     .catch(fail);
 }
 
-/** Pressed again it is over. */
-function stand(id: string, to: "low" | "solo") {
-  const { audio } = voice;
-  if (audio.get(id).hush) {
-    audio.set(id, { hush: false });
-    audio.mark(id, to);
-  } else audio.mark(id, audio.stand(id) === to ? undefined : to);
-  view.draw();
-}
-
 function openPage(page: string) {
   if (!allowedPage(m, page)) return;
   if (page === "cache") void refresh();
@@ -306,8 +306,6 @@ function action(key: string, b: HTMLElement) {
       $("#app").classList.remove("in");
       syncSettingsNav(m);
       return;
-    case "mix":
-      return view.tracks.mix();
     case "even":
       voice.audio.even();
       return view.draw();
@@ -357,11 +355,8 @@ $("#app").onclick = (e) => {
       window.setTimeout(() => (b.innerHTML = icon("copy", 14)), 1500);
     });
   }
-  if (d.dim) return stand(d.dim, voice.audio.stand(d.dim) === "solo" ? "solo" : "low");
-  if (d.hush) {
-    const hush = !voice.audio.get(d.hush).hush;
-    if (hush && voice.audio.stand(d.hush) === "solo") voice.audio.mark(d.hush);
-    voice.audio.set(d.hush, { hush });
+  if (d.duck) {
+    voice.audio.duckOne(d.duck);
     return view.draw();
   }
   if (b.id === "home") return home();
@@ -429,12 +424,13 @@ $("#app").oncontextmenu = (e) => {
     e.preventDefault();
     return panels.message(line, e);
   }
-  const dim = (e.target as HTMLElement).closest<HTMLElement>("[data-dim]");
-  if (dim) {
+  const duck = (e.target as HTMLElement).closest<HTMLElement>("[data-duck]");
+  if (duck) {
     e.preventDefault();
-    return stand(dim.dataset.dim!, "solo");
+    voice.audio.focusOne(duck.dataset.duck!);
+    return view.draw();
   }
-  const wave = (e.target as HTMLElement).closest(".lane,.duo");
+  const wave = (e.target as HTMLElement).closest(".lane");
   if (wave) e.preventDefault();
   const b = wave ? $("[data-who]", wave.parentElement!) : (e.target as HTMLElement).closest("button");
   if (!b) return;

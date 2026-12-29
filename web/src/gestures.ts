@@ -83,7 +83,7 @@ export function gestures(action: Actions) {
       return;
     }
     // A finger held on what has a menu opens it; where the browser says so itself (Android), it does.
-    const menu = e.pointerType === "touch" && el.closest<HTMLElement>(".m,[data-ch],[data-cat],[data-who],[data-dim]");
+    const menu = e.pointerType === "touch" && el.closest<HTMLElement>(".m,[data-ch],[data-cat],[data-who],[data-duck]");
     clearTimeout(pressing);
     if (menu) {
       const { clientX, clientY } = e;

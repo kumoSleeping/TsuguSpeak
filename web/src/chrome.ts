@@ -6,17 +6,46 @@ interface Shell {
   desktop?: boolean;
   mac?: boolean;
   max?: boolean;
+  lights?: boolean;
+  inset?: number;
   invoke?: (message: string) => void;
 }
 
 /**
- * The window's keys at the page's top right, in the desktop client alone. One set for every page,
- * outside of what is redrawn: the top bars leave their room (--win), and drag the window.
+ * The window's keys at the page's top right, in the desktop client alone (except on macOS when
+ * native traffic lights are active). One set for every page, outside of what is redrawn.
  */
 export function chrome() {
   const shell = (window as Window & { _wails?: Shell })._wails;
   if (shell?.desktop !== true || !shell.invoke) return;
   const { mac } = shell;
+  const root = document.documentElement;
+  const applyInset = (inset?: unknown) => {
+    if (typeof inset === "number" && inset > 0) root.style.setProperty("--win-left", `${Math.round(inset)}px`);
+    else root.style.removeProperty("--win-left");
+  };
+  applyInset(shell.inset);
+
+  const strip = document.createElement("div");
+  strip.className = "strip";
+  strip.dataset.appDrag = "";
+  $("#welcome").prepend(strip);
+  $("#side .head").dataset.appDrag = "";
+  root.dataset.desktop = "";
+
+  if (shell.lights) {
+    root.dataset.lights = "";
+    const marker = document.createElement("span");
+    marker.dataset.winKeys = "";
+    marker.hidden = true;
+    document.body.append(marker);
+    window.addEventListener("ir-app", (e) => {
+      const detail = (e as CustomEvent<{ inset?: unknown } | null>).detail;
+      if (detail && "inset" in detail) applyInset(detail.inset);
+    });
+    return;
+  }
+
   const keys = document.createElement("div");
   keys.id = "win";
   keys.dataset.winKeys = "";
@@ -33,8 +62,9 @@ export function chrome() {
     );
   show(!!shell.max);
   window.addEventListener("ir-app", (e) => {
-    const max = (e as CustomEvent<{ max?: unknown } | null>).detail?.max;
-    if (typeof max === "boolean") show(max);
+    const detail = (e as CustomEvent<{ max?: unknown; inset?: unknown } | null>).detail;
+    if (typeof detail?.max === "boolean") show(detail.max);
+    if (detail && "inset" in detail) applyInset(detail.inset);
   });
   // A key pressed takes no focus: the space bar after it still talks.
   keys.onmousedown = (e) => e.preventDefault();
@@ -42,11 +72,5 @@ export function chrome() {
     const verb = (e.target as Element).closest<HTMLElement>("[data-win]")?.dataset.win;
     if (verb) shell.invoke!("ir:win:" + verb);
   };
-  const strip = document.createElement("div");
-  strip.className = "strip";
-  strip.dataset.appDrag = "";
-  $("#welcome").prepend(strip);
-  $("#side .head").dataset.appDrag = "";
-  document.documentElement.dataset.desktop = "";
   document.body.append(keys);
 }

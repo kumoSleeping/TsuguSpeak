@@ -1,11 +1,8 @@
 import { Fault, type api as endpoints } from "./api";
-import { $ } from "./ui";
+import { $, notice } from "./ui";
 
 const pendingKey = "tsuguspeak.application";
 type Pending = { secret: string; id: string; name: string; expires_at: number };
-
-// The quiet waveform at the page's corner: the bars' heights.
-const wave = [5, 8, 13, 9, 17, 24, 15, 20, 11, 6, 4, 7, 14, 22, 16, 10, 18, 12, 7, 4];
 
 function base64url(data: Uint8Array) {
   return btoa(String.fromCharCode(...data))
@@ -30,7 +27,13 @@ function clearPending() {
 export class Login {
   private form = $<HTMLFormElement>("#session");
   private name = $<HTMLInputElement>("#nick");
-  private button = $<HTMLButtonElement>("#session button");
+  private password = $<HTMLInputElement>("#pass");
+  private button = $<HTMLButtonElement>("#session button[type=submit]");
+  private other = $<HTMLButtonElement>("#login-switch");
+  private byPassword = false;
+  private link = new URLSearchParams(location.hash.slice(1)).get("login");
+  /** Whom the link signs in; empty: it invites someone new. */
+  private invitee = "";
   private claim = new URLSearchParams(location.hash.slice(1)).get("claim");
   private pending = readPending();
   private timer = 0;
@@ -40,20 +43,57 @@ export class Login {
     private api: typeof endpoints,
     private enter: () => void,
   ) {
-    $("#wave").innerHTML = wave.map((h, i) => `<i style="height:${h}px;animation-delay:${-i * 0.55}s"></i>`).join("");
     this.form.onsubmit = (e) => {
       e.preventDefault();
       void this.submit();
     };
+    this.other.onclick = () => this.switch();
     window.addEventListener("pagehide", () => clearTimeout(this.timer));
+    // A link pasted over an open page changes only the address: begin again to read it.
+    window.addEventListener("hashchange", () => {
+      if (new URLSearchParams(location.hash.slice(1)).has("login")) location.reload();
+    });
   }
 
   start() {
+    if (this.link) return void this.open(this.link);
     if (this.claim) {
-      // Never carry a one-time claim in the address bar or navigation history.
-      window.history.replaceState(null, "", location.pathname + location.search);
+      this.forgetAddress();
       this.prompt();
     } else this.enter();
+  }
+
+  // Never carry a one-time link in the address bar or navigation history.
+  private forgetAddress() {
+    window.history.replaceState(null, "", location.pathname + location.search);
+  }
+
+  // Opening a link only asks whom it is for: it is used up by the press.
+  private async open(token: string) {
+    try {
+      this.invitee = (await this.api.link(token)).name;
+    } catch (err) {
+      // Kept in the address while the server cannot be reached, for a reload to try again.
+      if (err instanceof Fault) this.forgetAddress();
+      notice(err instanceof Fault ? err.message : "无法连接服务器");
+      this.link = null;
+      return this.enter();
+    }
+    this.forgetAddress();
+    this.name.value = this.invitee;
+    this.show(this.invitee ? "登录" : "进入", this.invitee ? "登录" : "进入");
+    if (!this.invitee) this.name.focus();
+  }
+
+  private switch() {
+    if (this.link) {
+      this.link = null;
+      return this.enter();
+    }
+    this.byPassword = !this.byPassword;
+    this.password.value = "";
+    clearTimeout(this.timer);
+    this.prompt();
   }
 
   signedIn() {
@@ -61,11 +101,18 @@ export class Login {
     this.pending = undefined;
     this.secret = undefined;
     this.claim = null;
+    this.link = null;
+    this.byPassword = false;
+    this.password.value = "";
     clearPending();
     this.form.hidden = true;
   }
 
   prompt(message = "") {
+    if (this.byPassword) {
+      this.show("密码登录", "登录", message);
+      return (this.name.value ? this.password : this.name).focus();
+    }
     if (this.pending && !this.claim) return this.wait();
     this.show(this.claim ? "首次登录" : "申请账号", this.claim ? "进入" : "申请", message);
     this.name.focus();
@@ -75,21 +122,32 @@ export class Login {
     $("#app").hidden = true;
     $("#welcome").hidden = this.form.hidden = false;
     $("h1", this.form).textContent = title;
-    this.name.readOnly = waiting;
+    this.name.readOnly = waiting || (!!this.link && !!this.invitee);
+    this.name.maxLength = this.byPassword ? 64 : 24;
+    this.name.setAttribute("autocomplete", this.byPassword ? "username" : "nickname");
+    this.password.hidden = !this.byPassword;
+    this.password.required = this.byPassword;
+    this.other.hidden = !!this.claim;
+    this.other.textContent = this.link ? "取消" : this.byPassword ? "申请账号" : "密码登录";
     this.button.disabled = waiting;
-    // Waiting is seen, not explained: five bars swaying where the key's word was.
-    if (waiting) this.button.innerHTML = '<span class="bars" role="img" aria-label="等待批准"><i></i><i></i><i></i><i></i><i></i></span>';
-    else this.button.textContent = action;
+    this.button.classList.toggle("waiting", waiting);
+    this.button.textContent = waiting ? "等待批准" : action;
     $("#login-message").textContent = message;
   }
 
   private async submit() {
     const name = this.name.value.trim();
-    if (this.button.disabled || (this.pending && !this.claim)) return;
+    if (this.link) return void this.redeem(this.link, name);
+    if (this.button.disabled || (this.pending && !this.claim && !this.byPassword)) return;
     if (!name) return this.prompt("请填写名字");
     this.button.disabled = true;
     $("#login-message").textContent = "";
     try {
+      if (this.byPassword) {
+        await this.api.login(name, this.password.value);
+        this.signedIn();
+        return this.enter();
+      }
       if (this.claim) {
         await this.api.claim(this.claim, name);
         this.signedIn();
@@ -111,6 +169,26 @@ export class Login {
       if (err instanceof Fault && this.claim) this.claim = null;
       const message = err instanceof Fault ? err.message : "无法连接服务器";
       this.prompt(message);
+    }
+  }
+
+  private async redeem(token: string, name: string) {
+    if (this.button.disabled) return;
+    if (!name) return void ($("#login-message").textContent = "请填写名字");
+    this.button.disabled = true;
+    try {
+      await this.api.redeem(token, name);
+      this.signedIn();
+      this.enter();
+    } catch (err) {
+      this.button.disabled = false;
+      const message = err instanceof Fault ? err.message : "无法连接服务器";
+      if (err instanceof Fault && err.code === "link_expired") {
+        this.link = null;
+        notice(message);
+        return this.enter();
+      }
+      $("#login-message").textContent = message;
     }
   }
 

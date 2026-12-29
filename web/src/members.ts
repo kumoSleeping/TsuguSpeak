@@ -2,7 +2,7 @@ import { can, type Account, type LoginRequest, type api as endpoints } from "./a
 import { icon } from "./icon";
 import type { Model } from "./model";
 import { block, field, head, settle } from "./settings";
-import { $, chooser, dismiss, esc, face, list, pop, sure, toggle, type Option } from "./ui";
+import { $, chooser, dismiss, esc, face, issued, list, loginUrl, pop, sure, toggle, type Option } from "./ui";
 
 const date = (time: number) =>
   new Date(time).toLocaleString("zh-CN", {
@@ -65,14 +65,19 @@ function account(a: Account, m: Model) {
         )
         .join("")
     : '<div class="s-empty">暂无活跃登录设备</div>';
+  const link = m.user.master
+    ? field("登录链接", `<button class="act" type="button" data-issue="${esc(a.id)}">签发</button>`) + linkAt(m, a.id)
+    : "";
   const count = `<span class="fold-meta num">${sessions.length ? `${sessions.length} 台设备` : "未登录"}</span>`;
   return `<div class="member-item" data-account="${esc(a.id)}">${fold(
     m,
     a.id,
     face(a) + words(esc(a.name), "", tags) + count,
-    role + devices,
+    role + link + devices,
   )}</div>`;
 }
+
+const linkAt = (m: Model, at: string) => (m.link?.at === at ? issued(m.link.url) : "");
 
 export function membersPage(m: Model) {
   const q = m.queue;
@@ -88,6 +93,9 @@ export function membersPage(m: Model) {
     : "";
   const gateState = !q ? "读取中" : q.open ? "已开启" : "已关闭";
   const gateRow = field("允许新申请", `<span class="s-muted">${gateState}</span>${toggle("apply", !!q?.open, "允许申请", !q)}`);
+  const invite = m.user.master
+    ? field("邀请链接", `<button class="act" type="button" data-issue="">签发</button>`) + linkAt(m, "")
+    : "";
   const emptyHint =
     q?.open && !requests.length ? '<div class="s-empty">当前没有待处理的加入申请</div>' : "";
   const reqBlock = requests.length
@@ -102,7 +110,7 @@ export function membersPage(m: Model) {
   return (
     top +
     failed +
-    `<div id="requests">${block(gateRow + emptyHint)}${reqBlock}</div>` +
+    `<div id="requests">${block(gateRow + invite + emptyHint)}${reqBlock}</div>` +
     `<div id="accounts">${m.accounts.length ? block(own.map((a) => account(a, m)).join(""), "全部成员", String(m.accounts.length)) : ""}</div>`
   );
 }
@@ -242,6 +250,11 @@ export class Directory {
     b.disabled = true;
     try {
       if (d.sw === "retry") return this.reset();
+      if (d.issue !== undefined) {
+        const { token } = await this.api.issue(d.issue ? { user_id: d.issue } : { invite: true });
+        m.link = { at: d.issue, url: loginUrl(token) };
+        return this.draw();
+      }
       if (d.sw === "apply" && m.queue) {
         const open = !m.queue.open;
         await this.api.gate(open);

@@ -206,6 +206,11 @@ export const line = (name: string, control: string, mark?: Icon) =>
 export const chooser = (key: string, label: string, text = "") =>
   `<button class="choose" type="button" data-choose="${esc(key)}" aria-haspopup="listbox" aria-label="${esc(label)}"><span class="cut">${esc(text)}</span>${icon("chevron-right", 14)}</button>`;
 
+export const loginUrl = (token: string) => `${location.origin}/#login=${token}`;
+/** A one-time link just issued: it can be read, chosen and copied. */
+export const issued = (url: string) =>
+  `<div class="issued"><div><code class="nobar">${esc(url)}</code><button class="key" type="button" data-copy aria-label="复制" title="复制">${icon("copy", 14)}</button></div><small>24 小时内可用一次</small></div>`;
+
 /** What takes something away: the first press asks in place, true for the second. */
 export function sure(b: HTMLElement, words: string) {
   if (b.classList.contains("sure")) return true;
@@ -258,16 +263,25 @@ type Place = { end?: boolean; side?: boolean; xy?: MouseEvent };
 function place(el: HTMLElement, at: HTMLElement, { end, side, xy }: Place) {
   document.body.append(el);
   const r = at.getBoundingClientRect(),
-    w = el.offsetWidth,
-    h = el.offsetHeight;
-  const x = xy?.clientX ?? (side ? r.right + 8 : end ? r.right - w : r.left);
+    w = el.offsetWidth;
+  let h = el.offsetHeight;
   let y = xy?.clientY ?? (side ? r.top - 10 : r.bottom + 6);
   const over = y + h > innerHeight - 8;
-  if (over) y = (xy?.clientY ?? (side ? innerHeight - 2 : r.top)) - 6 - h;
-  y = Math.max(8, y);
+  if (over && !xy && !side && r.top > innerHeight / 2) {
+    const avail = Math.max(180, Math.floor(r.top - 14));
+    if (h > avail) {
+      el.style.maxHeight = avail + "px";
+      h = avail;
+    }
+    y = Math.max(8, r.top - 6 - h);
+  } else {
+    if (over) y = (xy?.clientY ?? (side ? innerHeight - 2 : r.top)) - 6 - h;
+    y = Math.max(8, y);
+    el.style.maxHeight = innerHeight - y - 8 + "px";
+  }
+  const x = xy?.clientX ?? (side ? r.right + 8 : end ? r.right - w : r.left);
   el.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + "px";
   el.style.top = y + "px";
-  el.style.maxHeight = innerHeight - y - 8 + "px";
   el.style.transformOrigin = `${over && !side ? "bottom" : "top"} ${end ? "right" : "left"}`;
 }
 

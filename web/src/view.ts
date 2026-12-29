@@ -5,7 +5,7 @@ import { icon, type Icon } from "./icon";
 import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { allowedPage, networkDetails, settings } from "./settings";
-import { duo, ruler, track, Tracks } from "./tracks";
+import { knob, ruler, track, Tracks } from "./tracks";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 
@@ -23,9 +23,10 @@ const key = (action: string, text: string, i: Icon, off = false) =>
   `<button class="key" data-do="${action}" aria-label="${text}" aria-pressed="${off}" title="${text}">${icon(i, 17)}</button>`;
 
 const callAction = (action: string, i: Icon, label: string, hint: string) =>
-  `<button class="call-action" data-do="${action}" title="${hint}" aria-label="${label}，${hint}">${icon(i, 14)}${label}</button>`;
+  `<button class="call-action" data-do="${action}" title="${hint}" aria-label="${label}，${hint}">${icon(i, 14)}<span>${label}</span></button>`;
 
-const takeCall = callAction("take", "log-in", "接管通话", "通话在其他标签页");
+const takeCallBar = callAction("take", "headphones", "接管通话", "通话在其他设备或标签页");
+const takeCallDock = callAction("take", "headphones", "接管", "通话在其他设备或标签页");
 
 export class View {
   tracks: Tracks;
@@ -189,7 +190,7 @@ export class View {
   private callHint() {
     const m = this.m;
     if (!m.room) return "";
-    if (m.media === "other") return takeCall;
+    if (m.media === "other") return takeCallBar;
     if (m.media === "failed") return callAction("reconnect", "rotate-ccw", "重连", "语音已断开");
     if (m.media === "recovering") return "重连中";
     return m.blocked && m.me.snd ? callAction("resume", "play", "播放声音", "浏览器已暂停播放") : "";
@@ -248,7 +249,7 @@ export class View {
       ${avatar(p)}<span class="t"><span class="cut">${esc(p.name)}</span>${m.room ? `<span class="xs cut">${esc(m.room.name)}</span>` : ""}</span></button>` +
         (m.room
           ? m.media === "other"
-            ? takeCall
+            ? takeCallDock
             : key("mic", p.mic ? "静音" : "开麦", p.mic ? "mic" : "mic-off", !p.mic) +
               this.held(p)
           : "") +
@@ -331,18 +332,19 @@ export class View {
   }
 
   private status(p: Member) {
-    const { hush } = this.audio.get(p.id);
+    const { volume, hush } = this.audio.get(p.id),
+      other = p.id !== this.m.user.id;
+    if (hush) return icon("volume-x", 12) + "已屏蔽";
+    if (other && this.audio.lowered(p.id)) {
+      const pct = Math.round(this.audio.factor(p.id) * 100);
+      return `<span class="num vol-pct">${pct ? pct + "%" : "静音"}</span>`;
+    }
     if (p.gagged) return bad("已禁言");
     if (!p.snd) return bad("已关声音");
     if (!p.mic) return bad("已静音");
-    if (hush) return icon("volume-x", 12) + "已屏蔽";
-    const stand = this.audio.stand(p.id);
-    if (stand === "solo") return `<span class="to">${icon("ear", 12)}聚焦</span>`;
-    if (stand === "low") return icon("volume-1", 12) + "压低";
-    const volume = Math.round(this.audio.loud(p.id));
     return (
       `<span class="num rtt" data-rtt="${esc(p.id)}"></span>` +
-      (stand === undefined && (this.audio.lowered(p.id) || volume === 100) ? "" : `<span class="num vol" title="音量 ${volume}%">${icon("volume-2", 12)}${volume}</span>`)
+      (volume === 100 ? "" : `<span class="num vol" title="音量 ${volume}%">${icon("volume-2", 12)}${volume}</span>`)
     );
   }
 
@@ -350,15 +352,17 @@ export class View {
     return ps
       .map((p) => {
         const id = esc(p.id),
+          name = esc(p.name),
           off = p.away ? " off" : "",
-          other = p.id !== this.m.user.id,
-          stand = this.audio.stand(p.id);
-        const who = `${avatar(p, plain)}<span class="t"><span class="n cut">${esc(p.name)}</span>
+          other = p.id !== this.m.user.id;
+        const who = `${avatar(p, plain)}<span class="t"><span class="n cut">${name}</span>
       <span class="s xs">${plain && (!p.snd || !p.mic) ? this.status(p) : ""}</span></span>`;
-        // Who it is opens the card; the track beside it is a thing of its own.
-        return plain
-          ? `<button class="tr plain${off}" data-who="${id}">${who}</button>`
-          : `<div class="tr${off}${other && stand === "solo" ? " solo" : other && this.audio.lowered(p.id) ? " under" : ""}"><button class="by-whom" data-who="${id}">${who}</button>${track(id, records(c, p.id), other ? esc(p.name) : "")}${other ? duo(id, esc(p.name), stand, this.audio.get(p.id).hush) : ""}</div>`;
+        if (plain) return `<button class="tr plain${off}" data-who="${id}">${who}</button>`;
+        if (!other)
+          return `<div class="tr${off}"><div class="who-head"><button class="by-whom" type="button" data-who="${id}">${who}</button></div>${track(id, records(c, p.id))}</div>`;
+        const f = this.audio.factor(p.id),
+          dim = f < 0.995;
+        return `<div class="tr${off}${dim ? " under" : ""}"><div class="who-head"><button class="by-whom" type="button" data-who="${id}">${who}</button>${knob(id, name, f)}</div>${track(id, records(c, p.id))}</div>`;
       })
       .join("");
   }
@@ -460,7 +464,6 @@ export class View {
       $("#tracks .col"),
       ruler(
         ps.some((p) => records(c, p.id)),
-        ps.length > 1,
         this.audio.uneven,
       ) + this.rows(c, ps),
     );

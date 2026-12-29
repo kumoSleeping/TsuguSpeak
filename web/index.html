@@ -35,20 +35,23 @@
       <main id="room"></main>
     </div>
     <section id="welcome" hidden>
-      <div class="brand">
-        <img src="/tsuguspeak-144.png" width="28" height="28" alt="" />
-        TsuguSpeak
-      </div>
-      <div id="wave" aria-hidden="true"></div>
-      <form id="session" hidden>
-        <h1>申请账号</h1>
-        <div class="ask">
-          <input id="nick" aria-label="名字" placeholder="名字" autocomplete="nickname" maxlength="24" required />
-          <button>申请</button>
+      <div class="welcome-card">
+        <div class="welcome-brand">
+          <img src="/tsuguspeak-144.png" width="56" height="56" alt="" />
+          <strong>TsuguSpeak</strong>
         </div>
-        <p id="login-message" role="status"></p>
-      </form>
-      <button class="solid" id="retry" hidden>重新连接</button>
+        <form id="session" hidden>
+          <h1 hidden>申请账号</h1>
+          <div class="login-stack">
+            <input id="nick" name="nick" type="text" aria-label="名字" placeholder="名字" autocomplete="nickname" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" maxlength="24" required />
+            <input id="pass" name="password" type="password" aria-label="密码" placeholder="密码" autocomplete="current-password" enterkeyhint="done" maxlength="128" hidden />
+            <button type="submit">申请</button>
+          </div>
+          <p id="login-message" role="status" aria-live="polite"></p>
+          <button id="login-switch" type="button">密码登录</button>
+        </form>
+        <button class="solid" id="retry" type="button" hidden>重新连接</button>
+      </div>
     </section>
     <div id="notice" role="status" hidden></div>
     <script type="module" src="/src/main.ts"></script>

@@ -1,7 +1,7 @@
 import { Cues, type Cue } from "./cues";
 import { Diagnostics } from "./diag";
 import { MicTest, type MicTestMode, type MicTestState } from "./mic-test";
-import { MemberMix, Stands, type Stand } from "./mix";
+import { MemberMix, Stands, type ScrubSnapshot } from "./mix";
 import { Playback } from "./playback";
 import { monitor, type Network } from "./network";
 import type { CoreRoom, LocalAudioTrack } from "livekit-client/core";
@@ -585,39 +585,50 @@ export class AudioEngine {
     this.apply(id);
   }
 
-  /** How loud one is meant to be heard, 0–200: what it is set to, and what is asked for the moment. */
+  /** How loud one is meant to be heard, 0–200: fixed volume attenuated by temporary in-call ducking. */
   loud(id: string) {
     const { volume, hush } = this.get(id);
     return hush ? 0 : Math.min(200, this.stands.over(id, volume));
   }
-  stand(id: string) {
-    return this.stands.of(id);
+  factor(id: string) {
+    return this.stands.factor(id);
   }
   get uneven() {
     return this.stands.any;
   }
-  /** Held down for the moment, by its own key or by another one listened to. */
+  /** Held down for the moment, by direct ducking or by focusing another teammate. */
   lowered(id: string) {
     return this.stands.factor(id) < 1;
   }
-  mark(id: string, stand?: Stand) {
-    this.stands.mark(id, stand);
-    // One listened to is heard.
-    if (stand === "solo" && this.get(id).hush) this.mix.set(id, { hush: false });
+  duckOne(id: string) {
+    if (this.get(id).hush) this.mix.set(id, { hush: false });
+    this.stands.toggleOne(id);
     this.all();
   }
-  /** Drawn by hand: kept, unless something is asked of it for the moment, when this is too. */
-  pull(id: string, volume: number) {
-    const passing = this.stand(id) !== undefined || this.lowered(id);
-    if (passing) this.stands.mark(id, volume);
-    this.set(id, passing ? { hush: false } : { volume, hush: false });
+  focusOne(id: string) {
+    if (this.get(id).hush) this.mix.set(id, { hush: false });
+    this.stands.toggleFocus(id);
+    this.all();
+  }
+  setFactor(id: string, value: number) {
+    if (value > 0 && this.get(id).hush) this.mix.set(id, { hush: false });
+    this.stands.setOne(id, value);
+    this.all();
+  }
+  beginScrub(ids: string[]) {
+    return this.stands.snapshot(ids);
+  }
+  scrub(snap: ScrubSnapshot, id: string, delta: number) {
+    if (delta > 0 && this.get(id).hush) this.mix.set(id, { hush: false });
+    this.stands.scrub(snap, id, delta);
+    this.all();
   }
   even() {
     this.stands.clear();
     this.all();
   }
   meet(ids: string[]) {
-    if (this.stands.meet(ids)) this.all();
+    if (this.stands.meet(ids.filter((id) => id !== this.id))) this.all();
   }
   private all() {
     for (const id of this.remotes.keys()) this.apply(id);

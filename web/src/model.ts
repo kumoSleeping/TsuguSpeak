@@ -22,6 +22,8 @@ export class Model {
   queue?: Requests;
   accounts: Account[] = [];
   directoryError = false;
+  /** The login link last issued on the members page, under the row it was asked from. */
+  link?: { at: string; url: string };
   bindings = new Map<string, string>();
   opened = new Set(["apply"]);
   initialBuild = "";

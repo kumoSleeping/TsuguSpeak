@@ -45,50 +45,170 @@ export class MemberMix {
   }
 }
 
-/** For the moment, over what each one is set to: turned down, listened to, or drawn by hand. */
-export type Stand = "low" | "solo" | number;
-const low = 0.25,
-  // Under the one listened to the rest stay audible.
-  under = 0.2,
-  // +2 dB; above 100 the limiter is in the way of anything too loud.
-  over = 10 ** (2 / 20);
+export const duckLevel = 0.15;
+const clampFactor = (v: number) => (v < 0.025 ? 0 : v > 0.975 ? 1 : v);
 
+export type ScrubSnapshot = {
+  start: Map<string, number>;
+  focus: Set<string>;
+  floor: number;
+};
+
+/** Temporary in-call attenuation (0–100% only): never boosts above fixed volume or overwrites storage. */
 export class Stands {
-  private marks = new Map<string, Stand>();
-  /** Who is in the call: one listened to who left holds no one down. */
+  private own = new Map<string, number>();
+  private focus = new Set<string>();
+  private floor = 1;
+  /** Other participants currently in the call: when a focused speaker leaves, others recover. */
   private here = new Set<string>();
 
   get any() {
-    return this.marks.size > 0;
+    for (const id of this.here) if (this.factor(id) < 1) return true;
+    for (const v of this.own.values()) if (v < 1) return true;
+    return false;
   }
-  of(id: string) {
-    return this.marks.get(id);
-  }
-  /** True when the call is not the same as before. */
+
+  /** True when effective temporary factors changed because the call roster changed. */
   meet(ids: string[]) {
-    const same = ids.length === this.here.size && ids.every((id) => this.here.has(id));
+    const before = [...ids].map((id) => this.factor(id));
     this.here = new Set(ids);
-    if (!ids.length) this.marks.clear();
-    return !same;
+    if (!ids.length) {
+      const had = this.own.size > 0 || this.focus.size > 0 || this.floor < 1;
+      this.clear();
+      return had;
+    }
+    for (const id of [...this.own.keys()]) if (!this.here.has(id)) this.own.delete(id);
+    this.tidy();
+    return ids.some((id, i) => this.factor(id) !== before[i]);
   }
-  mark(id: string, stand?: Stand) {
-    if (stand === undefined) this.marks.delete(id);
-    else this.marks.set(id, stand);
-  }
+
   clear() {
-    this.marks.clear();
+    this.own.clear();
+    this.focus.clear();
+    this.floor = 1;
   }
-  /** What one set to this is played at. */
+
   over(id: string, volume: number) {
-    const stand = this.marks.get(id);
-    return typeof stand === "number" ? stand : volume * this.factor(id);
+    return volume * this.factor(id);
   }
+
   factor(id: string) {
-    const stand = this.marks.get(id);
-    if (stand === "low") return low;
-    if (stand === "solo") return over;
-    if (stand !== undefined) return 1;
-    for (const [who, s] of this.marks) if (s === "solo" && this.here.has(who)) return under;
+    if (this.own.has(id)) return this.own.get(id)!;
+    if (this.focus.size > 0 && this.floor < 1 && !this.focus.has(id)) return this.floor;
     return 1;
+  }
+
+  /** Single-click toggle between 15% and 100% for one teammate. */
+  toggleOne(id: string) {
+    if (this.factor(id) < 1) {
+      if (this.focus.size > 0 && this.floor < 1) {
+        this.own.delete(id);
+        this.focus.add(id);
+      } else this.own.delete(id);
+    } else {
+      if (this.focus.has(id)) {
+        this.focus.delete(id);
+        if (!this.focus.size && this.floor < 1) {
+          for (const p of this.here) if (p !== id && !this.own.has(p)) this.own.set(p, this.floor);
+          this.floor = 1;
+        }
+      }
+      this.own.set(id, duckLevel);
+    }
+    this.tidy();
+  }
+
+  /** Right-click / long-press: keep this teammate (and any already focused) at 100%, duck others to 15%. */
+  toggleFocus(id: string) {
+    if (this.focus.has(id) && this.floor < 1) {
+      this.focus.delete(id);
+      if (!this.focus.size) this.floor = 1;
+    } else if (this.focus.size > 0 && this.floor < 1) {
+      this.own.delete(id);
+      this.focus.add(id);
+    } else {
+      for (const [p, v] of [...this.own]) if (p !== id && v > duckLevel) this.own.delete(p);
+      this.own.delete(id);
+      this.focus.clear();
+      this.focus.add(id);
+      this.floor = duckLevel;
+    }
+    this.tidy();
+  }
+
+  setOne(id: string, value: number) {
+    const f = clampFactor(value);
+    if (f >= 1) {
+      if (this.focus.size > 0 && this.floor < 1) {
+        this.own.delete(id);
+        this.focus.add(id);
+      } else this.own.delete(id);
+    } else {
+      if (this.focus.has(id)) {
+        this.focus.delete(id);
+        if (!this.focus.size && this.floor < 1) {
+          for (const p of this.here) if (p !== id && !this.own.has(p)) this.own.set(p, this.floor);
+          this.floor = 1;
+        }
+      }
+      this.own.set(id, f);
+    }
+    this.tidy();
+  }
+
+  snapshot(ids?: string[]): ScrubSnapshot {
+    const list = ids?.length ? ids : [...this.here];
+    for (const id of list) this.here.add(id);
+    return {
+      start: new Map(list.map((id) => [id, this.factor(id)])),
+      focus: new Set(this.focus),
+      floor: this.floor,
+    };
+  }
+
+  /** Left drag lowers only targetId; right drag raises targetId to 100%, then pushes everyone else down. */
+  scrub(snap: ScrubSnapshot, targetId: string, delta: number) {
+    const s0 = snap.start.get(targetId) ?? 1;
+    this.own.clear();
+    this.focus = new Set(snap.focus);
+    this.floor = snap.floor;
+    for (const [id, v] of snap.start) {
+      const base = this.focus.size > 0 && this.floor < 1 && !this.focus.has(id) ? this.floor : 1;
+      if (v !== base) this.own.set(id, v);
+    }
+    if (delta <= 0) {
+      this.setOne(targetId, s0 + delta);
+      return;
+    }
+    const need = 1 - s0;
+    if (delta <= need) {
+      this.setOne(targetId, s0 + delta);
+      return;
+    }
+    const push = delta - need;
+    this.own.delete(targetId);
+    this.focus.clear();
+    this.focus.add(targetId);
+    this.floor = clampFactor(1 - push);
+    for (const [id, v] of snap.start) {
+      if (id === targetId) continue;
+      const next = clampFactor(v - push);
+      if (next !== this.floor) this.own.set(id, next);
+      else this.own.delete(id);
+    }
+    this.tidy();
+  }
+
+  private tidy() {
+    for (const id of [...this.focus]) if (!this.here.has(id)) this.focus.delete(id);
+    if (!this.focus.size) this.floor = 1;
+    if (this.floor >= 1) {
+      this.floor = 1;
+      this.focus.clear();
+      for (const [id, v] of [...this.own]) if (v >= 1) this.own.delete(id);
+    }
+    if (this.here.size > 0 && [...this.here].every((id) => this.factor(id) >= 1)) {
+      this.clear();
+    }
   }
 }

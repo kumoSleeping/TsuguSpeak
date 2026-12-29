@@ -20,6 +20,13 @@ export class Compose {
   private sending = new Set<string>();
   private options: Member[] = [];
   private at = 0;
+  private width = 0;
+  // Words measured in a narrow box wrap far too tall: measure again once the width changes.
+  private widened = new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === this.width) return;
+    this.width = entry.contentRect.width;
+    requestAnimationFrame(() => this.fit());
+  });
 
   constructor(
     private m: Model,
@@ -50,6 +57,9 @@ export class Compose {
   /** The box of a room just drawn. */
   bind() {
     const text = this.text;
+    this.widened.disconnect();
+    this.width = 0;
+    this.widened.observe(text);
     text.value = this.m.drafts.get(this.m.view) ?? "";
     text.oninput = () => {
       this.m.drafts.set(this.m.view, text.value);
@@ -112,8 +122,7 @@ export class Compose {
     const id = this.m.view,
       shots = this.shots.get(id) ?? [],
       busy = this.sending.has(id);
-    text.style.height = "";
-    text.style.height = Math.min(text.scrollHeight, 220) + "px";
+    this.fit();
     const sendBtn = $<HTMLButtonElement>(".send");
     sendBtn.disabled = busy || (!text.value.trim() && !shots.length);
     sendBtn.classList.toggle("busy", busy);
@@ -142,6 +151,14 @@ export class Compose {
           )
           .join(""),
       );
+  }
+
+  /** As tall as what is typed. Empty is one line: the placeholder is not measured. */
+  private fit() {
+    const text = this.text;
+    if (!text) return;
+    text.style.height = "";
+    if (text.value) text.style.height = Math.min(text.scrollHeight, 220) + "px";
   }
 
   private async attach(files: File[]) {

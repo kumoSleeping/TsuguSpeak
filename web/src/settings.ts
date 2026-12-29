@@ -1,5 +1,6 @@
 import { membersPage } from "./members";
 import { metrics } from "./network";
+import { ALL_DOWNLOADS, appDownload, isDesktopApp, RELEASES_URL, REPO_SLUG } from "./download";
 import { icon, type Icon } from "./icon";
 import {
   $,
@@ -193,6 +194,36 @@ function agentPage(m: Model) {
   );
 }
 
+function pkgFormat(asset: string) {
+  if (asset.endsWith(".tar.gz")) return "tar.gz";
+  const dot = asset.lastIndexOf(".");
+  return dot > 0 ? asset.slice(dot + 1) : "";
+}
+
+function appPage() {
+  const direct = appDownload();
+  const featured = direct
+    ? `<div class="dl-featured">
+        <span class="disc">${icon(direct.os === "Android" ? "smartphone" : "laptop", 18)}</span>
+        <span class="two"><span class="two-h"><span class="cut">${esc(direct.label)}</span></span><span class="cut xs num">${esc(pkgFormat(direct.asset))}　推荐安装</span></span>
+        <a class="act primary" href="${esc(direct.url)}" title="${esc(direct.asset)}">${icon("download", 13)}<span>下载</span></a>
+      </div>`
+    : "";
+  const repoRow = field(
+    "GitHub Releases",
+    `<a class="act" href="${RELEASES_URL}" target="_blank" rel="noreferrer"><span>前往下载页</span>${icon("external-link", 13)}</a>`,
+    REPO_SLUG,
+  );
+  const allRows = ALL_DOWNLOADS.map((d) =>
+    `<div class="fd dl-row"><span class="nm">${esc(d.label)}</span><span class="v num"><span class="dl-fmt">${esc(pkgFormat(d.asset))}</span><a class="act" href="${esc(d.url)}" title="${esc(d.asset)}">${icon("download", 13)}<span>下载</span></a></span></div>`,
+  ).join("");
+  return (
+    head(`<span class="disc lg">${icon("monitor-smartphone", 20)}</span>`, "下载应用", "当前使用网页版") +
+    block(featured + repoRow, "推荐") +
+    block(allRows, "全部平台")
+  );
+}
+
 function updatePage(m: Model) {
   const u = m.update,
     busy = m.updateBusy;
@@ -323,6 +354,18 @@ export const sections: SettingsSection[] = [
     render: cachePage,
   },
   {
+    id: "app",
+    nav: "下载应用",
+    title: "下载应用",
+    icon: "monitor-smartphone",
+    group: "偏好与系统",
+    meta: () => {
+      const d = appDownload();
+      return d ? `<span class="nav-meta">${esc(d.os)}</span>` : "";
+    },
+    render: appPage,
+  },
+  {
     id: "agent",
     nav: "语音 Agent",
     title: "语音 Agent",
@@ -349,6 +392,7 @@ export const sections: SettingsSection[] = [
 ];
 
 export function allowedPage(m: Model, id: string) {
+  if (id === "app") return !isDesktopApp();
   return id === "look" || id === "cache" || can(m.user, "admin");
 }
 
@@ -378,7 +422,7 @@ function navList(m: Model) {
 }
 
 function barHtml(s: SettingsSection) {
-  return `<button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button><div class="crumb"><span class="not-phone">设置</span><i class="not-phone">/</i><b>${s.nav}</b>${s.tag ? `<span class="tag">${s.tag}</span>` : ""}</div>${callStatus}`;
+  return `<button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button><div class="crumb"><span class="not-phone">设置</span><span class="crumb-sep not-phone" aria-hidden="true">${icon("chevron-right", 13)}</span><b>${s.nav}</b>${s.tag ? `<span class="tag">${s.tag}</span>` : ""}</div>${callStatus}`;
 }
 
 let previous = "";

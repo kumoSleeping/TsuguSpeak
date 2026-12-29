@@ -223,6 +223,13 @@ export const api = {
   poll: (id: string, secret: string) =>
     request<{ status: LoginRequest["status"]; user?: User }>("internal/auth.poll", { id, secret }),
   claim: (token: string, name: string) => request<{ user: User }>("internal/auth.claim", { token, name }),
+  link: (token: string) => request<{ name: string }>("internal/auth.link", { token }),
+  redeem: (token: string, name: string) => request<{ user: User }>("internal/auth.redeem", { token, name }),
+  login: (name: string, password: string) => request<{ user: User }>("internal/auth.login", { name, password }),
+  issue: (who: { user_id: string } | { invite: true }) =>
+    request<{ token: string; expires_at: number }>("internal/auth.link.issue", who),
+  hasPassword: () => request<{ set: boolean }>("internal/auth.password"),
+  password: (password: string) => request("internal/auth.password", { password }),
   requests: () => request<Requests>("internal/auth.requests"),
   approve: (id: string, allow: boolean, user_id?: string) => request("internal/auth.approve", { id, allow, user_id }),
   gate: (open: boolean) => request("internal/auth.gate", { open }),
@@ -284,25 +291,51 @@ export function subscribe(
     retry = 0,
     timer = 0,
     heartbeat = 0,
-    closed = false;
+    closed = false,
+    reconnecting = false,
+    pending = 0,
+    sentAt = 0,
+    lastTick = Date.now();
+  const pongTimeoutMs = 20_000;
+  function sendPing(force = false) {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    if (!force && pending) return;
+    pending = sentAt = now;
+    ws.send(JSON.stringify({ op: "ping", ts: pending }));
+  }
   function connect() {
+    clearTimeout(timer);
+    timer = 0;
     const url = new URL("/v1/internal/voice.ws", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(url);
-    let pending = 0;
+    pending = 0;
+    sentAt = 0;
+    lastTick = Date.now();
     function ping() {
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (pending && Date.now() - pending > 9000) return ws.close();
-      if (!pending) ws.send(JSON.stringify({ op: "ping", ts: (pending = Date.now()) }));
+      const now = Date.now();
+      // Background tabs throttle intervals; waking up late must not tear down a healthy socket.
+      const wokeLate = now - lastTick > 12_000;
+      lastTick = now;
+      if (pending) {
+        if (!document.hidden && !wokeLate && now - sentAt > pongTimeoutMs) return ws.close();
+        if (wokeLate && !document.hidden) sendPing(true);
+        return;
+      }
+      sendPing();
     }
     ws.onopen = () => {
-      ping();
+      reconnecting = false;
+      sendPing(true);
       heartbeat = window.setInterval(ping, 5000);
     };
     ws.onmessage = (e) => {
       if (closed) return;
       const event: Event = JSON.parse(e.data);
       if (event.op === "pong") {
+        if (pending && event.ts !== pending) return;
         const ms = Math.max(0, Date.now() - event.ts);
         pending = 0;
         status(ms);
@@ -318,16 +351,41 @@ export function subscribe(
       status(null);
       timer = window.setTimeout(
         async () => {
+          timer = 0;
           await verify();
-          if (!closed) connect();
+          if (!closed && ws.readyState === WebSocket.CLOSED) connect();
         },
         Math.min(5000, 400 * 2 ** retry++),
       );
     };
   }
+  function wake() {
+    if (closed || document.hidden) return;
+    lastTick = Date.now();
+    if (ws.readyState === WebSocket.OPEN) {
+      sendPing(true);
+      return;
+    }
+    if (ws.readyState === WebSocket.CLOSED && !reconnecting) {
+      reconnecting = true;
+      clearTimeout(timer);
+      timer = 0;
+      retry = 0;
+      void verify().finally(() => {
+        reconnecting = false;
+        if (!closed && ws.readyState === WebSocket.CLOSED) connect();
+      });
+    }
+  }
+  document.addEventListener("visibilitychange", wake);
+  window.addEventListener("online", wake);
+  window.addEventListener("pageshow", wake);
   connect();
   return () => {
     closed = true;
+    document.removeEventListener("visibilitychange", wake);
+    window.removeEventListener("online", wake);
+    window.removeEventListener("pageshow", wake);
     clearInterval(heartbeat);
     clearTimeout(timer);
     ws.close();
