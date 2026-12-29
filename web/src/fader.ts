@@ -19,7 +19,8 @@ export class Fader {
   // The string between two beads has a weight of its own, and swings after them.
   private slack: { x: number; v: number }[] = [];
   private rope?: HTMLCanvasElement;
-  private width = 0;
+  /** How wide the string swings: the row, or on a phone the part of it already played. */
+  width = 0;
   private height = 0;
   private raf = 0;
   private last = 0;

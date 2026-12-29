@@ -271,6 +271,11 @@ export class Tracks {
     this.touch();
     this.say();
   }
+  /** The volumes are set by what is said now. */
+  mix() {
+    this.fader.toggle();
+    if (this.fader.open && !this.live) this.now();
+  }
   private now() {
     this.lag = Math.min(moment() - this.end, 2 * this.goal);
     this.live = true;
@@ -485,9 +490,16 @@ export class Tracks {
     // Over the string it is the volume that is ruled.
     if (this.fader.open) {
       g.fillStyle = this.colors.dot;
-      for (const v of w > 300 ? [0, 25, 50, 100, 150, 200] : [0, 50, 100, 200]) {
-        const x = across(place(v), w);
+      const wide = this.fader.width;
+      for (const v of wide > 300 ? [0, 25, 50, 100, 150, 200] : wide > 130 ? [0, 50, 100, 200] : [0, 100, 200]) {
+        const x = across(place(v), wide);
         if (!this.audio.uneven || x + 12 < right) g.fillText(String(v), x, y);
+      }
+      // What is said now goes on beside it.
+      if (w - wide > 40 && !this.audio.uneven) {
+        g.fillStyle = this.colors.ink;
+        g.textAlign = "right";
+        g.fillText("现在", w, y);
       }
       return;
     }

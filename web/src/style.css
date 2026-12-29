@@ -3145,7 +3145,17 @@ code.ver {
     --side-r: 20px;
   }
   #tracks.mixing {
+    --by: 104px;
     --keys: 62px;
+  }
+  /* The eye is on what is said now, at the right: the string takes the part already played. */
+  .rope {
+    width: calc((100% - var(--side) - var(--side-r) - var(--by) - var(--keys) - 20px) * 0.62);
+  }
+  .mixing .lane .wave {
+    opacity: 1;
+    -webkit-mask-image: linear-gradient(90deg, rgb(0 0 0 / 0.14) 54%, #000 72%);
+    mask-image: linear-gradient(90deg, rgb(0 0 0 / 0.14) 54%, #000 72%);
   }
   /* A finger gets the big key alone, the small one with the string. */
   #tracks:not(.mixing) .duo [data-hush]:not([aria-pressed="true"]),

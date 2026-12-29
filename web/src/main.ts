@@ -289,7 +289,7 @@ function action(key: string, b: HTMLElement) {
       syncSettingsNav(m);
       return;
     case "mix":
-      return view.tracks.fader.toggle();
+      return view.tracks.mix();
     case "even":
       voice.audio.even();
       return view.draw();
