@@ -1,7 +1,7 @@
 import { Cues, type Cue } from "./cues";
 import { Diagnostics } from "./diag";
 import { MicTest, type MicTestMode, type MicTestState } from "./mic-test";
-import { MemberMix } from "./mix";
+import { MemberMix, Stands, type Stand } from "./mix";
 import { Playback } from "./playback";
 import { monitor, type Network } from "./network";
 import type { CoreRoom, LocalAudioTrack } from "livekit-client/core";
@@ -33,6 +33,8 @@ type Remote = {
   meter: Meter;
   playback: Playback;
   track: MediaStreamTrack;
+  /** How loud it is played right now, on its way to what it is set to. */
+  heard?: number;
 };
 
 type MicResult = { stream: MediaStream } | { error: unknown };
@@ -110,6 +112,9 @@ export class AudioEngine {
   private acquiring?: MicRequest;
   private remotes = new Map<string, Remote>();
   private mix = new MemberMix();
+  private stands = new Stands();
+  private glider = 0;
+  private glided = 0;
   private player = new Cues();
   private history = new Diagnostics();
   private test?: MicTest;
@@ -532,16 +537,44 @@ export class AudioEngine {
   }
 
   private apply(id: string) {
-    const { volume, hush } = this.get(id);
+    const peer = this.remotes.get(id);
+    if (!peer) return;
+    // The sound switched off is off at once; any other change is a short slope.
+    if (!this.snd) peer.heard = 0;
+    else peer.heard ??= this.loud(id);
+    this.play(peer);
+    if (this.snd && peer.heard !== this.loud(id) && !this.glider) {
+      this.glided = performance.now();
+      this.glider = window.setInterval(() => this.glide(), 10);
+    }
+  }
+
+  private glide() {
+    const now = performance.now(),
+      part = 1 - Math.exp(-(now - this.glided) / 35);
+    this.glided = now;
+    let moving = false;
+    for (const [id, peer] of this.remotes) {
+      const goal = this.snd ? this.loud(id) : 0,
+        from = peer.heard ?? goal;
+      if (from === goal) continue;
+      peer.heard = Math.abs(goal - from) < 0.6 ? goal : from + (goal - from) * part;
+      moving ||= peer.heard !== goal;
+      this.play(peer);
+    }
+    if (moving) return;
+    clearInterval(this.glider);
+    this.glider = 0;
+  }
+
+  private play({ playback, heard = 0 }: Remote) {
     const running = this.ctx?.state === "running";
-    this.remotes
-      .get(id)
-      ?.playback.mix(
-        running ? volume : Math.min(volume, 100),
-        !this.snd || hush,
-        false,
-        running && this.balance && !!this.ctx?.audioWorklet,
-      );
+    playback.mix(
+      running ? heard : Math.min(heard, 100),
+      !this.snd || !heard,
+      false,
+      running && this.balance && !!this.ctx?.audioWorklet,
+    );
   }
 
   get(id: string) {
@@ -550,6 +583,44 @@ export class AudioEngine {
   set(id: string, change: { volume?: number; hush?: boolean }) {
     this.mix.set(id, change);
     this.apply(id);
+  }
+
+  /** How loud one is meant to be heard, 0–200: what it is set to, and what is asked for the moment. */
+  loud(id: string) {
+    const { volume, hush } = this.get(id);
+    return hush ? 0 : Math.min(200, this.stands.over(id, volume));
+  }
+  stand(id: string) {
+    return this.stands.of(id);
+  }
+  get uneven() {
+    return this.stands.any;
+  }
+  /** Held down for the moment, by its own key or by another one listened to. */
+  lowered(id: string) {
+    return this.stands.factor(id) < 1;
+  }
+  mark(id: string, stand?: Stand) {
+    this.stands.mark(id, stand);
+    // One listened to is heard.
+    if (stand === "solo" && this.get(id).hush) this.mix.set(id, { hush: false });
+    this.all();
+  }
+  /** Drawn by hand: kept, unless something is asked of it for the moment, when this is too. */
+  pull(id: string, volume: number) {
+    const passing = this.stand(id) !== undefined || this.lowered(id);
+    if (passing) this.stands.mark(id, volume);
+    this.set(id, passing ? { hush: false } : { volume, hush: false });
+  }
+  even() {
+    this.stands.clear();
+    this.all();
+  }
+  meet(ids: string[]) {
+    if (this.stands.meet(ids)) this.all();
+  }
+  private all() {
+    for (const id of this.remotes.keys()) this.apply(id);
   }
 
   controls({ mic, snd }: Controls, gesture = false) {

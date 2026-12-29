@@ -5,7 +5,7 @@ import { icon, type Icon } from "./icon";
 import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { networkDetails, settings } from "./settings";
-import { ruler, track, Tracks } from "./tracks";
+import { duo, ruler, track, Tracks } from "./tracks";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 
@@ -49,7 +49,7 @@ export class View {
     private compose: Compose,
     api: Pick<typeof endpoints, "timeline" | "report">,
   ) {
-    this.tracks = new Tracks(audio, m, api);
+    this.tracks = new Tracks(audio, m, api, () => this.draw());
     // The newest stays in sight while the box or the keyboard takes room.
     const room = $("#room");
     room.addEventListener(
@@ -125,6 +125,7 @@ export class View {
     this.head();
     this.self();
     this.audio.sounds = m.settings.sounds;
+    this.audio.meet(m.room ? m.participants(m.room.id).map((p) => p.id) : []);
     this.heed();
     if (m.page) {
       this.layout = this.lastTree = this.lastRoom = "";
@@ -332,14 +333,18 @@ export class View {
   }
 
   private status(p: Member) {
-    const { volume, hush } = this.audio.get(p.id);
+    const { hush } = this.audio.get(p.id);
     if (p.gagged) return bad("已禁言");
     if (!p.snd) return bad("已关声音");
     if (!p.mic) return bad("已静音");
     if (hush) return icon("volume-x", 12) + "已屏蔽";
+    const stand = this.audio.stand(p.id);
+    if (stand === "solo") return `<span class="to">${icon("ear", 12)}聚焦</span>`;
+    if (stand === "low") return icon("volume-1", 12) + "压低";
+    const volume = Math.round(this.audio.loud(p.id));
     return (
       `<span class="num rtt" data-rtt="${esc(p.id)}"></span>` +
-      (volume === 100 ? "" : `<span class="num" title="音量 ${volume}%">${icon("volume-2", 12)}${volume}</span>`)
+      (stand === undefined && (this.audio.lowered(p.id) || volume === 100) ? "" : `<span class="num vol" title="音量 ${volume}%">${icon("volume-2", 12)}${volume}</span>`)
     );
   }
 
@@ -347,13 +352,15 @@ export class View {
     return ps
       .map((p) => {
         const id = esc(p.id),
-          off = p.away ? " off" : "";
+          off = p.away ? " off" : "",
+          other = p.id !== this.m.user.id,
+          stand = this.audio.stand(p.id);
         const who = `${avatar(p, plain)}<span class="t"><span class="n cut">${esc(p.name)}</span>
       <span class="s xs">${plain && (!p.snd || !p.mic) ? this.status(p) : ""}</span></span>`;
         // Who it is opens the card; the track beside it is a thing of its own.
         return plain
           ? `<button class="tr plain${off}" data-who="${id}">${who}</button>`
-          : `<div class="tr${off}"><button class="by-whom" data-who="${id}">${who}</button>${records(c, p.id) ? track(id) : '<span class="norec xs">未记录</span>'}</div>`;
+          : `<div class="tr${off}${other && stand === "solo" ? " solo" : other && this.audio.lowered(p.id) ? " under" : ""}"><button class="by-whom" data-who="${id}">${who}</button>${track(id, records(c, p.id), other ? esc(p.name) : "")}${other ? duo(id, esc(p.name), stand, this.audio.get(p.id).hush) : ""}</div>`;
       })
       .join("");
   }
@@ -453,7 +460,11 @@ export class View {
     }
     html(
       $("#tracks .col"),
-      ruler(ps.some((p) => records(c, p.id))) + this.rows(c, ps),
+      ruler(
+        ps.some((p) => records(c, p.id)),
+        ps.length > 1,
+        this.audio.uneven,
+      ) + this.rows(c, ps),
     );
     for (const [i, row] of all("#tracks .tr").entries()) {
       const p = ps[i];

@@ -1,6 +1,9 @@
 import { records, type api as endpoints, type Member } from "./api";
 import type { AudioEngine } from "./audio";
 import { jump } from "./chat";
+import { across, Fader, place } from "./fader";
+import { icon } from "./icon";
+import type { Stand } from "./mix";
 import type { Model } from "./model";
 import { moment, point, quiet, Timeline } from "./timeline";
 import { $, all, chooser, list, notice, pref, reduced } from "./ui";
@@ -26,12 +29,19 @@ const two = (n: number) => String(n).padStart(2, "0");
 const clip = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
 
 /** What stands over the tracks: how much time they show, that time, and the way back to now. */
-export const ruler = (shown: boolean) =>
-  `<div class="scale"${shown ? "" : " hidden"}>${chooser("span", "时间范围")}<div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><button class="now" type="button" tabindex="-1" inert><i></i>实时</button></div></div>`;
-export const track = (id: string) => `<canvas class="wave" data-cv="${id}"></canvas>`;
+export const ruler = (shown: boolean, mix: boolean, uneven: boolean) =>
+  `<div class="scale${shown ? "" : " bare"}"${shown || mix ? "" : " hidden"}>${chooser("span", "时间范围")}<div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div>${mix ? `<button class="key" type="button" data-do="mix" aria-label="混音" title="混音">${icon("sliders", 16)}</button>` : ""}</div>${mix ? '<canvas class="rope" aria-hidden="true"></canvas>' : ""}`;
+export const track = (id: string, recorded: boolean, name = "") =>
+  `<div class="lane">${recorded ? `<canvas class="wave" data-cv="${id}"></canvas>` : '<span class="norec xs">未记录</span>'}${name && `<i class="bead" role="slider" tabindex="0" aria-label="${name}的音量" aria-valuemin="0" aria-valuemax="200" data-fade="${id}" data-face="${id}"><b class="num"></b></i>`}</div>`;
+/** The big key turns one down, or with the other button turns all the others down; the small one mutes. */
+export const duo = (id: string, name: string, stand: Stand | undefined, hush: boolean) =>
+  `<span class="duo"><button type="button" data-dim="${id}" aria-pressed="${!hush && (stand === "low" || stand === "solo")}" aria-label="压低${name}" title="${stand === "solo" ? "取消聚焦" : stand === "low" ? "恢复" : "压低，右键聚焦"}">${icon(stand === "solo" ? "ear" : "volume-1", 16)}</button><button type="button" data-hush="${id}" aria-pressed="${hush}" aria-label="屏蔽${name}" title="${hush ? "取消屏蔽" : "屏蔽"}">${icon("volume-x", 13)}</button></span>`;
 
 export class Tracks {
+  fader: Fader;
   private line: Timeline;
+  /** How far each track is lit: one held down fades and sinks. */
+  private lit = new Map<string, number>();
   private members: Member[] = [];
   private recorded = new Set<string>();
   private listening = false;
@@ -55,6 +65,8 @@ export class Tracks {
   /** While it zooms, the moment that stays where it is. */
   private held?: { x: number; t: number };
   private width = 0;
+  /** What the keys over its right end take. */
+  private pills = 0;
   private moved = 0;
   private hover = -1;
   private dirty = true;
@@ -63,10 +75,15 @@ export class Tracks {
     private audio: AudioEngine,
     private m: Model,
     api: Pick<typeof endpoints, "timeline" | "report">,
+    changed: () => void,
   ) {
+    this.fader = new Fader(audio, changed);
     this.line = new Timeline(api);
     const room = $("#room");
-    new ResizeObserver(() => this.fit()).observe(room);
+    new ResizeObserver(() => {
+      this.fit();
+      this.fader.bind();
+    }).observe(room);
     // A page out of sight draws nothing, yet the call goes on: a worker keeps its time.
     document.addEventListener("visibilitychange", () => this.wake());
     this.hands(room);
@@ -93,7 +110,7 @@ export class Tracks {
   }
 
   bind() {
-    this.labels = all("#me .face,#tree .face,.tr .face,.card-f .face,.talk");
+    this.labels = all("#me .face,#tree .face,.tr .face,.bead,.card-f .face,.talk");
     this.canvases = all<HTMLCanvasElement>("canvas[data-cv]");
     const s = getComputedStyle(document.documentElement),
       color = (name: string) => s.getPropertyValue(name);
@@ -106,11 +123,12 @@ export class Tracks {
       paper: color("--float"),
     };
     this.fit();
+    this.fader.bind();
   }
 
   private fit() {
     const scale = $(".scale .ruler canvas") as HTMLCanvasElement | null;
-    this.width = this.canvases[0]?.clientWidth ?? 0;
+    this.width = scale?.clientWidth ?? 0;
     if (!this.width || !scale) return;
     const { fontSize, fontFamily } = getComputedStyle(scale);
     this.font = `${fontSize} ${fontFamily}`;
@@ -137,6 +155,7 @@ export class Tracks {
       key.inert = this.live;
       key.classList.toggle("on", !this.live);
     }
+    this.pills = all(".scale .pill.on").reduce((sum, b) => sum + b.offsetWidth + 4, 0);
   }
 
   private wake() {
@@ -176,7 +195,7 @@ export class Tracks {
       }
     }
     this.lastFrame = at;
-    if (!this.width || !this.canvases.length) return;
+    if (!this.width) return;
     this.glide(Math.min(passed, 50));
     const level = this.level,
       bar = point * 2 ** level;
@@ -349,7 +368,7 @@ export class Tracks {
     });
 
     room.addEventListener("click", (e) => {
-      const b = (e.target as Element).closest<HTMLElement>(".scale button");
+      const b = (e.target as Element).closest<HTMLElement>(".scale .now,.scale .choose");
       if (b?.matches(".now")) this.now();
       else if (b) {
         list(
@@ -416,16 +435,24 @@ export class Tracks {
         tall = v < quiet ? thick : Math.max(thick * 1.5, (v / 255) * h);
       (v < quiet ? rest : said).roundRect(x, h - tall, thick, tall, thick / 2);
     }
-    const hush = this.audio.get(id).hush;
+    const hush = this.audio.get(id).hush,
+      want = this.audio.lowered(id) && !hush ? 0.42 : 1,
+      had = this.lit.get(id) ?? want,
+      lit = reduced() || Math.abs(want - had) < 0.01 ? want : had + (want - had) * 0.28;
+    this.lit.set(id, lit);
+    if (lit !== want) this.dirty = true;
     g.clearRect(0, 0, c.width, h);
     g.fillStyle = this.colors.edge;
     for (const t of marks) g.fillRect(Math.round(at(t)), 0, hair, h);
     g.fillStyle = this.colors.dot;
     g.globalAlpha = this.members.find((p) => p.id === id)?.mic ? 0.8 : 0.45;
     g.fill(rest);
-    g.globalAlpha = hush ? 0.5 : 1;
+    // Held down, it stands lower too.
+    g.setTransform(1, 0, 0, lit, 0, h * (1 - lit));
+    g.globalAlpha = hush ? 0.5 : lit;
     g.fillStyle = hush ? this.colors.ink : this.colors.run;
     g.fill(said);
+    g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalAlpha = 1;
     if (this.hover >= 0) {
       g.fillStyle = this.colors.ink;
@@ -454,7 +481,16 @@ export class Tracks {
     g.textBaseline = "middle";
     g.textAlign = "center";
     const y = h / 2 - 2,
-      right = this.live ? w - 34 : w - 58;
+      right = w - Math.max(this.live ? 34 : 0, this.pills ? this.pills + 6 : 0);
+    // Over the string it is the volume that is ruled.
+    if (this.fader.open) {
+      g.fillStyle = this.colors.dot;
+      for (const v of w > 300 ? [0, 25, 50, 100, 150, 200] : [0, 50, 100, 200]) {
+        const x = across(place(v), w);
+        if (!this.audio.uneven || x + 12 < right) g.fillText(String(v), x, y);
+      }
+      return;
+    }
     const t = this.hover < 0 ? this.end : this.end - (1 - this.hover) * this.span,
       date = new Date(t).toDateString() === new Date().toDateString() ? "" : this.time(t, day) + " ",
       text = date + this.time(t, this.span > 2 * hour ? minute : 1),

@@ -728,6 +728,7 @@ svg.i {
 #tracks {
   /* The room a name takes before its track. */
   --by: 162px;
+  --keys: 62px;
   flex: none;
   max-height: 52%;
   overflow-y: auto;
@@ -779,7 +780,7 @@ svg.i {
 /* Over the tracks: how much time they show, and that time, ruled as they are. */
 .scale {
   display: grid;
-  grid-template-columns: var(--by) minmax(0, 1fr);
+  grid-template-columns: var(--by) minmax(0, 1fr) var(--keys);
   gap: 10px;
   align-items: center;
   height: 28px;
@@ -816,30 +817,44 @@ svg.i {
   width: 100%;
   height: 100%;
 }
-.now {
+.pills {
   position: absolute;
   top: 1px;
   right: 0;
   display: flex;
+  gap: 4px;
+}
+.pill {
+  display: flex;
   align-items: center;
   gap: 5px;
   height: 22px;
-  padding: 0 9px 0 8px;
+  padding: 0 9px;
   border-radius: 11px;
   background: var(--picked);
   box-shadow: var(--picked-shadow);
   color: var(--ink);
   font-size: 11.5px;
   font-weight: 500;
-  opacity: 0;
-  transform: scale(0.94);
-  transition:
-    opacity var(--dur-1) var(--ease-out),
-    transform var(--dur-1) var(--ease-out);
+  animation: g-pop-in var(--dur-2) var(--ease-spring);
 }
-.now.on {
-  opacity: 1;
-  transform: none;
+.pill:not(.on) {
+  display: none;
+}
+.scale.bare .choose,
+.scale.bare .ruler canvas {
+  visibility: hidden;
+}
+.scale .key {
+  justify-self: end;
+  width: 30px;
+  height: 26px;
+  color: var(--ink-3);
+}
+.scale .key[aria-pressed="true"] {
+  background: var(--picked);
+  box-shadow: var(--picked-shadow);
+  color: var(--ink);
 }
 .now i {
   width: 6px;
@@ -849,7 +864,7 @@ svg.i {
 }
 .tr {
   display: grid;
-  grid-template-columns: var(--by) minmax(0, 1fr);
+  grid-template-columns: var(--by) minmax(0, 1fr) var(--keys);
   gap: 0 10px;
   align-items: center;
   position: relative;
@@ -900,8 +915,190 @@ svg.i {
   gap: 5px;
   color: var(--ink-3);
 }
+.lane {
+  position: relative;
+  display: grid;
+  align-items: center;
+  height: 100%;
+}
+/* The big key and the small one: there when looked for, plain to see while they do something. */
+.duo {
+  display: flex;
+  justify-self: end;
+  height: 30px;
+  border-radius: 15px;
+  opacity: 0.55;
+  transition:
+    opacity var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+.duo button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 30px;
+  border-radius: 15px 6px 6px 15px;
+  color: var(--ink-3);
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  transition:
+    color var(--dur-1) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+.duo button + button {
+  width: 27px;
+  border-radius: 6px 15px 15px 6px;
+}
+.duo:has([aria-pressed="true"]) {
+  opacity: 1;
+}
+.duo button:active {
+  transform: scale(0.92);
+}
+.duo [aria-pressed="true"] {
+  background: var(--picked);
+  box-shadow: var(--picked-shadow);
+  color: var(--ink);
+}
+.duo [data-hush][aria-pressed="true"] {
+  color: var(--bad);
+}
+.solo .duo [data-dim],
+.s .to {
+  color: var(--run);
+}
+.s .to {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+@media (hover: hover) {
+  .tr:hover .duo {
+    opacity: 1;
+  }
+  .duo button:hover {
+    color: var(--ink);
+  }
+  .solo .duo [data-dim]:hover {
+    color: var(--run);
+  }
+}
+.tr .by-whom {
+  transition: opacity var(--dur-2) var(--ease-out);
+}
+.tr.under .by-whom {
+  opacity: 0.5;
+}
+.tr.solo::before {
+  background: var(--picked);
+  box-shadow: var(--picked-shadow);
+}
+/* Everyone's volume as one string over the tracks. */
+.rope {
+  display: none;
+  z-index: 1;
+  position: absolute;
+  top: 30px;
+  bottom: 0;
+  left: calc(var(--side) + var(--by) + 10px);
+  width: calc(100% - var(--side) - var(--side-r) - var(--by) - var(--keys) - 20px);
+  height: calc(100% - 30px);
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(transparent, #000 14px calc(100% - 14px), transparent);
+  mask-image: linear-gradient(transparent, #000 14px calc(100% - 14px), transparent);
+}
+#tracks .col {
+  --side: 28px;
+  --side-r: 28px;
+  position: relative;
+}
+.bead {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  top: calc(50% - 11px);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--float);
+  box-shadow:
+    0 0 0 0.5px var(--edge),
+    0 1px 4px oklch(0 0 0 / 0.22);
+  outline-offset: 3px;
+}
+.bead::before {
+  content: "";
+  position: absolute;
+  inset: 6.5px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+.bead.on::before {
+  background: var(--run);
+  transform: scale(calc(1 + var(--lv) * 0.8));
+}
+.solo .bead::before {
+  background: var(--run);
+}
+.under .bead::before {
+  background: var(--ink-4);
+}
+.bead b {
+  position: absolute;
+  font-style: normal;
+  left: 28px;
+  top: 0;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 22px;
+  white-space: nowrap;
+}
+.bead.far b {
+  left: auto;
+  right: 28px;
+}
+.mixing .rope,
+.mixing .bead {
+  display: block;
+}
+.mixing .lane {
+  cursor: grab;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.mixing .lane:has(.held) {
+  cursor: grabbing;
+}
+.mixing .wave,
+.mixing .norec {
+  pointer-events: none;
+}
+.mixing .lane .wave {
+  opacity: 0.3;
+}
+.mixing .lane .norec,
+.mixing .scale .choose {
+  visibility: hidden;
+}
+.mixing .scale.bare .ruler canvas {
+  visibility: visible;
+}
+.mixing .now,
+#tracks.mixing .s .vol {
+  display: none;
+}
+.mixing .pill {
+  pointer-events: auto;
+}
 .tr canvas {
   display: block;
+  transition: opacity var(--dur-2) var(--ease-out);
   width: 100%;
   height: 38px;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%);
@@ -2931,6 +3128,7 @@ code.ver {
   }
   #tracks {
     --by: 116px;
+    --keys: 30px;
     max-height: 50%;
   }
   #split::before {
@@ -2941,6 +3139,25 @@ code.ver {
   }
   .by-whom {
     column-gap: 8px;
+  }
+  #tracks .col {
+    --side: 14px;
+    --side-r: 20px;
+  }
+  #tracks.mixing {
+    --keys: 62px;
+  }
+  /* A finger gets the big key alone, the small one with the string. */
+  #tracks:not(.mixing) .duo [data-hush]:not([aria-pressed="true"]),
+  #tracks:not(.mixing) .duo:has([data-hush][aria-pressed="true"]) [data-dim] {
+    display: none;
+  }
+  #tracks:not(.mixing) .duo button {
+    width: 30px;
+    border-radius: 15px;
+  }
+  .duo {
+    opacity: 0.8;
   }
   .seg[data-seg="keep"] {
     display: flex;

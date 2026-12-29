@@ -258,6 +258,16 @@ function configure(patch: Partial<Settings>) {
     .catch(fail);
 }
 
+/** Pressed again it is over. */
+function stand(id: string, to: "low" | "solo") {
+  const { audio } = voice;
+  if (audio.get(id).hush) {
+    audio.set(id, { hush: false });
+    audio.mark(id, to);
+  } else audio.mark(id, audio.stand(id) === to ? undefined : to);
+  view.draw();
+}
+
 function openPage(page: string) {
   if (!can(m.user, "admin")) return;
   dismiss();
@@ -278,6 +288,11 @@ function action(key: string, b: HTMLElement) {
       $("#app").classList.remove("in");
       syncSettingsNav(m);
       return;
+    case "mix":
+      return view.tracks.fader.toggle();
+    case "even":
+      voice.audio.even();
+      return view.draw();
     case "take":
       return void voice.adopt(true);
     case "reconnect":
@@ -323,6 +338,13 @@ $("#app").onclick = (e) => {
       b.innerHTML = icon("check", 14);
       window.setTimeout(() => (b.innerHTML = icon("copy", 14)), 1500);
     });
+  }
+  if (d.dim) return stand(d.dim, voice.audio.stand(d.dim) === "solo" ? "solo" : "low");
+  if (d.hush) {
+    const hush = !voice.audio.get(d.hush).hush;
+    if (hush && voice.audio.stand(d.hush) === "solo") voice.audio.mark(d.hush);
+    voice.audio.set(d.hush, { hush });
+    return view.draw();
   }
   if (b.id === "home") return home();
   if (b.id === "server-face" || "facePick" in d) return panels.server($("#server-face") ?? b);
@@ -388,7 +410,12 @@ $("#app").oncontextmenu = (e) => {
     e.preventDefault();
     return panels.message(line, e);
   }
-  const wave = (e.target as HTMLElement).closest(".wave");
+  const dim = (e.target as HTMLElement).closest<HTMLElement>("[data-dim]");
+  if (dim) {
+    e.preventDefault();
+    return stand(dim.dataset.dim!, "solo");
+  }
+  const wave = (e.target as HTMLElement).closest(".lane,.duo");
   if (wave) e.preventDefault();
   const b = wave ? $("[data-who]", wave.parentElement!) : (e.target as HTMLElement).closest("button");
   if (!b) return;
