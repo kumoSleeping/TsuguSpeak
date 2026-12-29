@@ -47,6 +47,9 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     hopOut = low,
     hopActive = false,
     nextNoteAt = 0,
+    hasVerdict = false,
+    outLow = false,
+    rawLow = false,
     lastFrame = performance.now(),
     lastNote = "",
     lastCls = "meter-note",
@@ -268,13 +271,23 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
       const outRef = p70(outHist);
       const sustainedHot = outRef >= redLineDb;
       if (sustainedHot || now >= nextNoteAt) {
+        if (!hasVerdict) {
+          hasVerdict = true;
+          outLow = outRef < greenLineDb;
+          rawLow = rawRef < greenLineDb;
+        } else {
+          if (outLow && outRef >= greenLineDb + 2) outLow = false;
+          else if (!outLow && outRef < greenLineDb - 2) outLow = true;
+          if (rawLow && rawRef >= greenLineDb + 2) rawLow = false;
+          else if (!rawLow && rawRef < greenLineDb - 2) rawLow = true;
+        }
         if (sustainedHot) {
           msg = "偏大 建议调低";
           cls = "meter-note err";
-        } else if (outRef < greenLineDb) {
-          msg = rawRef < greenLineDb ? "原始偏小 未到绿线" : "偏小 未到绿线";
+        } else if (outLow) {
+          msg = rawLow ? "原始偏小 未到绿线" : "偏小 未到绿线";
           cls = "meter-note warn";
-        } else if (rawRef < greenLineDb) {
+        } else if (rawLow) {
           msg = a.micGain.auto && applied >= 2 ? `原始偏小 自动已补 ${fmtDb(applied)}` : "原始偏小 已手动拉齐";
           cls = "meter-note warn";
         } else if (a.micGain.auto && Math.abs(applied) >= 2) {
