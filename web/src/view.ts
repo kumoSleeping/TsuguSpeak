@@ -452,7 +452,7 @@ export class View {
       if (shut) {
         html(
           $("#enter"),
-          `<button class="join-key" type="submit" aria-label="输入密码加入" title="输入密码加入"${full ? " disabled" : ""}>${icon("lock", 19)}</button>`,
+          `<button class="join-key" type="submit" aria-label="${full ? "已满" : "输入密码加入"}" title="${full ? "已满" : "输入密码加入"}"${full ? " disabled" : ""}>${full ? '<span class="join-full">已满</span>' : icon("lock", 19)}</button>`,
         );
       } else {
         const joinBtn = $<HTMLButtonElement>("#join-here");
@@ -460,7 +460,7 @@ export class View {
         joinBtn.disabled = full;
         joinBtn.setAttribute("aria-label", label);
         joinBtn.title = label;
-        html(joinBtn, icon("headphones", 21));
+        html(joinBtn, full ? '<span class="join-full">已满</span>' : icon("headphones", 21));
         $<HTMLTextAreaElement>("#txt").placeholder = "发到 " + c.name;
       }
       if (changed) {

@@ -1808,8 +1808,14 @@ button.quote:hover {
   transform: scale(0.94);
 }
 .join-key:disabled {
-  opacity: 0.4;
+  opacity: 0.55;
   cursor: default;
+}
+.join-full {
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  color: var(--ink-2);
 }
 .shut {
   margin: auto;
