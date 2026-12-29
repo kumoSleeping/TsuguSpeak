@@ -42,9 +42,8 @@ type Remote = {
 
 type MicResult = { stream: MediaStream } | { error: unknown };
 export type MicRequest = { result: Promise<MicResult | undefined>; cancel: () => void };
-// Keep RED for packet loss recovery, but disable DTX so high-jitter links
-// do not clip speech onsets while waking from discontinuous silence frames.
-const opus = { dtx: false, red: true, forceStereo: false };
+// Keep both DTX (protects the 3 Mbps egress cap and SPEC §1) and RED.
+const opus = { dtx: true, red: true, forceStereo: false };
 
 function micError(error: unknown) {
   if (!isSecureContext) return "使用麦克风需要 HTTPS";
@@ -225,7 +224,7 @@ export class AudioEngine {
     const agc = settings?.autoGainControl === true ? "开" : settings?.autoGainControl === false ? "关" : "—";
     const baseMs = this.ctx && Number.isFinite(this.ctx.baseLatency) ? Math.round(this.ctx.baseLatency * 1000) + " ms" : "—";
     return "采集 " + (settings?.sampleRate ?? "—") + " Hz  处理 " + (this.ctx?.sampleRate ?? "—") +
-      " Hz  延迟 " + baseMs + "  码率上限 " + this.kbps + " kbps  DTX 关 RED 开  回声消除 " + ec +
+      " Hz  延迟 " + baseMs + "  码率上限 " + this.kbps + " kbps  DTX 开 RED 开  回声消除 " + ec +
       "  AGC " + agc + "  降噪 " + mode + "  门限 " + gate;
   }
 
