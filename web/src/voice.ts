@@ -1,5 +1,5 @@
 import { can, Fault, type api as endpoints, type Controls, type Ticket } from "./api";
-import { AudioEngine, type MicRequest } from "./audio";
+import { AudioEngine } from "./audio";
 import { CallLease } from "./lease";
 import { dismiss, notice } from "./ui";
 import type { Model } from "./model";
@@ -240,17 +240,16 @@ export class Voice {
     }
   }
 
-  private start(ticket: Ticket, prepared?: MicRequest) {
+  private start(ticket: Ticket) {
     clearTimeout(this.retry);
     if (!ticket.livekit_url || !ticket.token) {
-      prepared?.cancel();
       this.status("disabled");
       notice("语音服务未开启");
       return;
     }
     this.status("connecting");
     this.audio.controls(this.m.controls);
-    void this.audio.connect(ticket, this.m.user.id, prepared);
+    void this.audio.connect(ticket, this.m.user.id);
   }
 
   async join(id: string, password = "", route = "", forced = false) {
@@ -271,9 +270,8 @@ export class Voice {
       if (!forced && (m.media === "failed" || m.media === "recovering" || m.media === "disabled")) this.reconnect();
       return;
     }
-    // Request permission in the join gesture. The stream remains disabled until admission.
-    const request = !forced && !m.room && !c.afk && !m.ptt && m.controls.mic && m.controls.snd && can(m.me, "talk");
-    let prepared = request ? this.audio.requestMic() : undefined;
+    // One comes in with the microphone off, and opens it when there is something to say.
+    if (!m.room) m.controls = { ...m.controls, mic: false, temp: false };
     this.joining = true;
     const revision = ++this.revision;
     const line = route || m.routeFor(c)?.id || "";
@@ -308,8 +306,7 @@ export class Voice {
       member.route_id = line;
       this.set({ mic: m.controls.mic && !m.ptt && !c.afk, temp: false });
       this.actions.look(id);
-      this.start(ticket, prepared);
-      prepared = undefined;
+      this.start(ticket);
     } catch (e) {
       if (revision !== this.revision) return;
       if (!this.slot) this.lease.release();
@@ -321,7 +318,6 @@ export class Voice {
       }
       this.actions.fail(e);
     } finally {
-      prepared?.cancel();
       if (revision === this.revision) {
         this.joining = false;
         if (closed) this.reconnect();

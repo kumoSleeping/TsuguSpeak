@@ -41,6 +41,7 @@ func (s Server) images(mux *http.ServeMux) {
 	for _, method := range []string{"PUT", "DELETE"} {
 		mux.HandleFunc(method+" /v1/internal/me.avatar", reply(s.changeAvatar))
 		mux.HandleFunc(method+" /v1/internal/face", reply(s.changeFace))
+		mux.HandleFunc(method+" /v1/internal/channels/{id}/avatar", reply(s.changeChannelFace))
 	}
 	mux.HandleFunc("GET /v1/internal/face", func(w http.ResponseWriter, r *http.Request) {
 		s.serveAvatar(w, r, store.ServerFace)
@@ -56,6 +57,13 @@ func (s Server) images(mux *http.ServeMux) {
 			return
 		}
 		s.serveAvatar(w, r, id)
+	})
+	mux.HandleFunc("GET /v1/internal/channels/{id}/avatar", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := s.Auth.Current(r); err != nil {
+			fault.Write(w, err)
+			return
+		}
+		s.serveAvatar(w, r, store.ChannelFace(r.PathValue("id")))
 	})
 	mux.HandleFunc("POST /v1/internal/voice.upload", reply(s.upload))
 	mux.HandleFunc("GET /v1/internal/voice.images/{channel_id}/{id}", s.chatImage)
@@ -94,6 +102,22 @@ func (s Server) changeFace(w http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	url, err := s.Hub.SetFace(u, img)
 	return map[string]string{"face": url}, err
+}
+
+func (s Server) changeChannelFace(w http.ResponseWriter, r *http.Request) (any, error) {
+	u, err := s.Auth.Current(r)
+	if err != nil {
+		return nil, err
+	}
+	id := r.PathValue("id")
+	if err = s.Hub.CanEdit(u, id); err != nil {
+		return nil, err
+	}
+	img, err := readImage(w, r, avatarLimit)
+	if err != nil {
+		return nil, err
+	}
+	return s.Hub.SetChannelFace(u, id, img)
 }
 
 func (s Server) upload(w http.ResponseWriter, r *http.Request) (any, error) {

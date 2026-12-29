@@ -111,11 +111,11 @@ func (h *Hub) Edit(u store.User, id string, q Edit) (store.Channel, error) {
 		e.Meta["action"] = "password"
 		logs = []store.RoomLog{e}
 	}
-	return h.saveChannel(c, logs)
+	return h.saveChannel(c, logs, nil)
 }
 
-func (h *Hub) saveChannel(c store.Channel, logs []store.RoomLog) (store.Channel, error) {
-	err := h.db.Apply(store.Change{Channels: []store.Channel{c}, Logs: logs})
+func (h *Hub) saveChannel(c store.Channel, logs []store.RoomLog, face *store.Avatar) (store.Channel, error) {
+	err := h.db.Apply(store.Change{Channels: []store.Channel{c}, Logs: logs, Avatar: face})
 	if err != nil {
 		return store.Channel{}, err
 	}

@@ -447,5 +447,5 @@ func (h *Hub) Trail(u store.User, id string, on *bool, toggle string) (store.Cha
 	}
 	e.Text = verb + " " + target + " 的声轨记录"
 	e.Meta = map[string]any{"target_id": toggle, "on": enabled}
-	return h.saveChannel(c, []store.RoomLog{e})
+	return h.saveChannel(c, []store.RoomLog{e}, nil)
 }

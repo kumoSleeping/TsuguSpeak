@@ -247,6 +247,9 @@ func apply(tx *sql.Tx, c Change) error {
 		}
 	}
 	if c.DeleteID != "" {
+		if _, err := tx.Exec("DELETE FROM avatars WHERE owner=?", ChannelFace(c.DeleteID)); err != nil {
+			return err
+		}
 		_, err := tx.Exec("DELETE FROM channels WHERE id=?", c.DeleteID)
 		return err
 	}

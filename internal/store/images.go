@@ -13,6 +13,10 @@ import (
 
 const ServerFace = "server:face"
 const facePath = "/v1/internal/face"
+const channelFace = "channel:"
+
+// ChannelFace owns the picture of a channel or a group of them.
+func ChannelFace(id string) string { return channelFace + id }
 
 type Image struct {
 	Width, Height int
@@ -41,6 +45,9 @@ func AvatarURL(owner, version string) string {
 	}
 	if owner == ServerFace {
 		return facePath + "?v=" + version
+	}
+	if id, ok := strings.CutPrefix(owner, channelFace); ok {
+		return "/v1/internal/channels/" + id + "/avatar?v=" + version
 	}
 	return "/v1/internal/users/" + owner + "/avatar?v=" + version
 }

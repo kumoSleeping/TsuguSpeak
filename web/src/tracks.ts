@@ -3,7 +3,9 @@ import type { AudioEngine } from "./audio";
 import { $, all } from "./ui";
 
 type Trail = { samples: number[]; peak: number };
-const step = 500;
+// A sample of a voice, and how many are kept: ninety seconds.
+const step = 200,
+  most = 90_000 / step + 1;
 
 export class Tracks {
   private channel = "";
@@ -73,7 +75,7 @@ export class Tracks {
     if (now - this.lastFrame < 33) return;
     this.lastFrame = now;
     const cell = Math.floor(now / step),
-      gap = Math.min(181, cell - this.previous);
+      gap = Math.min(most, cell - this.previous);
     this.previous = cell;
     for (const m of this.members) {
       const raw = m.mic && m.snd && !m.gagged ? this.audio.level(m.id) : 0;
@@ -84,7 +86,7 @@ export class Tracks {
       if (gap > 0) {
         t.samples.push(t.peak);
         for (let i = 1; i < gap; i++) t.samples.push(0);
-        if (t.samples.length > 181) t.samples.splice(0, t.samples.length - 181);
+        if (t.samples.length > most) t.samples.splice(0, t.samples.length - most);
         t.peak = 0;
       }
       t.peak = Math.max(t.peak, raw);
@@ -106,11 +108,12 @@ export class Tracks {
       r = devicePixelRatio,
       n = (this.span * 1000) / step;
     const s = c.width / n,
-      w = Math.max(2 * r, s * 0.6),
-      d = 2.5 * r,
+      w = Math.max(r, s * 0.62),
       hush = this.audio.get(id).hush;
     g.clearRect(0, 0, c.width, c.height);
-    const dotOpacity = this.members.find((p) => p.id === id)?.mic ? 0.5 : 0.25;
+    g.fillStyle = this.colors.dot;
+    g.globalAlpha = this.members.find((p) => p.id === id)?.mic ? 0.5 : 0.25;
+    g.fillRect(0, Math.round(c.height / 2), c.width, Math.max(1, Math.round(r / 2)));
     let live = true;
     for (let i = 0; i <= n + 1; i++) {
       const v = i ? (t.samples[t.samples.length - i] ?? 0) : t.peak,
@@ -118,10 +121,7 @@ export class Tracks {
       if (x > c.width) continue;
       if (v < 0.06) {
         live = false;
-        g.fillStyle = this.colors.dot;
-        g.globalAlpha = dotOpacity;
-        g.beginPath();
-        g.roundRect(x + (w - d) / 2, (c.height - d) / 2, d, d, d / 2);
+        continue;
       } else {
         const height = Math.max(w, v * c.height * 0.92);
         g.fillStyle = live && !hush ? this.colors.run : this.colors.ink;

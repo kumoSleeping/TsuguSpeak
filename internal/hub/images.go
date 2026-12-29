@@ -30,6 +30,25 @@ func (h *Hub) SetFace(u store.User, img store.Image) (string, error) {
 	return cfg.Face, err
 }
 
+func (h *Hub) SetChannelFace(u store.User, id string, img store.Image) (store.Channel, error) {
+	if err := h.CanEdit(u, id); err != nil {
+		return store.Channel{}, err
+	}
+	a := store.NewAvatar(store.ChannelFace(id), img)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.channels[id]
+	if !ok {
+		return store.Channel{}, fault.NotFound
+	}
+	c.Avatar = store.AvatarURL(a.Owner, a.Version)
+	return h.saveChannel(c, nil, a)
+}
+
+func (h *Hub) CanEdit(u store.User, id string) error {
+	return access.Check(u, access.Member, id)
+}
+
 func (h *Hub) CanUpload(u store.User, id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -103,6 +103,11 @@ function quoted(id: number, m: Model) {
 export function conversation(m: Model) {
   const people = named(m),
     me = m.user.id;
+  // Who a line is about: the face, which opens their card, and the name.
+  const author = (item: Log) => {
+    const p = m.member(item.user_id);
+    return `<button class="author"${p ? ` data-who="${esc(p.id)}"` : " disabled"}>${face(p ?? { id: item.user_id, avatar: item.user_avatar })}${esc(p?.name ?? item.user_name)}</button>`;
+  };
   let out = "",
     open = false,
     passed: Log[] = [];
@@ -117,9 +122,9 @@ export function conversation(m: Model) {
     const said = new Map<string, string[]>();
     for (const item of last.values()) {
       const text = passing(item);
-      said.set(text, [...(said.get(text) ?? []), esc(item.user_name)]);
+      said.set(text, [...(said.get(text) ?? []), author(item)]);
     }
-    for (const [text, names] of said) out += `<div class="ev"><em>${names.join("、")}</em> ${esc(text)}</div>`;
+    for (const [text, names] of said) out += `<div class="ev">${names.join("")}<span>${esc(text)}</span></div>`;
     passed = [];
   };
   let prev: Log | undefined;
@@ -136,7 +141,7 @@ export function conversation(m: Model) {
       flush();
       if (item.kind !== "chat") {
         close();
-        out += `<div class="ev"><em>${esc(item.user_name)}</em> ${esc(item.text)}</div>`;
+        out += `<div class="ev">${author(item)}<span>${esc(item.text)}</span></div>`;
       } else {
         if (!open || prev?.user_id !== item.user_id || gap > 5 * minute) {
           close();

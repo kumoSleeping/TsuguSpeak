@@ -177,6 +177,44 @@ func TestProfileAndServerImages(t *testing.T) {
 	guest.picture("GET", face, "", nil, 404)
 }
 
+func TestChannelPictures(t *testing.T) {
+	f := setup(t)
+	guest, a, b := f.browser(), f.claim(), f.login("user", false)
+	img := picture(t, "image/png")
+	var group store.Channel
+	decode(t, a.call("channel.create", obj{"guild_id": "default", "data": obj{"type": store.Category, "name": "Games"}}, "", 200), &group)
+	for _, id := range []string{"one", group.ID} {
+		url := "/v1/internal/channels/" + id + "/avatar"
+		guest.picture("PUT", url, "image/png", img, 401)
+		b.picture("PUT", url, "image/png", []byte("not a picture"), 422)
+		raw, _ := b.picture("PUT", url, "image/png", img, 200)
+		var c store.Channel
+		decode(t, raw, &c)
+		if c.ID != id || !strings.HasPrefix(c.Avatar, url+"?v=") {
+			t.Fatalf("channel picture: %+v", c)
+		}
+		guest.picture("GET", c.Avatar, "", nil, 401)
+		if got, _ := a.picture("GET", c.Avatar, "", nil, 200); !bytes.Equal(got, img) {
+			t.Fatal("channel picture mismatch")
+		}
+		// An edit keeps the picture.
+		decode(t, b.call("channel.update", obj{"channel_id": id, "data": obj{"name": "Renamed"}}, "", 200), &c)
+		if c.Avatar == "" {
+			t.Fatal("picture lost by an edit")
+		}
+	}
+	a.picture("PUT", "/v1/internal/channels/missing/avatar", "image/png", img, 404)
+	raw, _ := b.picture("DELETE", "/v1/internal/channels/one/avatar", "", nil, 200)
+	var c store.Channel
+	decode(t, raw, &c)
+	if c.Avatar != "" {
+		t.Fatal("stale channel picture")
+	}
+	a.picture("GET", "/v1/internal/channels/one/avatar", "", nil, 404)
+	a.call("channel.delete", obj{"channel_id": group.ID}, "", 200)
+	a.picture("GET", "/v1/internal/channels/"+group.ID+"/avatar", "", nil, 404)
+}
+
 func TestImageValidation(t *testing.T) {
 	owner := setup(t).claim()
 	owner.voice("join", obj{"channel_id": "one"})

@@ -47,6 +47,7 @@ type Channel struct {
 	Locked       bool   `json:"locked"`
 	AFK          bool   `json:"afk"`
 	Desc         string `json:"desc"`
+	Avatar       string `json:"avatar,omitempty"`
 	Trail        Trail  `json:"voice_trail"`
 	PassVersion  int    `json:"-"`
 	PasswordHash string `json:"-"`

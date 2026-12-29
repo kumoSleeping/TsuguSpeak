@@ -107,9 +107,20 @@ document.addEventListener(
   (e) => {
     const img = e.target as HTMLElement;
     if (img.matches?.(".face img")) img.outerHTML = pattern(img.dataset.seed!);
+    if (img.matches?.(".tile img")) img.outerHTML = esc(img.dataset.letter!);
   },
   true,
 );
+
+const hueOf = (seed: string) => colors[(hash(seed) >>> 0) % colors.length][2];
+
+export type Tiled = { id: string; name: string; avatar?: string };
+/** A channel's or a group's face, square where a member's is round: the picture chosen for it,
+ *  else the first letter of its name on a ground of its own hue. */
+export const tile = ({ id, name, avatar }: Tiled, badge = "") => {
+  const letter = [...name.trim()][0]?.toUpperCase() ?? "";
+  return `<span class="tile" style="--h:${hueOf(id)}" aria-hidden="true">${avatar ? `<img src="${esc(avatar)}" alt="" data-letter="${esc(letter)}" decoding="sync" draggable="false">` : esc(letter)}${badge}</span>`;
+};
 
 function pattern(seed: string) {
   let h = hash(seed);
@@ -137,9 +148,9 @@ export const faceKey = (id: string, label: string, inner: string) =>
 
 /** Ir's profile card: a banner in the face's hue, the face on its edge, the name, then the rest.
  *  own: its face is a key that changes it. */
-export function card(p: Faced, name: string, sub: string, rest: string, own = false) {
-  const hue = colors[(hash(p.seed ?? p.id) >>> 0) % colors.length][2];
-  return `<div class="glow" style="--h:${hue}">${p.avatar ? `<img src="${esc(p.avatar)}" alt="">` : ""}</div><div class="card-b"><span class="card-f">${own ? faceKey("face", "换头像", face(p)) : face(p)}</span>
+export function card(p: Faced, name: string, sub: string, rest: string, own = false, picture = face(p)) {
+  const hue = hueOf(p.seed ?? p.id);
+  return `<div class="glow" style="--h:${hue}">${p.avatar ? `<img src="${esc(p.avatar)}" alt="">` : ""}</div><div class="card-b"><span class="card-f">${own ? faceKey("face", "换头像", picture) : picture}</span>
     <div class="card-n">${name}</div>${sub ? `<div class="card-s num">${sub}</div>` : ""}${rest}</div>`;
 }
 
@@ -257,7 +268,7 @@ export function pop(at: HTMLElement, html: string, style = "", xy?: MouseEvent) 
   el.id = "pop";
   el.className = "pop nobar " + style;
   el.innerHTML = html;
-  place(el, at, { side: at.matches(".who") && !phone.matches, end: at.matches("#facts,#add,#gear,#server-face"), xy });
+  place(el, at, { side: at.matches(".who") && !phone.matches, end: at.matches("#add,#gear,#server-face"), xy });
   return el;
 }
 

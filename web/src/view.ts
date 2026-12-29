@@ -2,14 +2,18 @@ import { can, records, type Channel, type Member } from "./api";
 import { conversation } from "./chat";
 import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
-import { $, all, app, brand, callStatus, draw as html, esc, face, line, phone, toggle } from "./ui";
+import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { networkDetails, settings } from "./settings";
 import { Tracks } from "./tracks";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 
-const channelIcon = (c: Channel): Icon => (c.locked ? "lock" : c.afk ? "moon" : "volume-2");
+// What sets a channel apart, at its face's corner.
+const channelTile = (c: Channel) => {
+  const mark: Icon | "" = c.locked ? "lock" : c.afk ? "moon" : "";
+  return tile(c, mark && `<span class="mark">${icon(mark, 9)}</span>`);
+};
 const bad = (text: string) => `<span class="bad">${text}</span>`;
 const avatar = (p: Member, mark = false) => {
   const muted = mark && (!p.mic || !p.snd || p.gagged);
@@ -71,7 +75,7 @@ export class View {
     this.media();
     this.network();
     this.tracks.update(m.room, m.room ? m.participants(m.room.id) : []);
-    if ($("#pop .recs") && m.joined) this.facts($("#pop"));
+    if ($("#pop .recs") && m.selected && !m.page) this.facts($("#pop"));
   }
 
   private head() {
@@ -202,8 +206,8 @@ export class View {
       if (cat) {
         const stack = folded ? list.flatMap((c) => m.participants(c.id)).slice(0, 5) : [];
         s += `<button class="cat" data-k="c:${esc(id)}" data-cat="${esc(id)}" role="treeitem" aria-expanded="${!folded}">
-        <span class="chev">${icon("chevron-right", 14)}</span><span class="cut">${esc(cat.name)}</span>
-        ${stack.length ? `<span class="stack">${stack.map((p) => avatar(p)).join("")}</span>` : ""}</button>`;
+        ${tile(cat)}<span class="cut">${esc(cat.name)}</span>
+        ${stack.length ? `<span class="stack">${stack.map((p) => avatar(p)).join("")}</span>` : ""}<span class="chev">${icon("chevron-right", 14)}</span></button>`;
       }
       if (folded) continue;
       for (const c of list) {
@@ -212,8 +216,8 @@ export class View {
           n = ps.length;
         const route = m.settings.routes.find((r) => r.id === c.route_id && r.id !== m.settings.default_route_id);
         s += `<div class="group" data-drop="${ch}"><button class="ch${m.me.channel_id === c.id ? " mine" : ""}" data-k="h:${ch}" data-ch="${ch}" role="treeitem">
-          ${icon(channelIcon(c))}<span class="cut">${esc(c.name)}</span>${route ? `<span class="tag cut">${esc(route.name)}</span>` : ""}
-          <span class="cnt num${n >= c.max_users ? " full" : ""}">${n ? n + "/" + c.max_users : ""}</span></button>`;
+          ${channelTile(c)}<span class="cut">${esc(c.name)}</span>${route ? `<span class="tag cut">${esc(route.name)}</span>` : ""}
+          ${n >= c.max_users ? '<span class="cnt">已满</span>' : ""}</button>`;
         for (const p of ps) {
           const marks =
             (this.audio.get(p.id).hush ? icon("volume-x", 14) : "") +
@@ -284,32 +288,33 @@ export class View {
       .join("");
   }
 
-  private info(c: Channel, ps: Member[], preview = false) {
+  private info(c: Channel, ps: Member[]) {
     const m = this.m;
     const facts = [
       ["成员", ps.length + " / " + c.max_users],
       ["码率", `${m.bitrate(c)} kbps`],
       ["线路", m.routeFor(c)?.name ?? "—"],
     ];
-    if (c.desc) facts.push(["说明", c.desc]);
-    if (preview) {
-      const n = ps.filter((p) => !records(c, p.id)).length;
-      facts.push(["声轨", !c.voice_trail.on ? "关" : n ? `开，${n} 名成员除外` : "开"]);
-    }
     return `<dl class="info sm">${facts.map(([k, v]) => `<dt>${k}</dt><dd class="num">${esc(v)}</dd>`).join("")}</dl>`;
   }
 
+  /** The channel's own card, from its name in the bar. */
   facts(el: HTMLElement) {
     const m = this.m,
       c = m.selected!,
       ps = m.participants(c.id),
-      member = can(m.user, "member");
+      member = can(m.user, "member"),
+      change = member && m.joined;
     html(
       el,
-      `<div class="pop-t cut">${esc(c.name)}</div>${this.info(c, ps)}
-      <div class="recs">${line("记录声轨", member ? toggle("trail", c.voice_trail.on, "记录声轨") : c.voice_trail.on ? "开" : "关")}
+      card(
+        c,
+        `<span class="cut">${esc(c.name)}</span>`,
+        esc(c.desc),
+        `${this.info(c, ps)}
+      <div class="recs">${line("记录声轨", change ? toggle("trail", c.voice_trail.on, "记录声轨") : c.voice_trail.on ? "开" : "关")}
       ${ps
-        .filter((p) => member || p.id === m.user.id)
+        .filter((p) => m.joined && (member || p.id === m.user.id))
         .map(
           (
             p,
@@ -317,6 +322,9 @@ export class View {
         ${avatar(p)}<span class="cut">${esc(p.name)}</span><span class="tick">${records(c, p.id) ? icon("check", 15) : ""}</span></button>`,
         )
         .join("")}</div>`,
+        member,
+        channelTile(c),
+      ),
     );
   }
 
@@ -329,40 +337,41 @@ export class View {
       room.innerHTML = '<div class="strip" data-app-drag></div>';
       return;
     }
-    const ps = m.participants(c.id);
-    const layout = c.id + (m.joined ? ":in" : ":preview"),
+    const ps = m.participants(c.id),
+      shut = c.locked && !m.joined;
+    const layout = c.id + (m.joined ? ":in" : shut ? ":shut" : ":out"),
       changed = this.layout !== layout;
     if (changed) {
       this.layout = layout;
       this.lastLog = "";
       room.innerHTML =
         `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
-        <span class="chi" style="color:var(--ink-2)"></span><b class="cut"></b>${callStatus}
-        <button class="facts num" id="facts" aria-label="频道信息" hidden></button>${m.joined ? '<span class="held only-phone"></span>' : ""}</div>` +
-        (m.joined
-          ? `<div id="tracks" class="nobar"><div class="col"></div></div>
+        <button class="title" id="facts" aria-label="频道信息"></button>${callStatus}${m.joined ? '<span class="held only-phone"></span>' : ""}</div>
+        <div id="tracks" class="nobar"><div class="col"></div></div>
         <div id="split" role="separator" aria-orientation="horizontal" aria-label="声轨与聊天的分界" tabindex="0"></div>
-        <div id="log" class="nobar"><div class="col"></div></div>
-        <div class="compose col row">${composer}<button id="talk" class="talk" type="button"></button></div>`
-          : `<div id="log" class="nobar"><div class="col preview"></div></div>`);
+        <div id="log" class="nobar"><div class="col">${shut ? `<span class="shut">${icon("lock", 22)}</span>` : ""}</div></div>` +
+        (m.joined
+          ? `<div class="compose col row">${composer}<button id="talk" class="talk" type="button"></button></div>`
+          : '<form id="enter" class="compose col"></form>');
     }
-    html($(".chi"), icon(channelIcon(c), 18));
-    $(".bar b").textContent = c.name;
+    html($("#facts"), `${channelTile(c)}<b class="cut">${esc(c.name)}</b>`);
     if (!m.joined) {
+      // Looked at from a call elsewhere, or not let in yet: who is there, what is said, the way in.
       const full = ps.length >= c.max_users;
+      html($("#tracks .col"), this.rows(c, ps, true));
+      $("#tracks").hidden = $("#split").hidden = !ps.length;
       html(
-        $(".preview"),
-        this.rows(c, ps, true) +
-          this.info(c, ps, true) +
-          `<form id="enter"><button class="solid" ${full ? "disabled" : ""}>${full ? "已满" : "加入"}</button></form>`,
+        $("#enter"),
+        `<button class="solid"${full ? " disabled" : ""}>${full ? "已满" : m.room && m.media !== "other" ? "移到这里" : "加入"}</button>`,
       );
+      if (changed) {
+        setSplit();
+        this.resized.disconnect();
+        this.resized.observe($("#log"));
+      }
+      this.messages(changed);
       return;
     }
-    $("#facts").hidden = false;
-    html(
-      $("#facts"),
-      `<span class="cut">${esc(m.routeFor(c)?.name ?? "—")}</span><span>${m.bitrate(c)} kbps</span><span>${ps.length}/${c.max_users}</span>`,
-    );
     html(
       $("#tracks .col"),
       `<div class="scale num" ${ps.some((p) => records(c, p.id)) ? "" : "hidden"}><span id="ago"></span><span>现在</span></div>` +
@@ -418,15 +427,15 @@ export class View {
 
   messages(bottom = false) {
     const m = this.m;
-    if (m.page || !m.joined) return;
     const log = $("#log");
+    if (m.page || !log || (m.selected?.locked && !m.joined)) return;
     // A name or a face changed is changed in what was said too.
     const next = [m.view, m.logs.length, m.logs[0]?.id, m.logs.at(-1)?.id, ...m.members.map((p) => p.name + p.avatar)].join("\n");
     if (this.lastLog !== next) {
       bottom ||= this.low;
       this.lastLog = next;
       html($(".col", log), conversation(m));
-      this.compose.draw();
+      if (m.joined) this.compose.draw();
     }
     if (bottom) {
       this.low = true;

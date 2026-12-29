@@ -378,9 +378,9 @@ export class AudioEngine {
     return navigator.mediaDevices.getUserMedia({ audio: this.constraints(requireProcessing) });
   }
 
-  async connect(ticket: Ticket, id: string, prepared?: MicRequest) {
-    // A manual unmute can precede the ticket response during restoration.
-    prepared ??= this.prepared;
+  async connect(ticket: Ticket, id: string) {
+    // A manual unmute can precede the ticket response.
+    const prepared = this.prepared;
     this.prepared = undefined;
     const closing = this.stop();
     if (this.mic) this.prepared = prepared;

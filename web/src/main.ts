@@ -332,7 +332,12 @@ $("#app").onclick = (e) => {
     else m.folded.add(d.cat);
     view.draw();
   }
-  if (d.ch) look(d.ch);
+  if (d.ch) {
+    look(d.ch);
+    // Straight in, its microphone off; a call going on is left only when asked.
+    if (!m.room && m.participants(d.ch).length < m.channel(d.ch)!.max_users) void voice.join(d.ch);
+    return;
+  }
   if (d.who) panels.member(b, m.member(d.who)!);
 };
 $("#app").onchange = (e) => {

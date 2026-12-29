@@ -61,6 +61,7 @@ export interface Channel {
   max_users: number;
   bitrate_kbps: number;
   desc: string;
+  avatar?: string;
   route_id: string;
   locked: boolean;
   afk: boolean;
@@ -196,6 +197,7 @@ export const api = {
   rename: (name: string) => request<{ user: User }>("internal/me.update", { name }),
   avatar: (image?: Blob) => picture<{ user: User }>("me.avatar", image),
   face: (image?: Blob) => picture<{ face: string }>("face", image),
+  channelFace: (id: string, image?: Blob) => picture<Channel>(`channels/${encodeURIComponent(id)}/avatar`, image),
   logout: () => request("internal/session.logout", {}),
   guilds: () => request<{ data: { id: string; name: string }[] }>("guild.list", {}),
   channels: (guild_id: string) => request<{ data: Channel[] }>("channel.list", { guild_id }),

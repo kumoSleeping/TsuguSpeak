@@ -90,7 +90,7 @@ export class Panels {
   }
 
   password(c: Channel, wrong: boolean) {
-    const at = $("#enter");
+    const at = $("#enter button");
     if (!at) return;
     if (!$("#pw")) {
       dismiss();
@@ -123,7 +123,7 @@ export class Panels {
     let menu =
       voice && m.media !== "other" ? (here ? row("leave", "log-out", "离开") : row("join", "log-in", "加入")) : "";
     if (member) {
-      menu += row("name", "pencil", "改名") + row("create", "message-square-plus", "新建频道");
+      menu += row("name", "pencil", "改名") + row("face", "image-plus", "换头像") + row("create", "message-square-plus", "新建频道");
       if (voice) menu += row("edit", "settings", "频道设置");
     }
     if (c.id !== "hall" && admin) {
@@ -150,6 +150,9 @@ export class Panels {
           break;
         case "name":
           this.rename(at, c);
+          break;
+        case "face":
+          this.tile(at, at, c);
           break;
         case "create":
           this.editor(at, 3, voice ? c.parent_id : c.id);
@@ -203,7 +206,7 @@ export class Panels {
     this.naming(
       $(".cut", at),
       c.name,
-      c.type === 3 ? "频道名" : "分类名",
+      c.type === 3 ? "频道名" : "群组名",
       (name) => void this.api.update(c.id, { name }).catch(this.actions.fail),
       () => this.view.tree(),
     );
@@ -228,7 +231,7 @@ export class Panels {
   add(at: HTMLElement) {
     const d = pop(
       at,
-      row("create", "message-square-plus", "新建频道") + row("group", "folder-plus", "新建分类"),
+      row("create", "message-square-plus", "新建频道") + row("group", "folder-plus", "新建群组"),
       "menu",
     );
     if (!d) return;
@@ -245,11 +248,11 @@ export class Panels {
       voice = type === 3,
       admin = can(m.user, "admin");
     let kbps = c?.bitrate_kbps ?? 48;
-    const name = voice ? "频道名" : "分类名";
+    const name = voice ? "频道名" : "群组名";
     let fields = line("名字", field("title", name, c?.name, 'maxlength="64" required'));
     if (voice) {
       fields +=
-        line("分类", chooser("category", "分类")) + line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
+        line("群组", chooser("category", "群组")) + line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
       if (admin)
         fields +=
           line("上限", field("max", "上限", c?.max_users ?? 12, 'type="number" min="1" required')) +
@@ -347,12 +350,13 @@ export class Panels {
   }
 
   facts(at: HTMLElement) {
-    const d = pop(at, "", "pad");
+    const d = pop(at, "", "card");
     if (!d) return;
     this.view.facts(d);
     const c = this.m.view;
     d.onclick = (e) => {
       const b = target(e);
+      if (b?.id === "face") return this.tile(at, b, this.m.channel(c)!);
       if (!b || this.m.me.channel_id !== c) return;
       const id = b.dataset.rec;
       if (!id && !b.dataset.sw) return;
@@ -448,6 +452,16 @@ export class Panels {
     );
   }
 
+  private tile(at: HTMLElement, key: HTMLElement, c: Channel) {
+    this.picture(at, key, c.avatar, true, (image) =>
+      this.api.channelFace(c.id, image).then((next) => {
+        const now = this.m.channel(c.id);
+        if (now) Object.assign(now, { avatar: undefined }, next);
+        this.view.draw();
+      }),
+    );
+  }
+
   /** A message's menu, as Ir's: 引用, 复制, and 撤回 for one's own or an admin. */
   message(at: HTMLElement, xy: MouseEvent) {
     const m = this.m,
@@ -457,7 +471,7 @@ export class Panels {
     const mine = item.user_id === m.user.id || can(m.user, "admin");
     const menu = pop(
       at,
-      row("quote", "reply", "引用") +
+      (m.joined ? row("quote", "reply", "引用") : "") +
         (item.text ? row("copy", "copy", "复制") : "") +
         (mine ? row("withdraw", "undo-2", "撤回") : ""),
       "menu",

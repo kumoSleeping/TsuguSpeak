@@ -190,6 +190,46 @@ svg.i {
   opacity: 0.3;
 }
 
+/* A channel's or a group's face. */
+.tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 29%;
+  background: oklch(0.925 0.045 var(--h));
+  color: oklch(0.43 0.1 var(--h));
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  flex: none;
+}
+[data-theme="dark"] .tile {
+  background: oklch(0.33 0.055 var(--h));
+  color: oklch(0.88 0.07 var(--h));
+}
+.tile img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.tile .mark {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-2);
+}
+.tile .mark svg {
+  stroke-width: 2.6;
+}
 .face {
   --lv: 0;
   position: relative;
@@ -305,14 +345,20 @@ svg.i {
 .cat {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
-  height: 32px;
-  padding: 0 10px 0 8px;
-  margin-top: 12px;
-  border-radius: 9px;
+  height: 34px;
+  padding: 0 8px;
+  margin-top: 14px;
+  border-radius: 10px;
   color: var(--ink-2);
   font-size: 13px;
+  font-weight: 500;
+}
+.cat .tile {
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
 }
 .cat:first-child {
   margin-top: 0;
@@ -321,8 +367,19 @@ svg.i {
   color: var(--ink);
 }
 .cat .chev {
-  transition: transform var(--dur) var(--ease);
+  margin-left: auto;
+  transition:
+    transform var(--dur) var(--ease),
+    opacity var(--fade);
   color: var(--ink-3);
+}
+.stack + .chev {
+  margin-left: 0;
+}
+@media (hover: hover) {
+  .cat[aria-expanded="true"]:not(:hover, :focus-visible) .chev {
+    opacity: 0;
+  }
 }
 .cat[aria-expanded="true"] .chev {
   transform: rotate(90deg);
@@ -354,10 +411,15 @@ svg.i {
   border-radius: 9px;
 }
 .ch {
-  gap: 8px;
-  height: 32px;
-  padding: 0 10px 0 9px;
+  gap: 10px;
+  height: 42px;
+  padding: 0 10px 0 8px;
+  border-radius: 12px;
   font-size: 15px;
+}
+.ch .tile {
+  width: 30px;
+  height: 30px;
 }
 .ch::before,
 .who::before {
@@ -374,22 +436,13 @@ svg.i {
   background: var(--picked);
   box-shadow: var(--picked-shadow);
 }
-.ch .i {
-  color: var(--ink-3);
-}
 .ch.mine .cut {
   font-weight: 600;
-}
-.ch.mine .i {
-  color: var(--ink);
 }
 .ch .cnt {
   margin-left: auto;
   color: var(--ink-4);
   font-size: 11.5px;
-}
-.ch .full {
-  color: var(--ink-2);
 }
 .tag {
   padding: 0 5px;
@@ -402,14 +455,15 @@ svg.i {
 }
 .who {
   gap: 8px;
-  height: 30px;
-  padding: 0 10px 0 35px;
+  height: 32px;
+  padding: 0 10px 0 20px;
   color: var(--ink-2);
+  font-size: 14px;
   touch-action: pan-y;
 }
 .who .face {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
 .who.me {
   color: var(--ink);
@@ -578,24 +632,32 @@ svg.i {
   background: var(--picked);
   box-shadow: var(--picked-shadow);
 }
-.facts {
+/* The channel's face and name: its card opens from them. */
+.title {
   display: flex;
   align-items: center;
-  gap: 14px;
-  height: 30px;
-  margin-left: auto;
-  padding: 0 10px;
-  border-radius: 9px;
-  color: var(--ink-3);
-  font-size: 12px;
-  white-space: nowrap;
-  flex: none;
+  gap: 9px;
+  min-width: 0;
+  height: 36px;
+  margin-left: -8px;
+  padding: 0 11px 0 6px;
+  border-radius: 11px;
 }
-.facts:hover,
-.facts[aria-expanded="true"] {
+.title:hover,
+.title[aria-expanded="true"] {
   background: var(--picked);
   box-shadow: var(--picked-shadow);
-  color: var(--ink-2);
+}
+.title .tile {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+}
+/* No room for both: the name stays. */
+@media (max-width: 680px) {
+  .bar:has(#call-status:not([hidden])) .title .tile {
+    display: none;
+  }
 }
 .back {
   display: none;
@@ -730,15 +792,29 @@ svg.i {
   padding-bottom: 16px;
 }
 .ev {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
   align-self: center;
   margin: 9px 0;
   color: var(--ink-3);
   font-size: 13px;
-  line-height: 18px;
+  line-height: 20px;
 }
-.ev em {
-  font-style: normal;
+.author {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--ink-2);
+}
+.author:enabled:hover {
+  color: var(--ink);
+}
+.author .face {
+  width: 18px;
+  height: 18px;
 }
 .when-mark {
   align-self: center;
@@ -752,17 +828,17 @@ svg.i {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin-top: 14px;
-  padding-right: 40px;
+  margin-top: 16px;
+  padding-right: 44px;
 }
 .run.own {
   flex-direction: row-reverse;
-  padding: 0 0 0 40px;
+  padding: 0 0 0 44px;
 }
 .sender,
 .sender .face {
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   flex: none;
   border-radius: 50%;
 }
@@ -781,9 +857,9 @@ svg.i {
   gap: 6px;
   max-width: 100%;
   padding: 0 2px;
-  color: var(--ink-3);
-  font-size: 11.5px;
-  line-height: 16px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 17px;
 }
 .own .by {
   flex-direction: row-reverse;
@@ -1098,15 +1174,16 @@ button.quote:hover {
   background: var(--picked);
   box-shadow: var(--picked-in);
 }
-#enter {
-  margin-top: 26px;
-  align-self: flex-start;
-}
 #enter .solid {
-  height: 40px;
-  min-width: 112px;
-  text-align: center;
-  border-radius: 20px;
+  display: block;
+  height: 44px;
+  min-width: 148px;
+  margin: 0 auto;
+  border-radius: 22px;
+}
+.shut {
+  margin: auto;
+  color: var(--ink-4);
 }
 [hidden] {
   display: none !important;
@@ -1212,11 +1289,6 @@ button.quote:hover {
 .pop.wide {
   width: 336px;
 }
-.pop-t {
-  padding: 0 2px;
-  font-size: 15px;
-  font-weight: 600;
-}
 .item {
   display: flex;
   align-items: center;
@@ -1299,9 +1371,26 @@ button.quote:hover {
   background: var(--float);
   box-shadow: 0 1px 3px var(--edge);
 }
-.card-f .face {
+.card-f .face,
+.card-f .tile {
   width: 56px;
   height: 56px;
+}
+.card-f .tile {
+  font-size: 25px;
+}
+.card-f .tile .mark {
+  width: 20px;
+  height: 20px;
+  background: var(--float);
+}
+.card-f .tile .mark svg {
+  width: 13px;
+  height: 13px;
+}
+.card-f:has(.tile),
+.card-f:has(.tile) .fk {
+  border-radius: 29%;
 }
 .fk {
   position: relative;
@@ -2267,9 +2356,6 @@ button.quote:hover {
   .bar b {
     margin-left: 2px;
   }
-  .bar .chi {
-    display: none;
-  }
   #call-status {
     margin-left: 6px;
   }
@@ -2280,15 +2366,9 @@ button.quote:hover {
   .back {
     display: grid;
   }
-  .facts {
-    gap: 10px;
-    padding: 0 8px;
-  }
-  .facts span:not(:last-child) {
-    display: none;
-  }
   .held {
     display: flex;
+    margin-left: auto;
   }
   .col {
     padding: 0 20px 0 14px;
@@ -2514,10 +2594,13 @@ button.quote:hover {
 
 .pop .info {
   margin-top: 10px;
-  padding: 0 2px;
+  padding: 0 8px;
+}
+.card-s:empty {
+  display: none;
 }
 .recs {
-  margin: 10px -6px -6px;
+  margin: 10px 0 -6px;
 }
 .recs .ln {
   padding: 0 10px 0 8px;
@@ -2571,13 +2654,6 @@ button.quote:hover {
   min-height: 28px;
 }
 
-#log .preview {
-  justify-content: flex-start;
-  padding-top: 14px;
-}
-#log .preview .tr {
-  flex: none;
-}
 .ev,
 .info dd {
   overflow-wrap: anywhere;
@@ -2598,12 +2674,6 @@ button.quote:hover {
   align-items: center;
   gap: 2px;
 }
-.bar .facts {
-  min-width: 0;
-}
-.bar .facts span:first-child {
-  max-width: 140px;
-}
 .bar b {
   flex-shrink: 1;
 }
@@ -2622,22 +2692,10 @@ button.quote:hover {
   margin-left: auto;
   width: auto;
 }
-.bar .facts:not([hidden]) ~ .update-key {
-  margin-left: 0;
-}
 
 /* What is counted keeps its room: a number changing moves nothing. */
-.facts,
 .rtt {
   font-variant-numeric: tabular-nums;
-}
-.facts span:nth-child(2) {
-  width: 8ch;
-  text-align: right;
-}
-.facts span:last-child {
-  width: 6ch;
-  text-align: right;
 }
 #tracks .rtt {
   width: 55px;
@@ -2649,9 +2707,6 @@ button.quote:hover {
 @media (min-width: 520px) and (max-width: 860px) and (aspect-ratio>4/5), (min-width: 768px) and (max-width: 860px) {
   #app {
     grid-template-columns: clamp(256px, 100vw - 300px, 288px) minmax(0, 1fr);
-  }
-  .bar .facts span:first-child {
-    display: none;
   }
   .tr:not(.plain) {
     grid-template-columns: 36px 90px minmax(0, 1fr);
@@ -2730,16 +2785,8 @@ button.quote:hover {
   }
 }
 @media (max-width: 360px), (min-width: 520px) and (max-width: 680px) and (aspect-ratio>4/5) {
-  #call-status .i,
-  .bar .facts span:not(:last-child),
-  .bar .chi {
+  #call-status .i {
     display: none;
-  }
-  .bar .facts {
-    padding: 0 4px;
-  }
-  .bar .facts span:last-child {
-    width: 5ch;
   }
   .bar {
     gap: 2px;
@@ -2796,13 +2843,9 @@ button.quote:hover {
   }
 }
 @media (max-width: 860px) {
-  /* What to press comes before the count: the room's name keeps a place. */
-  [data-desktop] #call-status:not([hidden]) ~ .facts,
+  /* The room's name keeps a place beside what to press. */
   [data-desktop] #call-status .i {
     display: none;
-  }
-  [data-desktop] #call-status:not([hidden]) ~ .held {
-    margin-left: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {
