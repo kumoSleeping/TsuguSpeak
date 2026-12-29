@@ -86,7 +86,7 @@ type Way = { sink: string; gain: GainNode; element?: HTMLAudioElement; ready: Pr
 
 /** Plays them: the pack's where it has one, else those made here. */
 export class Cues {
-  volume = 50;
+  volume = 65;
   private files: Record<string, string> = {};
   private made = new Map<string, Promise<AudioBuffer>>();
   private way?: Way;
