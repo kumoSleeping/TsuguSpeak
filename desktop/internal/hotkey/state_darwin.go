@@ -48,34 +48,47 @@ func probeSolo(acc string) soloProbe {
 	}
 	var down func(int32, uint16) bool
 	purego.RegisterFunc(&down, fn)
-	var tapCount func() uint32
+	var pointerCount func() uint32
 	if cfn, err := purego.Dlsym(lib, "CGEventSourceCounterForEventType"); err == nil {
 		var counter func(int32, uint32) uint32
 		purego.RegisterFunc(&counter, cfn)
-		// Count key-down (10), mouse clicks (1, 3, 25), and scroll wheel (22) on session state 0.
-		tapCount = func() uint32 {
-			return counter(0, 10) + counter(0, 1) + counter(0, 3) + counter(0, 25) + counter(0, 22)
+		// Mouse clicks (1, 3, 25) and scroll wheel (22) have no auto-repeat, so counters catch <24ms taps;
+		// keyboard uses KeyState snapshot below so OS auto-repeat on held keys like W never blocks a tap.
+		pointerCount = func() uint32 {
+			return counter(0, 1) + counter(0, 3) + counter(0, 25) + counter(0, 22)
 		}
 	}
-	others := []uint16{59, 62, 56, 60, 55, 54} // Ctrl, Shift, Command
-	if acc == "LAlt" {
-		others = append(others, 61)
-	} else if acc == "RAlt" {
-		others = append(others, 58)
+	isTarget := func(k uint16) bool {
+		return k == target[0] || (target[1] != 0 && k == target[1])
+	}
+	var baseKeys [2]uint64
+	var basePointer uint32
+	snapshotKeys := func() [2]uint64 {
+		var bm [2]uint64
+		for k := uint16(0); k < 128; k++ {
+			if !isTarget(k) && down(0, k) {
+				bm[k/64] |= 1 << (k % 64)
+			}
+		}
+		return bm
 	}
 	return soloProbe{
 		pressed: func() bool {
 			return down(0, target[0]) || (target[1] != 0 && down(0, target[1]))
 		},
-		otherMod: func() bool {
-			for _, k := range others {
-				if down(0, k) {
-					return true
-				}
+		markDown: func() {
+			baseKeys = snapshotKeys()
+			if pointerCount != nil {
+				basePointer = pointerCount()
 			}
-			return false
 		},
-		tapCount: tapCount,
-		release:  func() { purego.Dlclose(lib) },
+		hadChord: func() bool {
+			cur := snapshotKeys()
+			if (cur[0]&^baseKeys[0]) != 0 || (cur[1]&^baseKeys[1]) != 0 {
+				return true
+			}
+			return pointerCount != nil && pointerCount() != basePointer
+		},
+		release: func() { purego.Dlclose(lib) },
 	}
 }

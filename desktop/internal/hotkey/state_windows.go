@@ -66,22 +66,35 @@ func probeSolo(acc string) soloProbe {
 		// VK_MENU is set whenever either Alt key is down; lock keys are toggles, not chords.
 		return vk == 0x12 || vk == 0x14 || vk == 0x90 || vk == 0x91
 	}
+	// Snapshot keys and mouse buttons already held when Alt goes down (e.g. W or LMB in a game).
+	var base [256]bool
 	return soloProbe{
 		pressed: func() bool {
 			return down(target[0]) || (target[1] != 0 && down(target[1]))
 		},
-		otherMod: func() bool {
+		markDown: func() {
+			clear(base[:])
 			for _, k := range others {
-				if down(k) {
-					return true
-				}
+				base[k] = down(k)
 			}
-			// Scan mouse buttons (0x01..0x06) and all keys (0x08..0xFE) except target/locks.
 			for vk := uint16(0x01); vk <= 0xfe; vk++ {
 				if vk == 0x07 || skip(vk) {
 					continue
 				}
-				if down(vk) {
+				base[vk] = down(vk)
+			}
+		},
+		hadChord: func() bool {
+			for _, k := range others {
+				if down(k) && !base[k] {
+					return true
+				}
+			}
+			for vk := uint16(0x01); vk <= 0xfe; vk++ {
+				if vk == 0x07 || skip(vk) {
+					continue
+				}
+				if down(vk) && !base[vk] {
 					return true
 				}
 			}

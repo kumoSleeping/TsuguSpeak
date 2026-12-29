@@ -41,8 +41,8 @@ type binding struct {
 
 type soloProbe struct {
 	pressed  func() bool
-	otherMod func() bool
-	tapCount func() uint32
+	markDown func()
+	hadChord func() bool
 	release  func()
 }
 
@@ -190,7 +190,6 @@ func (s *shortcuts) startSolo(b *binding, probe soloProbe) {
 		defer ticker.Stop()
 		var wasDown, chorded bool
 		var downAt time.Time
-		var downCount uint32
 		for {
 			select {
 			case <-stop:
@@ -201,9 +200,9 @@ func (s *shortcuts) startSolo(b *binding, probe soloProbe) {
 			if isDown && !wasDown {
 				wasDown = true
 				downAt = time.Now()
-				chorded = probe.otherMod != nil && probe.otherMod()
-				if probe.tapCount != nil {
-					downCount = probe.tapCount()
+				chorded = false
+				if probe.markDown != nil {
+					probe.markDown()
 				}
 				if b.action == Down {
 					s.runOnMain(func() {
@@ -214,17 +213,13 @@ func (s *shortcuts) startSolo(b *binding, probe soloProbe) {
 					})
 				}
 			} else if isDown && wasDown {
-				if b.action == Toggle && !chorded {
-					if (probe.otherMod != nil && probe.otherMod()) || (probe.tapCount != nil && probe.tapCount() != downCount) {
-						chorded = true
-					}
+				if b.action == Toggle && !chorded && probe.hadChord != nil && probe.hadChord() {
+					chorded = true
 				}
 			} else if !isDown && wasDown {
 				wasDown = false
-				if b.action == Toggle && !chorded {
-					if (probe.otherMod != nil && probe.otherMod()) || (probe.tapCount != nil && probe.tapCount() != downCount) {
-						chorded = true
-					}
+				if b.action == Toggle && !chorded && probe.hadChord != nil && probe.hadChord() {
+					chorded = true
 				}
 				if b.action == Down {
 					s.runOnMain(func() {

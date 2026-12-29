@@ -97,24 +97,14 @@ func probeSolo(acc string) soloProbe {
 		release()
 		return soloProbe{}
 	}
-	syms := []uintptr{0xffe3, 0xffe4, 0xffe1, 0xffe2, 0xffeb, 0xffec}
-	if acc == "LAlt" {
-		syms = append(syms, 0xffea)
-	} else if acc == "RAlt" {
-		syms = append(syms, 0xffe9)
-	}
-	var others []uint8
-	for _, s := range syms {
-		if k := lookup(s); k != 0 {
-			others = append(others, k)
-		}
-	}
 	var rootFn func(uintptr) uintptr
 	var pointerFn func(uintptr, uintptr, *uintptr, *uintptr, *int32, *int32, *int32, *int32, *uint32) int32
 	purego.RegisterLibFunc(&rootFn, lib, "XDefaultRootWindow")
 	purego.RegisterLibFunc(&pointerFn, lib, "XQueryPointer")
 	root := rootFn(display)
-	var keys [32]byte
+
+	var keys, baseKeys [32]byte
+	var baseBtn uint32
 	var retRoot, retChild uintptr
 	var rx, ry, wx, wy int32
 	var btnMask uint32
@@ -124,18 +114,21 @@ func probeSolo(acc string) soloProbe {
 		pressed: func() bool {
 			return query(display, &keys) != 0 && (down(target[0]) || down(target[1]))
 		},
-		otherMod: func() bool {
-			for _, k := range others {
-				if down(k) {
-					return true
-				}
+		markDown: func() {
+			baseKeys = keys
+			baseBtn = 0
+			if root != 0 && pointerFn(display, root, &retRoot, &retChild, &rx, &ry, &wx, &wy, &btnMask) != 0 {
+				baseBtn = btnMask & 0x1f00
 			}
+		},
+		hadChord: func() bool {
 			for byteIdx, v := range keys {
-				if v == 0 {
+				fresh := v &^ baseKeys[byteIdx]
+				if fresh == 0 {
 					continue
 				}
 				for bit := range uint8(8) {
-					if v&(1<<bit) == 0 {
+					if fresh&(1<<bit) == 0 {
 						continue
 					}
 					if !isTarget(uint8(byteIdx)*8 + bit) {
@@ -144,8 +137,8 @@ func probeSolo(acc string) soloProbe {
 				}
 			}
 			if root != 0 && pointerFn(display, root, &retRoot, &retChild, &rx, &ry, &wx, &wy, &btnMask) != 0 {
-				// Button1Mask..Button5Mask (0x1f00); ignore Lock/Mod bits.
-				if btnMask&0x1f00 != 0 {
+				// Button1Mask..Button5Mask (0x1f00); ignore Lock/Mod bits and buttons already held.
+				if ((btnMask & 0x1f00) &^ baseBtn) != 0 {
 					return true
 				}
 			}

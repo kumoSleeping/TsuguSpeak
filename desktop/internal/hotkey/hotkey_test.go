@@ -136,8 +136,8 @@ func TestSoloOptionHoldAndClear(t *testing.T) {
 
 func TestSoloOptionToggleTapVsChord(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var down, other atomic.Bool
-		var count atomic.Uint32
+		var down, chorded atomic.Bool
+		var preHeld atomic.Bool
 		var sent []Action
 		s := &shortcuts{
 			registry: fakeRegistry{},
@@ -145,9 +145,13 @@ func TestSoloOptionToggleTapVsChord(t *testing.T) {
 			run:      func(fn func()) { fn() },
 			solo: func(acc string) soloProbe {
 				return soloProbe{
-					pressed:  down.Load,
-					otherMod: other.Load,
-					tapCount: count.Load,
+					pressed: down.Load,
+					markDown: func() {
+						chorded.Store(false)
+					},
+					hadChord: func() bool {
+						return chorded.Load()
+					},
 				}
 			},
 		}
@@ -166,23 +170,26 @@ func TestSoloOptionToggleTapVsChord(t *testing.T) {
 		if !slices.Equal(sent, []Action{Toggle}) {
 			t.Fatalf("clean tap should toggle, got %v", sent)
 		}
-		// Option + regular key must NOT toggle.
+		// Pressing Option while W/mouse is already held (chorded stays false) must still Toggle.
+		preHeld.Store(true)
 		down.Store(true)
-		time.Sleep(30 * time.Millisecond)
-		synctest.Wait()
-		count.Add(1)
-		time.Sleep(30 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
 		synctest.Wait()
 		down.Store(false)
 		time.Sleep(30 * time.Millisecond)
 		synctest.Wait()
-		// Option + another modifier must NOT toggle.
+		preHeld.Store(false)
+		if !slices.Equal(sent, []Action{Toggle, Toggle}) {
+			t.Fatalf("tap while another key was already held should toggle, got %v", sent)
+		}
+		// Pressing a new key/button/wheel after Option went down must NOT toggle.
 		down.Store(true)
-		other.Store(true)
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		chorded.Store(true)
 		time.Sleep(30 * time.Millisecond)
 		synctest.Wait()
 		down.Store(false)
-		other.Store(false)
 		time.Sleep(30 * time.Millisecond)
 		synctest.Wait()
 		// Holding longer than 800ms must NOT toggle.
@@ -192,7 +199,7 @@ func TestSoloOptionToggleTapVsChord(t *testing.T) {
 		down.Store(false)
 		time.Sleep(30 * time.Millisecond)
 		synctest.Wait()
-		if !slices.Equal(sent, []Action{Toggle}) {
+		if !slices.Equal(sent, []Action{Toggle, Toggle}) {
 			t.Fatalf("chord or long hold must not toggle, got %v", sent)
 		}
 	})
