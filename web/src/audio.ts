@@ -10,6 +10,103 @@ import type { Expander, MicGain, TxAudio, TxMeter } from "./tx-audio";
 export type { MicTestMode, MicTestState } from "./mic-test";
 
 const txGainKey = "tsuguspeak.txgain.v2";
+const mobileSpeakerKey = "tsuguspeak.mobile.speaker";
+
+export type AndroidRouteMode = "media" | "call_speaker" | "call_earpiece" | "call_headset" | "call_auto";
+export type AndroidRouteInfo = {
+  mode: AndroidRouteMode;
+  label: string;
+  earpiece: boolean;
+  headset: boolean;
+};
+export type MobileSpeakerMode = "media" | "call";
+
+type TsuguAndroidBridge = {
+  getAudioRouteJson?: () => string;
+  setAudioRoute?: (mode: string) => void;
+};
+
+function androidBridge(): TsuguAndroidBridge | undefined {
+  return (window as Window & { TsuguAndroid?: TsuguAndroidBridge }).TsuguAndroid;
+}
+
+function isMacPlatform() {
+  return /\bMac/i.test(navigator.platform || navigator.userAgent);
+}
+
+function isMobilePlatform() {
+  if (androidBridge()) return true;
+  if ((window as Window & { _wails?: { desktop?: boolean } })._wails?.desktop) return false;
+  return (
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+function parseAndroidRoute(raw: unknown): AndroidRouteInfo | undefined {
+  try {
+    const obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!obj || typeof obj !== "object") return undefined;
+    const rec = obj as Record<string, unknown>;
+    const mode = rec.mode;
+    if (
+      mode !== "media" &&
+      mode !== "call_speaker" &&
+      mode !== "call_earpiece" &&
+      mode !== "call_headset" &&
+      mode !== "call_auto"
+    )
+      return undefined;
+    return {
+      mode,
+      label: typeof rec.label === "string" ? rec.label : mode === "media" ? "扬声器" : "通话自动",
+      earpiece: Boolean(rec.earpiece),
+      headset: Boolean(rec.headset),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function readMobileSpeakerMode(): MobileSpeakerMode {
+  const native = parseAndroidRoute(androidBridge()?.getAudioRouteJson?.());
+  if (native) return native.mode === "media" ? "media" : "call";
+  try {
+    return localStorage.getItem(mobileSpeakerKey) === "call" ? "call" : "media";
+  } catch {
+    return "media";
+  }
+}
+
+function saveMobileSpeakerMode(mode: MobileSpeakerMode) {
+  try {
+    localStorage.setItem(mobileSpeakerKey, mode);
+  } catch {}
+}
+
+// LiveKit injects public Google/Twilio STUN URLs by default; strip them so Mainland China links
+// never stall on blackholed STUN probes while keeping any custom STUN or TURN relays intact.
+const blockedPublicStun = /^stun:(?:[\w-]+\.)*(?:google|twilio)\.com(?::|$)/i;
+const patchedEngines = new WeakSet<object>();
+function stripBlockedPublicStun(room: CoreRoom) {
+  const engine = (room as unknown as { engine?: { makeRTCConfiguration?: (res?: unknown) => RTCConfiguration } })
+    .engine;
+  const proto = engine && Object.getPrototypeOf(engine);
+  if (!proto || typeof proto.makeRTCConfiguration !== "function" || patchedEngines.has(proto)) return;
+  const orig = proto.makeRTCConfiguration as (this: unknown, res?: unknown) => RTCConfiguration;
+  proto.makeRTCConfiguration = function (res?: unknown) {
+    const cfg = orig.call(this, res);
+    if (Array.isArray(cfg?.iceServers)) {
+      cfg.iceServers = cfg.iceServers.flatMap((entry) => {
+        const raw = Array.isArray(entry.urls) ? entry.urls : typeof entry.urls === "string" ? [entry.urls] : [];
+        const urls = raw.filter((u) => !blockedPublicStun.test(u));
+        return urls.length ? [{ ...entry, urls }] : [];
+      });
+    }
+    return cfg;
+  };
+  patchedEngines.add(proto);
+}
 function readAutoGain(device: string) {
   try {
     const raw = JSON.parse(localStorage.getItem(txGainKey) ?? "{}");
@@ -173,6 +270,16 @@ export class AudioEngine {
   private sinkQueue = Promise.resolve();
   preferredDevice = "";
   preferredOutput = "";
+  mobileSpeakerMode: MobileSpeakerMode = readMobileSpeakerMode();
+  private preloaded = false;
+  private icePrimed = false;
+  private mutedRelease = false;
+  get isMobile() {
+    return isMobilePlatform();
+  }
+  get mobileMediaSpeaker() {
+    return this.isMobile && this.mobileSpeakerMode === "media";
+  }
   get device() {
     return this.activeDevice;
   }
@@ -205,6 +312,59 @@ export class AudioEngine {
   ) {
     navigator.mediaDevices?.addEventListener("devicechange", () => void this.devicesChanged());
     if (navigator.mediaDevices) queueMicrotask(() => void this.devicesChanged());
+    window.addEventListener("tsugu:android-route", (ev) => {
+      const info = parseAndroidRoute((ev as CustomEvent).detail);
+      if (info) this.applyMobileSpeakerMode(info.mode === "media" ? "media" : "call");
+    });
+  }
+
+  preload() {
+    if (this.preloaded) return;
+    this.preloaded = true;
+    void loadLiveKit().catch(() => {});
+    if (typeof AudioWorkletNode !== "undefined") void import("./tx-audio").catch(() => {});
+  }
+
+  androidAudioRoute(): AndroidRouteInfo | undefined {
+    return parseAndroidRoute(androidBridge()?.getAudioRouteJson?.());
+  }
+
+  setAndroidAudioRoute(mode: AndroidRouteMode | string) {
+    androidBridge()?.setAudioRoute?.(mode);
+    const next: MobileSpeakerMode = mode === "media" ? "media" : "call";
+    saveMobileSpeakerMode(next);
+    this.applyMobileSpeakerMode(next);
+  }
+
+  setMobileSpeakerMode(mode: MobileSpeakerMode) {
+    saveMobileSpeakerMode(mode);
+    const bridge = androidBridge();
+    if (bridge?.setAudioRoute) {
+      const cur = this.androidAudioRoute();
+      if (mode === "media" && cur?.mode !== "media") bridge.setAudioRoute("media");
+      else if (mode === "call" && (!cur || cur.mode === "media")) bridge.setAudioRoute("call_auto");
+    }
+    this.applyMobileSpeakerMode(mode);
+  }
+
+  private applyMobileSpeakerMode(mode: MobileSpeakerMode) {
+    if (this.mobileSpeakerMode === mode) return;
+    this.mobileSpeakerMode = mode;
+    if (!this.isMobile || !this.input) return;
+    if (!this.mic) {
+      if (mode === "media" && this.input.raw.readyState === "live") {
+        this.mutedRelease = true;
+        this.input.raw.onended = null;
+        this.input.raw.stop();
+        this.emitMicState();
+      }
+      return;
+    }
+    if (this.input.raw.readyState === "live") {
+      this.input.raw.onended = null;
+      this.input.raw.stop();
+    }
+    void this.replaceMic();
   }
 
   get testing() {
@@ -411,13 +571,77 @@ export class AudioEngine {
 
   private constraints(requireProcessing = false): MediaTrackConstraints {
     const flag = (value: boolean) => (requireProcessing ? { exact: value } : value);
+    // On Android WebView/Chrome, echoCancellation: true forces AudioManagerAndroid into
+    // MODE_IN_COMMUNICATION. Keep it off in mobile media-speaker mode so output stays on stereo media.
+    const echo = this.mobileMediaSpeaker ? false : this.echo;
     return {
       deviceId: this.device ? { exact: this.device } : undefined,
       sampleRate: 48000,
       channelCount: 1,
-      echoCancellation: flag(this.echo),
+      echoCancellation: flag(echo),
       noiseSuppression: flag(this.ns && !this.useModel),
       autoGainControl: flag(false),
+    };
+  }
+
+  // On macOS WKWebView, joining muted without prior capture restricts WebRTC host candidate
+  // enumeration to the default route (utun 198.18.0.1 under TUN), blackholing TUN-bypassed UDP.
+  // Briefly opening a disabled track when permission is already granted unlocks physical interfaces.
+  private async primeNetworkInterfaces(): Promise<(() => void) | undefined> {
+    if (
+      !isMacPlatform() ||
+      this.icePrimed ||
+      this.mic ||
+      this.input ||
+      this.prepared ||
+      this.acquiring ||
+      !navigator.mediaDevices?.getUserMedia ||
+      !navigator.permissions?.query
+    )
+      return undefined;
+    let permTimer = 0;
+    try {
+      const perm = await Promise.race([
+        navigator.permissions.query({ name: "microphone" }),
+        new Promise<undefined>((resolve) => {
+          permTimer = window.setTimeout(resolve, 100);
+        }),
+      ]);
+      if (perm?.state !== "granted") return undefined;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(permTimer);
+    }
+    if (this.mic || this.input || this.prepared || this.acquiring) return undefined;
+    let released = false;
+    let capTimer = 0;
+    const capture = navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        this.icePrimed = true;
+        for (const t of stream.getTracks()) {
+          t.enabled = false;
+          if (released) t.stop();
+        }
+        return released ? undefined : stream;
+      })
+      .catch(() => undefined);
+    const stream = await Promise.race([
+      capture,
+      new Promise<undefined>((resolve) => {
+        capTimer = window.setTimeout(resolve, 250);
+      }),
+    ]);
+    clearTimeout(capTimer);
+    if (!stream) {
+      released = true;
+      return undefined;
+    }
+    return () => {
+      if (released) return;
+      released = true;
+      for (const t of stream.getTracks()) t.stop();
     };
   }
 
@@ -448,6 +672,7 @@ export class AudioEngine {
       const room = (this.room = new CoreRoom({
         publishDefaults: { audioPreset: { maxBitrate: this.kbps * 1000 }, ...opus },
       }));
+      stripBlockedPublicStun(room);
       room.localParticipant.on("localSenderCreated", (sender, track) => {
         if (this.room === room && this.input?.track === track.mediaStreamTrack) this.input.sender = sender;
       });
@@ -502,7 +727,13 @@ export class AudioEngine {
       // A microphone kept from the last call goes into the join itself.
       if (this.mic && this.prepared?.device !== undefined) await this.openMic(true);
       if (this.room !== room) return;
-      await room.connect(ticket.livekit_url, ticket.token);
+      const releasePrime = await this.primeNetworkInterfaces();
+      try {
+        if (this.room !== room) return;
+        await room.connect(ticket.livekit_url, ticket.token);
+      } finally {
+        releasePrime?.();
+      }
       if (this.room !== room) return;
       this.ready = true;
       this.player.open(this.ctx, this.sink);
@@ -539,7 +770,7 @@ export class AudioEngine {
     this.stopMonitor = undefined;
     this.events.network();
     this.playback(false);
-    this.deferredMic = this.restartMic = this.loading = this.ready = false;
+    this.deferredMic = this.restartMic = this.loading = this.ready = this.mutedRelease = false;
     this.release();
     this.emitMicState();
     for (const id of this.remotes.keys()) this.remove(id);
@@ -599,18 +830,25 @@ export class AudioEngine {
         t.bufferTargetMs = null;
         continue;
       }
+      const received = t.packets?.received ?? 0;
+      const lost = t.packets?.lost ?? 0;
+      // WebRTC inbound-rtp jitter freezes at its last reading when DTX stops incoming packets.
+      const jitter = received > 0 ? t.jitter : null;
       const activeConcealed = t.audio && t.audio.silent !== null ? Math.max(0, t.audio.concealed - t.audio.silent) : 0;
+      // Ignore sub-frame Opus DTX talkspurt-end tails; react to real audible PLC bursts.
+      const audibleGlitch =
+        activeConcealed >= 960 && (lost > 0 || (jitter !== null && jitter >= 12) || activeConcealed >= 1920);
       const cur = peer.bufferTargetMs ?? 0;
       let need = 0;
-      if (t.jitter !== null && t.jitter >= 22) need = Math.max(need, Math.ceil((t.jitter * 2.2) / 20) * 20);
-      if (activeConcealed > 0) need = Math.max(need, (cur || 60) + 20);
+      if (jitter !== null && jitter >= 22) need = Math.max(need, Math.ceil((jitter * 2.2) / 20) * 20);
+      if (audibleGlitch) need = Math.max(need, (cur || 60) + 20);
       if (need > 0) {
         peer.calmTicks = 0;
         const next = Math.min(180, Math.max(60, need));
         if (next > cur) this.applyBufferTarget(peer, next);
-      } else if (cur > 0 && (t.jitter === null || t.jitter < 20) && activeConcealed === 0) {
+      } else if (cur > 0 && (jitter === null || jitter < 20) && !audibleGlitch) {
         peer.calmTicks = (peer.calmTicks ?? 0) + 1;
-        if (peer.calmTicks >= 5) {
+        if (peer.calmTicks >= 3) {
           peer.calmTicks = 0;
           this.applyBufferTarget(peer, cur - 20 >= 60 ? cur - 20 : 0);
         }
@@ -867,15 +1105,27 @@ export class AudioEngine {
       const input = this.input,
         effect = input.effects;
       const active = this.mic && allowed && !this.testing;
+      const stopRawIfMobileMedia = () => {
+        if (!this.mic && this.mobileMediaSpeaker && this.input === input && input.raw.readyState === "live") {
+          this.mutedRelease = true;
+          input.raw.onended = null;
+          input.raw.stop();
+          this.emitMicState();
+        }
+      };
       if (!effect) {
         input.raw.enabled = active;
+        if (!active) stopRawIfMobileMedia();
       } else if (active) {
         input.raw.enabled = input.track.enabled = true;
         void effect.tx.setMuted(false);
       } else {
         // Keep capture running for the short fade. A new unmute cancels this acknowledgement.
         void effect.tx.setMuted(true).then((done) => {
-          if (done && this.input === input && input.effects === effect) input.raw.enabled = input.track.enabled = false;
+          if (done && this.input === input && input.effects === effect) {
+            input.raw.enabled = input.track.enabled = false;
+            stopRawIfMobileMedia();
+          }
         });
       }
     } else if (allowed && this.mic && !this.loading) void this.openMic();
@@ -901,10 +1151,13 @@ export class AudioEngine {
     const capture = this.capture;
     this.loading = true;
     const device = this.device;
+    const reopenedFromEnded = input.raw.readyState === "ended";
+    const chimeOnOpen = reopenedFromEnded && this.mutedRelease;
+    this.mutedRelease = false;
     let next: Input | undefined;
     let raw: MediaStreamTrack | undefined;
     try {
-      const processingOnly = input.device === device && input.raw.readyState === "live";
+      const processingOnly = input.device === device && !reopenedFromEnded;
       if (processingOnly) {
         if (await this.configure(input.raw)) return this.syncMic();
         if (this.input !== input || this.restartMic) return;
@@ -935,9 +1188,18 @@ export class AudioEngine {
       this.adopt(next);
       this.dispose(input);
       this.syncMic();
+      if (chimeOnOpen && this.mic && next.local) {
+        const opened = next;
+        window.setTimeout(() => {
+          if (this.mic && this.input === opened && opened.local) this.cue("mic_on");
+        }, 120);
+      }
     } catch (err) {
       if (this.input !== input) return;
-      if (this.device === device) this.activeDevice = input.device;
+      if (this.device === device) {
+        this.preferredDevice = this.activeDevice = input.device;
+        void this.devicesChanged();
+      }
       if (input.raw.readyState === "ended") this.failed();
       this.warn(micError(err));
     } finally {

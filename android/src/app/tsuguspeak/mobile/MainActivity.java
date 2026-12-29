@@ -9,11 +9,12 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
-import android.media.AudioManager;
 import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +22,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
@@ -41,12 +43,18 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final int RECORD = 1, NOTIFY = 2, BLUETOOTH = 3;
+    private static final String PREF_AUDIO_ROUTE = "audio_route_mode";
     private final ExecutorService probes = Executors.newSingleThreadExecutor();
     private final ArrayList<String> recent = new ArrayList<>();
     private SharedPreferences prefs;
@@ -78,7 +86,8 @@ public final class MainActivity extends Activity {
         error = findViewById(R.id.error);
         output = findViewById(R.id.output);
         browser = findViewById(R.id.browser);
-        route = new CallAudio(getSystemService(AudioManager.class), output::setText);
+        route = new CallAudio(getSystemService(AudioManager.class), this::onRouteLabel);
+        route.choose(CallAudio.fromModeKey(prefs.getString(PREF_AUDIO_ROUTE, "media")));
         pictures = new Pictures(this);
         setupBrowser();
         connect.setOnClickListener(view -> {
@@ -101,6 +110,82 @@ public final class MainActivity extends Activity {
         }
         showPicker("");
         if (!recent.isEmpty()) connect(recent.get(0));
+    }
+
+    private void onRouteLabel(String text) {
+        if (joined) {
+            output.setText(text);
+            applyVolumeStream();
+        }
+        notifyWebAudioRoute();
+    }
+
+    private void applyVolumeStream() {
+        setVolumeControlStream(joined && !route.isMedia()
+                ? AudioManager.STREAM_VOICE_CALL
+                : AudioManager.USE_DEFAULT_STREAM_TYPE);
+    }
+
+    private void selectAudioRoute(int kind) {
+        prefs.edit().putString(PREF_AUDIO_ROUTE, CallAudio.modeKey(kind)).apply();
+        route.choose(kind);
+        applyVolumeStream();
+        if (joined) {
+            output.setText(route.activeLabel());
+            if (!route.isMedia() && !prefs.getBoolean("bluetoothAsked", false) && needsBluetooth()) {
+                requestBluetooth();
+            }
+        }
+        notifyWebAudioRoute();
+    }
+
+    private String audioRouteJson() {
+        JSONObject json = new JSONObject();
+        try {
+            json.put("mode", CallAudio.modeKey(route.choice()));
+            json.put("label", route.activeLabel());
+            json.put("earpiece", route.available(CallAudio.EARPIECE));
+            json.put("headset", route.available(CallAudio.HEADSET));
+        } catch (JSONException ignored) {}
+        return json.toString();
+    }
+
+    private void notifyWebAudioRoute() {
+        if (!atServer()) return;
+        browser.evaluateJavascript("window.dispatchEvent(new CustomEvent('tsugu:android-route',{detail:" +
+                audioRouteJson() + "}))", null);
+    }
+
+    private final class Bridge {
+        @JavascriptInterface
+        public String getAudioRouteJson() {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return atServer() ? audioRouteJson() : "{}";
+            }
+            AtomicReference<String> out = new AtomicReference<>("{}");
+            CountDownLatch latch = new CountDownLatch(1);
+            runOnUiThread(() -> {
+                try {
+                    if (atServer() && !isFinishing() && !isDestroyed()) out.set(audioRouteJson());
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(400, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return out.get();
+        }
+
+        @JavascriptInterface
+        public void setAudioRoute(String mode) {
+            runOnUiThread(() -> {
+                if (!atServer() || isFinishing() || isDestroyed()) return;
+                selectAudioRoute(CallAudio.fromModeKey(mode));
+            });
+        }
     }
 
     private int dp(int size) {
@@ -189,6 +274,24 @@ public final class MainActivity extends Activity {
         } else probe(target);
     }
 
+    private void openTarget(int id, String target) {
+        if (id != attempt || isFinishing() || isDestroyed()) return;
+        resetPage();
+        origin = target;
+        navigating = true;
+        if (browser == null) {
+            browser = new WebView(this);
+            ((LinearLayout) room).addView(browser, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            setupBrowser();
+        }
+        room.setVisibility(View.VISIBLE);
+        browser.loadUrl(target + "/");
+        browser.postDelayed(() -> {
+            if (loading && id == attempt) loadFailed();
+        }, 30000);
+    }
+
     private void probe(String target) {
         int id = ++attempt;
         loading = true;
@@ -197,6 +300,10 @@ public final class MainActivity extends Activity {
         address.setEnabled(false);
         connect.setText("取消");
         error.setText("");
+        if (recent.contains(target)) {
+            openTarget(id, target);
+            return;
+        }
         probes.execute(() -> {
             String message;
             try {
@@ -211,20 +318,7 @@ public final class MainActivity extends Activity {
                     showPicker(problem);
                     return;
                 }
-                resetPage();
-                origin = target;
-                navigating = true;
-                if (browser == null) {
-                    browser = new WebView(this);
-                    ((LinearLayout) room).addView(browser, new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-                    setupBrowser();
-                }
-                room.setVisibility(View.VISIBLE);
-                browser.loadUrl(target + "/");
-                browser.postDelayed(() -> {
-                    if (loading && id == attempt) loadFailed();
-                }, 30000);
+                openTarget(id, target);
             });
         });
     }
@@ -249,7 +343,7 @@ public final class MainActivity extends Activity {
         return browser != null && origin != null && browser.getUrl() != null && Server.matches(origin, Uri.parse(browser.getUrl()));
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     private void setupBrowser() {
         WebSettings settings = browser.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -260,6 +354,7 @@ public final class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         CookieManager.getInstance().setAcceptThirdPartyCookies(browser, false);
         browser.setBackgroundColor(getColor(R.color.paper));
+        browser.addJavascriptInterface(new Bridge(), "TsuguAndroid");
         browser.setDownloadListener((url, agent, disposition, mime, length) -> {
             if (atServer() && Server.matches(origin, Uri.parse(url))) pictures.save(url);
         });
@@ -295,6 +390,7 @@ public final class MainActivity extends Activity {
         @Override public void onPageFinished(WebView view, String url) {
             if (view != browser || !atServer() || !Server.matches(origin, Uri.parse(url))) return;
             observeCall();
+            notifyWebAudioRoute();
             if (!loading) return;
             recent.remove(origin);
             recent.add(0, origin);
@@ -327,7 +423,7 @@ public final class MainActivity extends Activity {
             }
             if (hasMic()) {
                 request.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-                route.schedule();
+                route.scheduleEnforce();
                 return;
             }
             audioRequest = request;
@@ -365,7 +461,7 @@ public final class MainActivity extends Activity {
         if (hasMic() && atServer() && Server.matches(origin, req.getOrigin())) {
             req.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE});
             if (joined && resumed) keepCall();
-            route.schedule();
+            route.scheduleEnforce();
         } else {
             req.deny();
             toast("麦克风未授权，仍可收听");
@@ -428,7 +524,8 @@ public final class MainActivity extends Activity {
         browser.setRendererPriorityPolicy(on ? WebView.RENDERER_PRIORITY_IMPORTANT :
                 WebView.RENDERER_PRIORITY_BOUND, !on);
         if (on) {
-            setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
+            applyVolumeStream();
+            output.setText(route.activeLabel());
             if (resumed) keepCall();
         } else {
             browser.removeCallbacks(offerNotifications);
@@ -438,6 +535,7 @@ public final class MainActivity extends Activity {
             setVolumeControlStream(AudioManager.USE_DEFAULT_STREAM_TYPE);
             output.setText("刷新");
         }
+        notifyWebAudioRoute();
     }
 
     private void keepCall() {
@@ -453,7 +551,8 @@ public final class MainActivity extends Activity {
         }
         route.start();
         route.schedule();
-        if (!prefs.getBoolean("bluetoothAsked", false) && needsBluetooth()) requestBluetooth();
+        applyVolumeStream();
+        if (!route.isMedia() && !prefs.getBoolean("bluetoothAsked", false) && needsBluetooth()) requestBluetooth();
         browser.removeCallbacks(offerNotifications);
         browser.postDelayed(offerNotifications, 1800);
     }
@@ -492,16 +591,17 @@ public final class MainActivity extends Activity {
 
     private void showRoutes() {
         PopupMenu menu = new PopupMenu(this, output);
-        for (int kind : new int[] {CallAudio.AUTO, CallAudio.SPEAKER, CallAudio.EARPIECE, CallAudio.HEADSET}) {
+        int order = 0;
+        for (int kind : new int[] {CallAudio.MEDIA, CallAudio.SPEAKER, CallAudio.EARPIECE, CallAudio.HEADSET, CallAudio.AUTO}) {
             if (route.available(kind)) {
                 String prefix = route.choice() == kind ? "✓  " : "";
-                menu.getMenu().add(0, 100 + kind, kind, prefix + CallAudio.name(kind));
+                menu.getMenu().add(0, 100 + kind, order++, prefix + CallAudio.name(kind));
             }
         }
-        if (needsBluetooth()) menu.getMenu().add(0, 200, 4, "允许蓝牙耳机");
+        if (needsBluetooth()) menu.getMenu().add(0, 200, order, "允许蓝牙耳机");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 200) requestBluetooth();
-            else route.choose(item.getItemId() - 100);
+            else selectAudioRoute(item.getItemId() - 100);
             return true;
         });
         menu.show();

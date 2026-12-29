@@ -2673,15 +2673,15 @@ a.act {
 .sw:disabled {
   opacity: 0.4;
 }
-/* The microphone drawn as a track, with the line a voice has to pass: taken anywhere, up or down. */
+/* The microphone drawn as a track, with the line a voice has to pass: taken anywhere on desktop, or by its right grip on touch. */
 .scope {
   position: relative;
-  height: 64px;
+  height: 72px;
   margin: 2px 8px 4px;
   outline-offset: 4px;
   border-radius: 4px;
   cursor: ns-resize;
-  touch-action: none;
+  touch-action: pan-y;
 }
 .scope canvas {
   display: block;
@@ -2698,27 +2698,44 @@ a.act {
   margin-top: -0.75px;
   border-radius: 1px;
   background: var(--ink-2);
+  pointer-events: none;
   transition: opacity var(--fade) var(--ease);
+}
+.scope i::before {
+  content: "";
+  position: absolute;
+  right: -6px;
+  top: -14.25px;
+  width: 48px;
+  height: 30px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ns-resize;
 }
 .scope i::after {
   content: "";
   position: absolute;
-  right: -5px;
-  top: -5.25px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
+  right: -2px;
+  top: -6.25px;
+  width: 20px;
+  height: 14px;
+  border-radius: 999px;
   background: oklch(1 0 0);
   box-shadow:
-    0 0 0 0.5px oklch(0 0 0/0.14),
-    0 1px 4px oklch(0 0 0/0.22);
+    0 0 0 0.5px oklch(0 0 0/0.16),
+    0 1px 4px oklch(0 0 0/0.24);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ns-resize;
 }
-/* By itself it moves with the room's noise: thinner, no handle, until it is taken. */
+/* By itself it moves with the room's noise: thinner, no handle on mouse until hovered, always grabbable on touch. */
 .scope.auto:not(:hover, .on) i {
   background: var(--ink-4);
 }
-.scope.auto:not(:hover, .on) i::after {
-  opacity: 0;
+@media (hover: hover) and (pointer: fine) {
+  .scope.auto:not(:hover, .on) i::after {
+    opacity: 0;
+  }
 }
 .scope.off i {
   opacity: 0;
@@ -2773,7 +2790,10 @@ a.act {
 .meter-note.err {
   color: var(--err);
 }
-/* One's own voice heard back: its keys on the line, how far it is under them. */
+/* One's own voice heard back: its keys on the meter header, how far it is under them. */
+.meter-head {
+  min-height: 32px;
+}
 .test {
   display: flex;
   align-items: center;
@@ -2787,11 +2807,30 @@ a.act {
   width: 28px;
   height: 28px;
 }
-.test .key > i {
-  width: 10px;
-  height: 10px;
+.test .key > i,
+.test-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--err);
+  flex: none;
+}
+.test-pill {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  gap: 6px;
+}
+.tracks-empty {
+  padding: 44px 16px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 13.5px;
 }
 .played {
   display: block;
@@ -3714,16 +3753,32 @@ code.ver {
     height: 40px;
   }
   #tree {
-    padding: 2px 10px 96px;
+    padding: 4px 12px 96px;
+  }
+  #tree .group {
+    margin-bottom: 4px;
+    border-radius: 14px;
+  }
+  #tree .group:has(.who) {
+    padding-bottom: 4px;
+    background: color-mix(in oklch, var(--fill) 52%, transparent);
+  }
+  #tree .group:has(.ch.mine) {
+    background: color-mix(in oklch, var(--run) 8%, var(--fill));
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--run) 24%, transparent);
+  }
+  #app:not(.in) #tree .ch.sel:not(:hover)::before {
+    background: none;
+    box-shadow: none;
   }
   .cat {
     height: 40px;
   }
   .ch {
-    height: 44px;
+    height: 46px;
   }
   .who {
-    height: 40px;
+    height: 38px;
     padding-left: 36px;
   }
   .who .face {
@@ -3737,7 +3792,7 @@ code.ver {
     bottom: var(--dock-b);
     height: 52px;
     padding: 0 6px 0 4px;
-    border-radius: 20px;
+    border-radius: 26px;
     background: var(--float);
     box-shadow: var(--shadow-float);
   }
@@ -3763,9 +3818,134 @@ code.ver {
   .back {
     display: grid;
   }
+  .bar-audio {
+    margin-left: auto;
+  }
   .held {
     display: flex;
     margin-left: auto;
+  }
+  .bar-audio + .held,
+  .bar:has(.bar-audio) .update-key {
+    margin-left: 0;
+  }
+  .phone-call-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 3px 8px 3px 14px;
+    border-bottom: 1px solid color-mix(in oklch, var(--run) 20%, var(--edge));
+    background: color-mix(in oklch, var(--run) 9%, var(--paper));
+    flex: none;
+  }
+  .pcb-jump {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+  }
+  .pcb-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--run);
+    box-shadow: 0 0 0 2.5px color-mix(in oklch, var(--run) 22%, transparent);
+    flex: none;
+  }
+  .pcb-dot.other {
+    background: var(--ink-3);
+    box-shadow: none;
+  }
+  .pcb-title {
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .pcb-title b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .pcb-keys {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .pcb-keys .key {
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+  }
+  #room[data-phone-mode="voice"] #tracks {
+    display: block !important;
+    flex: 1;
+    height: auto;
+    max-height: none;
+    min-height: 0;
+  }
+  #room[data-phone-mode="voice"] #split,
+  #room[data-phone-mode="voice"] #log,
+  #room[data-phone-mode="voice"] #say {
+    display: none !important;
+  }
+  #room[data-phone-mode="voice"] #voice-dock {
+    display: flex;
+  }
+  #room[data-phone-mode="chat"] #tracks,
+  #room[data-phone-mode="chat"] #split,
+  #room[data-phone-mode="chat"] #voice-dock {
+    display: none !important;
+  }
+  #room[data-phone-mode="chat"] #log {
+    display: block !important;
+    flex: 1;
+  }
+  .mode-key {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    align-self: flex-end;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: var(--picked);
+    box-shadow: var(--shadow-rest);
+    color: var(--ink);
+  }
+  .mode-key:active {
+    transform: scale(0.94);
+  }
+  .mode-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--run);
+    box-shadow: 0 0 0 2px var(--paper);
+  }
+  .voice-dock {
+    flex: 1;
+    min-width: 0;
+    height: 52px;
+    align-self: flex-end;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 16px;
+    border-radius: 26px;
+    background: var(--picked);
+    box-shadow: var(--shadow-rest);
+    color: var(--ink-2);
+    font-size: 14.5px;
+    font-weight: 500;
+  }
+  .voice-dock:active {
+    transform: scale(0.985);
   }
   .col {
     padding: 0 20px 0 14px;
@@ -4194,11 +4374,138 @@ code.ver {
   #side-split {
     display: none;
   }
-  .pop:not(.menu, #list) {
+  .pop:not(.menu, #list, .sound-sheet) {
     left: 12px !important;
     right: 12px;
     width: auto;
     max-width: none;
+  }
+  .sheet-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 79;
+    background: oklch(0 0 0 / 0.16);
+    transition: opacity var(--dur-2) var(--ease-out);
+  }
+  [data-theme="dark"] .sheet-scrim {
+    background: oklch(0 0 0 / 0.36);
+  }
+  @starting-style {
+    .sheet-scrim {
+      opacity: 0;
+    }
+  }
+  .sheet-scrim[data-closed] {
+    opacity: 0;
+    pointer-events: none;
+    transition-duration: var(--dur-1);
+  }
+  .pop.sound-sheet {
+    left: 0 !important;
+    right: 0 !important;
+    top: auto !important;
+    bottom: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: var(--sheet-max, min(86dvh, 560px)) !important;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+    transition:
+      transform var(--dur-2) var(--ease-out),
+      max-height var(--dur-2) var(--ease-out),
+      opacity var(--dur-2) var(--ease-out);
+  }
+  .pop.sound-sheet.expanded {
+    --sheet-max: 92dvh;
+  }
+  .pop.sound-sheet.dragging {
+    transition: none !important;
+  }
+  @starting-style {
+    .pop.sound-sheet {
+      opacity: 1;
+      transform: translateY(100%);
+    }
+  }
+  .pop.sound-sheet[data-closed] {
+    opacity: 0;
+    transform: translateY(36px);
+  }
+  .sheet-grip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 18px;
+    padding-top: 4px;
+    touch-action: none;
+    cursor: grab;
+  }
+  .sheet-grip span {
+    width: 36px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--ink-4);
+    opacity: 0.72;
+  }
+  .pop.sound-sheet .glow {
+    display: none;
+  }
+  .pop.sound-sheet .card-b {
+    padding: 2px 12px 10px;
+  }
+  .pop.sound-sheet .card-f {
+    width: 34px;
+    height: 34px;
+    margin: 2px 0 0 4px;
+    box-shadow: none;
+  }
+  .pop.sound-sheet .card-f .face {
+    width: 34px;
+    height: 34px;
+  }
+  .pop.sound-sheet .card-n {
+    margin-top: -34px;
+    min-height: 34px;
+    padding: 0 0 0 46px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pop.sound-sheet .sheet-close {
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+  }
+  .pop.sound-sheet .rule {
+    margin: 4px 8px;
+  }
+  .pop.sound-sheet .ln {
+    min-height: 36px;
+    gap: 8px;
+    font-size: 14px;
+  }
+  .pop.sound-sheet .scope {
+    height: 58px;
+    margin: 2px 8px 3px;
+  }
+  .pop.sound-sheet .seg button {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 13px;
+  }
+  .pop.sound-sheet [data-seg="output-mode"] button {
+    min-width: 0;
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+  .pop.sound-sheet .choose,
+  .pop.sound-sheet .act {
+    height: 30px;
+    font-size: 13.5px;
+  }
+  .route-wrap.only-phone {
+    display: block;
   }
   .item {
     height: 42px;

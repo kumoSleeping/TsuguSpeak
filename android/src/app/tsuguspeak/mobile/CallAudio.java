@@ -11,16 +11,19 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 
-// Keep audio policy local to the call. A headset change returns to automatic routing.
+// Keep audio policy local to the call. Media mode stays on normal stereo output;
+// telephony modes opt into MODE_IN_COMMUNICATION and return to automatic routing on headset changes.
 @SuppressWarnings("deprecation")
 final class CallAudio {
-    static final int AUTO = 0, SPEAKER = 1, EARPIECE = 2, HEADSET = 3;
+    static final int AUTO = 0, SPEAKER = 1, EARPIECE = 2, HEADSET = 3, MEDIA = 4;
     private final AudioManager audio;
     private final Consumer<String> label;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::apply;
-    private int previousMode, selected, lastHeadset = -1;
-    private boolean running, previousSpeaker, previousSco, startedSco;
+    private final Runnable recheck = this::apply;
+    private int previousMode, selected = MEDIA, lastHeadset = -1;
+    private String currentLabel = name(MEDIA);
+    private boolean running, headsetTracked, previousSpeaker, previousSco, startedSco;
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { schedule(); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { schedule(); }
@@ -31,6 +34,19 @@ final class CallAudio {
         this.label = label;
     }
 
+    private void emit(String text) {
+        currentLabel = text;
+        label.accept(text);
+    }
+
+    String activeLabel() {
+        return currentLabel;
+    }
+
+    boolean isMedia() {
+        return selected == MEDIA;
+    }
+
     void start() {
         if (running) return;
         previousMode = audio.getMode();
@@ -38,7 +54,7 @@ final class CallAudio {
             previousSpeaker = audio.isSpeakerphoneOn();
             previousSco = audio.isBluetoothScoOn();
         }
-        selected = AUTO;
+        headsetTracked = false;
         lastHeadset = -1;
         running = true;
         audio.registerAudioDeviceCallback(devices, main);
@@ -48,6 +64,7 @@ final class CallAudio {
     void stop() {
         if (!running) return;
         running = false;
+        headsetTracked = false;
         main.removeCallbacksAndMessages(null);
         audio.unregisterAudioDeviceCallback(devices);
         try {
@@ -70,6 +87,14 @@ final class CallAudio {
         if (!running) return;
         main.removeCallbacks(refresh);
         main.postDelayed(refresh, 250);
+    }
+
+    void scheduleEnforce() {
+        if (!running) return;
+        main.removeCallbacks(refresh);
+        main.removeCallbacks(recheck);
+        main.postDelayed(refresh, 250);
+        main.postDelayed(recheck, 700);
     }
 
     private List<AudioDeviceInfo> outputs() {
@@ -101,7 +126,7 @@ final class CallAudio {
     }
 
     boolean available(int kind) {
-        if (kind == AUTO) return true;
+        if (kind == MEDIA || kind == AUTO) return true;
         List<AudioDeviceInfo> devices = outputs();
         // Before Android 12 the wired route takes precedence over the receiver.
         if (Build.VERSION.SDK_INT < 31 && kind == EARPIECE && find(devices, HEADSET) != null) return false;
@@ -111,31 +136,80 @@ final class CallAudio {
     int choice() { return selected; }
 
     void choose(int kind) {
-        if (!running) return;
+        if (selected != kind) headsetTracked = false;
         selected = kind;
-        apply();
+        currentLabel = name(kind);
+        if (running) apply();
     }
 
     static String name(int kind) {
         switch (kind) {
+            case MEDIA: return "扬声器";
             case HEADSET: return "耳机";
-            case SPEAKER: return "扬声器";
+            case SPEAKER: return "电话外放";
             case EARPIECE: return "听筒";
-            default: return "自动";
+            default: return "通话自动";
+        }
+    }
+
+    static String modeKey(int kind) {
+        switch (kind) {
+            case SPEAKER: return "call_speaker";
+            case EARPIECE: return "call_earpiece";
+            case HEADSET: return "call_headset";
+            case AUTO: return "call_auto";
+            default: return "media";
+        }
+    }
+
+    static int fromModeKey(String key) {
+        if (key == null) return MEDIA;
+        switch (key) {
+            case "call_speaker": return SPEAKER;
+            case "call_earpiece": return EARPIECE;
+            case "call_headset": return HEADSET;
+            case "call_auto":
+            case "call":
+                return AUTO;
+            default: return MEDIA;
         }
     }
 
     private void apply() {
         if (!running) return;
         if (audio.getMode() == AudioManager.MODE_IN_CALL) return;
+        if (selected == MEDIA) {
+            headsetTracked = false;
+            if (Build.VERSION.SDK_INT >= 31) {
+                audio.clearCommunicationDevice();
+            } else {
+                if (startedSco) {
+                    audio.stopBluetoothSco();
+                    startedSco = false;
+                }
+                audio.setBluetoothScoOn(false);
+                audio.setSpeakerphoneOn(false);
+            }
+            if (audio.getMode() == AudioManager.MODE_IN_COMMUNICATION) {
+                audio.setMode(previousMode == AudioManager.MODE_IN_COMMUNICATION
+                        ? AudioManager.MODE_NORMAL : previousMode);
+            }
+            emit(name(MEDIA));
+            return;
+        }
         if (audio.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
             audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
         }
         List<AudioDeviceInfo> all = outputs();
         AudioDeviceInfo headset = find(all, HEADSET);
         int id = headset == null ? -1 : headset.getId();
-        if (id != lastHeadset) selected = AUTO;
-        lastHeadset = id;
+        if (!headsetTracked) {
+            headsetTracked = true;
+            lastHeadset = id;
+        } else if (id != lastHeadset) {
+            selected = AUTO;
+            lastHeadset = id;
+        }
         int target = selected == AUTO ? (headset == null ? SPEAKER : HEADSET) : selected;
         AudioDeviceInfo device = find(all, target);
         if (Build.VERSION.SDK_INT >= 31) {
@@ -157,14 +231,14 @@ final class CallAudio {
             }
             audio.setBluetoothScoOn(sco);
             audio.setSpeakerphoneOn(target == SPEAKER);
-            label.accept(name(audio.isSpeakerphoneOn() ? SPEAKER : target));
+            emit(name(audio.isSpeakerphoneOn() ? SPEAKER : target));
         }
     }
 
     @TargetApi(31)
     private void reportDevice() {
-        if (!running) return;
+        if (!running || selected == MEDIA) return;
         AudioDeviceInfo device = audio.getCommunicationDevice();
-        label.accept(name(device == null ? AUTO : kind(device.getType())));
+        emit(name(device == null ? AUTO : kind(device.getType())));
     }
 }

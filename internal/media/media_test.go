@@ -174,7 +174,7 @@ func TestEmbeddedNodeIPConfig(t *testing.T) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.RTC["node_ip"] != "203.0.113.10" || cfg.RTC["use_external_ip"] != false {
+	if cfg.RTC["node_ip"] != "203.0.113.10" || cfg.RTC["use_external_ip"] != false || !reflect.DeepEqual(cfg.RTC["stun_servers"], []any{}) {
 		t.Fatalf("unexpected rtc config: %#v", cfg.RTC)
 	}
 	bad := &EmbeddedLiveKit{Config: config.Config{Listen: "127.0.0.1:8090", Port: 7880, TCP: 7881, UDP: 7882, NodeIP: "not-an-ip"}}

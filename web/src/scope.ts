@@ -17,8 +17,8 @@ const fmtDb = (db: number) => `${db > 0 ? "+" : ""}${db} dB`.replace("-", "−")
 const modes = ["自动", "手动", "关"];
 
 export const scope = (a: AudioEngine) =>
-  `${line("门限", `<span class="val num" id="gate-db"></span>${segments("gate", "门限", mode(a), modes)}`, "gauge")}
-  <div class="scope" id="scope" role="slider" tabindex="0" aria-label="门限与电平" aria-orientation="vertical" aria-valuemin="${low}" aria-valuemax="${top}"><canvas></canvas><span class="meter-note" id="meter-note" aria-live="polite"></span><i></i></div>
+  `<div class="scope" id="scope" role="slider" tabindex="0" aria-label="门限与电平" aria-orientation="vertical" aria-valuemin="${low}" aria-valuemax="${top}"><canvas></canvas><span class="meter-note" id="meter-note" aria-live="polite"></span><i></i></div>
+  ${line("门限", `<span class="val num" id="gate-db"></span>${segments("gate", "门限", mode(a), modes)}`, "gauge")}
   ${line("自动增益", `<span class="val num auto-db" id="auto-gain-db"></span>${toggle("auto-gain", a.micGain.auto, "自动增益")}`, "audio-lines")}
   ${line("手动增益", `${slider("mic-gain", "手动增益", a.micGain.manualDb + 12, 30)}<span class="val num manual-db" id="mic-gain-db"></span>`, "volume-2")}`;
 const mode = (a: AudioEngine) => (!a.expander.enabled ? 2 : a.expander.auto ? 0 : 1);
@@ -115,6 +115,13 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
   };
   box.onpointerdown = (e) => {
     if (e.button) return;
+    if (e.pointerType === "touch") {
+      const r = box.getBoundingClientRect();
+      const handleY = r.top + (height() / low) * r.height;
+      const onHandle = e.target === handle || handle.contains(e.target as Node);
+      const inGrip = e.clientX >= r.right - 52 && Math.abs(e.clientY - handleY) <= 20;
+      if ((!onHandle && !inGrip) || e.clientX < r.right - 56) return;
+    }
     e.preventDefault();
     box.focus({ preventScroll: true });
     box.setPointerCapture(e.pointerId);

@@ -212,6 +212,7 @@ export class Voice {
     if (snapshot) {
       this.restoredSlot = "";
       this.opened = true;
+      window.setTimeout(() => this.audio.preload(), 60);
     }
     this.lease ??= new CallLease(m.user.id, () => this.passive());
     if (this.joining) return;

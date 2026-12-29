@@ -49,11 +49,11 @@ export class Model {
   // more than the tab itself had. Gone with the tab.
   inside = false;
   save(inside: boolean) {
-    const { data, view, home, page, route, ms, controls, queue, accounts, update } = this;
+    const { data, view, home, page, route, ms, controls, queue, accounts, update, phoneMode } = this;
     if (!data) return;
     const kept = {
       data: { ...data, logs: { [view]: this.logs } },
-      ...{ inside, view, home, page, route, ms, queue, accounts, update },
+      ...{ inside, view, home, page, route, ms, queue, accounts, update, phoneMode },
       controls: { ...controls, temp: false },
       folded: [...this.folded],
       opened: [...this.opened],
@@ -81,6 +81,7 @@ export class Model {
   }
 
   view = "";
+  phoneMode: "voice" | "chat" = "voice";
   // Nothing open: the server itself.
   home = false;
   page = "";
@@ -119,11 +120,7 @@ export class Model {
     };
   }
   get channels() {
-    if (can(this.user, "member")) return this.data.channels;
-    const visible = this.data.channels.filter((c) => c.type === 3 && can(this.user, "see", c.id));
-    return this.data.channels.filter((c) =>
-      c.type === 3 ? visible.includes(c) : visible.some((v) => v.parent_id === c.id),
-    );
+    return this.data.channels.filter((c) => c.type === 3 && (can(this.user, "member") || can(this.user, "see", c.id)));
   }
   channel(id: string) {
     return this.channels.find((c) => c.id === id);

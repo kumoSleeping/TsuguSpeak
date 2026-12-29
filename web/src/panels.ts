@@ -22,8 +22,10 @@ import {
   list,
   loginUrl,
   notice,
+  phone,
   pop,
   pref,
+  reduced,
   segments,
   setTheme,
   slider,
@@ -60,9 +62,23 @@ type Actions = {
 // What is kept on this device of the sound settings.
 const kept = ["device", "output", "ns", "echo", "cues", "cueVolume"] as const;
 
+type MobileAudio = AudioEngine & {
+  mobileSpeakerMode?: "media" | "call";
+  mobileMediaSpeaker?: boolean;
+  setMobileSpeakerMode?: (mode: "media" | "call") => void;
+};
+
+type AndroidBridge = {
+  getAudioRouteJson?: () => string;
+  setAudioRoute?: (mode: string) => void;
+};
+
+const androidBridge = () => (window as Window & { TsuguAndroid?: AndroidBridge }).TsuguAndroid;
+
 export class Panels {
   private redraw: (() => void)[] = [];
   private inputs: MediaDeviceInfo[] = [];
+  private mobileSpeakerMode: "media" | "call" = "media";
 
   constructor(
     private m: Model,
@@ -77,6 +93,13 @@ export class Panels {
       // Two kinds of noise suppression were kept apart once: either of them on is this one on.
       if (saved.rnnoise) audio.ns = true;
       m.ptt = saved.ptt === true;
+      this.mobileSpeakerMode = saved.mobileSpeakerMode === "call" ? "call" : "media";
+      const ma = audio as MobileAudio;
+      ma.mobileSpeakerMode = this.mobileSpeakerMode;
+      ma.mobileMediaSpeaker = this.mobileSpeakerMode === "media";
+      if (saved.mobileSpeakerMode === "media" || saved.mobileSpeakerMode === "call") {
+        ma.setMobileSpeakerMode?.(this.mobileSpeakerMode);
+      }
       const { enabled, auto, thresholdDb } = saved.expander ?? {};
       if (typeof enabled === "boolean" && typeof auto === "boolean" && Number.isFinite(thresholdDb))
         audio.setExpander({ enabled, auto, thresholdDb: Math.max(-60, Math.min(-12, thresholdDb)) });
@@ -91,6 +114,15 @@ export class Panels {
     } catch {}
   }
 
+  private setSpeakerMode(next: "media" | "call") {
+    this.mobileSpeakerMode = next;
+    const ma = this.audio as MobileAudio;
+    ma.mobileSpeakerMode = next;
+    ma.mobileMediaSpeaker = next === "media";
+    ma.setMobileSpeakerMode?.(next);
+    this.keep();
+  }
+
   private keep() {
     const { m, audio } = this;
     const values = {
@@ -99,7 +131,17 @@ export class Panels {
       device: audio.preferredDevice,
       output: audio.preferredOutput,
     };
-    pref("audio", JSON.stringify({ ...values, expander: audio.expander, micGain: audio.micGain, ptt: m.ptt, cueVolV2: true }));
+    pref(
+      "audio",
+      JSON.stringify({
+        ...values,
+        expander: audio.expander,
+        micGain: audio.micGain,
+        ptt: m.ptt,
+        mobileSpeakerMode: this.mobileSpeakerMode,
+        cueVolV2: true,
+      }),
+    );
   }
 
   toggleCues() {
@@ -177,10 +219,10 @@ export class Panels {
           this.tile(at, at, c);
           break;
         case "create":
-          this.editor(at, 3, voice ? c.parent_id : c.id);
+          this.editor(at, 3, "");
           break;
         case "edit":
-          this.editor(at, 3, c.parent_id, c);
+          this.editor(at, 3, c.parent_id || "", c);
           break;
         case "password":
           this.updatePassword(at, c);
@@ -251,18 +293,7 @@ export class Panels {
   }
 
   add(at: HTMLElement) {
-    const d = pop(
-      at,
-      row("create", "message-square-plus", "新建频道") + row("group", "folder-plus", "新建群组"),
-      "menu",
-    );
-    if (!d) return;
-    d.onclick = (e) => {
-      const b = target(e);
-      if (!b) return;
-      dismiss();
-      this.editor(at, b.dataset.a === "group" ? 2 : 3, this.m.selected?.parent_id ?? "");
-    };
+    this.editor(at, 3, "");
   }
 
   private editor(at: HTMLElement, type: 2 | 3, parent: string, c?: Channel) {
@@ -273,8 +304,7 @@ export class Panels {
     const name = voice ? "频道名" : "群组名";
     let fields = line("名字", field("title", name, c?.name, 'maxlength="64" required'));
     if (voice) {
-      fields +=
-        line("群组", chooser("category", "群组")) + line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
+      fields += line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
       if (admin)
         fields +=
           line("上限", field("max", "上限", c?.max_users ?? 12, 'type="number" min="1" required')) +
@@ -282,20 +312,10 @@ export class Panels {
     }
     const el = pop(at, `<form>${fields}${submit(c ? "保存" : "新建")}</form>`, "pad wide")!;
     if (voice) {
-      const groups = [
-        { value: "", label: "无" },
-        ...m.channels.filter((c) => c.type === 2).map((c) => ({ value: c.id, label: c.name })),
-      ];
-      choose(
-        $("[data-choose=category]", el),
-        () => groups,
-        () => parent,
-        (id) => (parent = id),
-      );
       const rate = $("[data-seg=bitrate]", el);
       if (rate) this.segment(rate, (i) => (kbps = bitrates[i]));
     }
-    $("#title").focus();
+    $("#title", el).focus();
     $("form", el).onsubmit = (e) => {
       e.preventDefault();
       const value = (id: string) => $<HTMLInputElement>("#" + id, el).value.trim();
@@ -303,7 +323,7 @@ export class Panels {
         name: value("title"),
         ...(voice
           ? {
-              parent_id: parent,
+              parent_id: c ? parent : "",
               desc: value("desc"),
               ...(admin ? { max_users: +value("max"), bitrate_kbps: kbps } : {}),
             }
@@ -319,7 +339,6 @@ export class Panels {
           if (!el.isConnected) return;
           dismiss();
           if (!m.channel(next.id)) m.data.channels.push(next);
-          m.folded.delete(next.parent_id);
           if (voice) this.actions.look(next.id);
           else this.view.draw();
         })
@@ -549,45 +568,56 @@ export class Panels {
     const a = this.audio,
       m = this.m;
     const looks = [icon("sun", 15), icon("moon", 15), icon("monitor", 15)];
+    const hasAndroid = Boolean(androidBridge()?.getAudioRouteJson || androidBridge()?.setAudioRoute);
     const d = pop(
       at,
-      card(
-        m.user,
-        `<button class="rename" id="rename" aria-label="改名"><span class="cut">${esc(m.user.name)}</span>${icon("pencil-line", 13)}</button>`,
-        "",
-        rule +
-          line("麦克风", chooser("input", "麦克风"), "mic") +
-          line("扬声器", chooser("output", "扬声器"), "speaker") +
-          line("提示音", slider("cue-volume", "提示音音量", a.cueVolume, 100) + toggle("cues", a.cues, "提示音"), "bell") +
-          rule +
-          line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
-          line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
-          `<div class="not-phone">${line("说话", segments("ptt", "说话", Number(m.ptt), ["常开", "按住空格"]), "keyboard")}</div>` +
-          (window.AudioWorkletNode
-            ? rule + scope(a) + line("试麦", '<span class="test" id="test"></span>', "mic") + '<i class="played" id="played"></i>'
-            : "") +
-          rule +
-          line(
-            "主题",
-            segments("theme", "主题", themes.indexOf(theme()), looks, ["浅色", "深色", "跟随系统"]),
-            "sun-moon",
-          ) +
-          line("密码", '<span class="pw-keys"></span>', "lock") +
-          line("登录链接", '<button class="act" type="button" id="issue">签发</button>', "link") +
-          '<div id="issued"></div>' +
-          rule +
-          `<div data-ver-slot>${this.versionHtml()}</div>` +
-          this.downloadHtml() +
-          `<button class="out" id="out">${icon("log-out", 14)}<span data-label>退出登录</span></button>`,
-        true,
-      ),
-      "card wide",
+      `<div class="sheet-grip only-phone" data-sheet-grip aria-hidden="true"><span></span></div>` +
+        card(
+          m.user,
+          `<button class="rename" id="rename" type="button" aria-label="改名"><span class="cut">${esc(m.user.name)}</span>${icon("pencil-line", 13)}</button><button class="key sheet-close only-phone" type="button" data-sheet-close aria-label="关闭" title="关闭">${icon("x", 18)}</button>`,
+          "",
+          `<div class="route-wrap${hasAndroid ? "" : " only-phone"}">${rule}${line("外放模式", '<div id="route-slot"></div>', "volume-2")}</div>` +
+            (window.AudioWorkletNode
+              ? rule +
+                `<div class="ln meter-head"><span class="mk">${icon("mic")}</span><span class="nm">电平</span><span class="test" id="test"></span></div>` +
+                '<i class="played" id="played"></i>' +
+                scope(a)
+              : "") +
+            rule +
+            line("麦克风", chooser("input", "麦克风"), "mic") +
+            `<div class="not-phone">${line("扬声器", chooser("output", "扬声器"), "speaker")}</div>` +
+            line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
+            line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
+            line("提示音", slider("cue-volume", "提示音音量", a.cueVolume, 100) + toggle("cues", a.cues, "提示音"), "bell") +
+            `<div class="not-phone">${line("说话", segments("ptt", "说话", Number(m.ptt), ["常开", "按住空格"]), "keyboard")}</div>` +
+            rule +
+            line(
+              "主题",
+              segments("theme", "主题", themes.indexOf(theme()), looks, ["浅色", "深色", "跟随系统"]),
+              "sun-moon",
+            ) +
+            line("密码", '<span class="pw-keys"></span>', "lock") +
+            line("登录链接", '<button class="act" type="button" id="issue">签发</button>', "link") +
+            '<div id="issued"></div>' +
+            rule +
+            `<div data-ver-slot>${this.versionHtml()}</div>` +
+            this.downloadHtml() +
+            `<button class="out" id="out" type="button">${icon("log-out", 14)}<span data-label>退出登录</span></button>`,
+          true,
+        ),
+      "card wide sound-sheet",
     );
     if (!d) return;
+    if (phone.matches) this.bindSheet(d);
+    this.bindOutputMode(d);
     this.view.tracks.bind();
     d.addEventListener("click", (e) => {
       const b = target(e);
       if (!b) return;
+      if ("sheetClose" in b.dataset) {
+        dismiss();
+        return;
+      }
       if (b.dataset.openPage) {
         this.actions.openPage(b.dataset.openPage);
         return;
@@ -694,6 +724,162 @@ export class Panels {
       .catch(() => {});
   }
 
+  private bindOutputMode(d: HTMLElement) {
+    const slot = d.querySelector<HTMLElement>("#route-slot");
+    if (!slot) return;
+    const render = () => {
+      const bridge = androidBridge();
+      if (bridge?.getAudioRouteJson || bridge?.setAudioRoute) {
+        let route: { mode?: string; earpiece?: boolean; headset?: boolean } = {};
+        try {
+          route = JSON.parse(bridge.getAudioRouteJson?.() || "{}");
+        } catch {}
+        const items: { mode: string; label: string }[] = [
+          { mode: "media", label: "扬声器" },
+          { mode: "call_speaker", label: "电话外放" },
+        ];
+        if (route.earpiece !== false) items.push({ mode: "call_earpiece", label: "听筒" });
+        if (route.headset || route.mode === "call_headset") items.push({ mode: "call_headset", label: "耳机" });
+        const current =
+          route.mode === "call_auto"
+            ? route.headset
+              ? "call_headset"
+              : "call_speaker"
+            : route.mode || (this.mobileSpeakerMode === "call" ? "call_speaker" : "media");
+        const index = Math.max(
+          0,
+          items.findIndex((item) => item.mode === current),
+        );
+        draw(
+          slot,
+          segments(
+            "output-mode",
+            "外放模式",
+            index,
+            items.map((item) => item.label),
+          ),
+        );
+        this.segment($("[data-seg=output-mode]", slot), (i) => {
+          const picked = items[i]?.mode ?? "media";
+          bridge.setAudioRoute?.(picked);
+          this.setSpeakerMode(picked === "media" ? "media" : "call");
+          render();
+        });
+        return;
+      }
+      const index = this.mobileSpeakerMode === "call" ? 1 : 0;
+      draw(slot, segments("output-mode", "外放模式", index, ["扬声器", "电话"]));
+      this.segment($("[data-seg=output-mode]", slot), (i) => {
+        this.setSpeakerMode(i === 1 ? "call" : "media");
+        render();
+      });
+    };
+    render();
+    const onRoute = () => {
+      if (d.isConnected && !d.inert) render();
+    };
+    window.addEventListener("tsugu:android-route", onRoute);
+    d.addEventListener("close", () => window.removeEventListener("tsugu:android-route", onRoute));
+  }
+
+  private bindSheet(d: HTMLElement) {
+    d.style.left = "";
+    d.style.top = "";
+    d.style.maxHeight = "";
+    d.style.transformOrigin = "bottom center";
+    const scrim = document.createElement("div");
+    scrim.className = "sheet-scrim only-phone";
+    scrim.setAttribute("aria-hidden", "true");
+    d.before(scrim);
+    d.addEventListener("close", () => {
+      scrim.dataset.closed = "";
+      window.setTimeout(() => scrim.remove(), reduced() ? 0 : 150);
+    });
+    const grip = d.querySelector<HTMLElement>("[data-sheet-grip]");
+    if (grip) {
+      let startY = 0,
+        dy = 0;
+      grip.onpointerdown = (e) => {
+        if (e.button) return;
+        e.preventDefault();
+        startY = e.clientY;
+        dy = 0;
+        grip.setPointerCapture(e.pointerId);
+        d.classList.add("dragging");
+        grip.onpointermove = (ev) => {
+          dy = ev.clientY - startY;
+          d.style.transform = dy > 0 ? `translateY(${dy}px)` : `translateY(${Math.max(-16, dy * 0.2)}px)`;
+        };
+      };
+      const finish = () => {
+        if (!grip.onpointermove) return;
+        grip.onpointermove = null;
+        d.classList.remove("dragging");
+        d.style.transform = "";
+        if (dy > 56) dismiss();
+        else if (dy < -32) d.classList.add("expanded");
+        else if (dy > 24 && d.classList.contains("expanded")) d.classList.remove("expanded");
+      };
+      grip.onlostpointercapture = finish;
+      grip.onpointercancel = finish;
+    }
+    let touchStartX = 0,
+      touchStartY = 0,
+      touchDy = 0,
+      pulling = false,
+      eligible = false;
+    d.addEventListener(
+      "touchstart",
+      (e) => {
+        const el = e.target as HTMLElement;
+        eligible =
+          d.scrollTop <= 0 &&
+          !el.closest("[data-sheet-grip],input[type=range],.scope i,.seg,.sw");
+        pulling = false;
+        touchDy = 0;
+        if (eligible && e.touches.length === 1) {
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+        }
+      },
+      { passive: true },
+    );
+    d.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!eligible || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - touchStartX,
+          dy = e.touches[0].clientY - touchStartY;
+        if (!pulling) {
+          if (d.scrollTop > 0 || dy < -6 || Math.abs(dx) > Math.abs(dy)) {
+            eligible = false;
+            return;
+          }
+          if (dy > 10) {
+            pulling = true;
+            d.classList.add("dragging");
+          }
+        }
+        if (pulling) {
+          if (e.cancelable) e.preventDefault();
+          touchDy = Math.max(0, dy);
+          d.style.transform = `translateY(${touchDy}px)`;
+        }
+      },
+      { passive: false },
+    );
+    const endTouch = () => {
+      if (!pulling) return;
+      pulling = false;
+      eligible = false;
+      d.classList.remove("dragging");
+      d.style.transform = "";
+      if (touchDy > 56) dismiss();
+    };
+    d.addEventListener("touchend", endTouch, { passive: true });
+    d.addEventListener("touchcancel", endTouch, { passive: true });
+  }
+
   // One's own ways back in: a password under one's name, or a link for another device.
   private account(d: HTMLElement, id: string) {
     const keys = $(".pw-keys", d);
@@ -797,7 +983,7 @@ export class Panels {
           : ready
             ? segments("heard", "回放", modes.indexOf(mode), ["处理后", "原声"]) +
               key("start", icon("rotate-ccw", 14), "重录")
-            : key("start", "<i></i>", "录音"),
+            : `<button class="act test-pill" type="button" data-test="start" aria-label="试麦" title="试麦"><i class="test-dot"></i><span>试麦</span></button>`,
       );
       played.className = "played" + (phase === "recording" ? " rec" : phase === "playing" ? " on" : "");
       played.style.setProperty("--p", String(progress));

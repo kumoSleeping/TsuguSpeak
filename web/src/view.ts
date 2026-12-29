@@ -31,6 +31,8 @@ export class View {
   private lastLog = "";
   private lastRoom = "";
   private lastTree = "";
+  private wasView = "";
+  private wasJoined = false;
   private low = true;
   private glideRaf = 0;
   private gliding = false;
@@ -117,7 +119,18 @@ export class View {
   draw() {
     const m = this.m;
     if (m.home) m.view = "";
-    else if (!m.selected) m.view = m.room?.id ?? m.channels.find((c) => c.type === 3)?.id ?? "";
+    else if (!m.selected) {
+      m.view = m.room?.id ?? m.channels.find((c) => c.type === 3)?.id ?? "";
+      m.phoneMode = m.joined ? "voice" : "chat";
+    }
+    const nowJoined = m.joined;
+    if (m.view !== this.wasView) {
+      this.wasView = m.view;
+      this.wasJoined = nowJoined;
+    } else if (nowJoined !== this.wasJoined) {
+      this.wasJoined = nowJoined;
+      m.phoneMode = nowJoined ? "voice" : "chat";
+    }
     if (m.page && !allowedPage(m, m.page)) m.page = "";
     $("#add").hidden = !!m.page || !can(m.user, "member");
     this.head();
@@ -127,6 +140,8 @@ export class View {
     this.heed();
     if (m.page) {
       this.layout = this.lastTree = this.lastRoom = "";
+      delete $("#room").dataset.phoneMode;
+      delete $("#room").dataset.joined;
       this.stopGlide();
       m.born.clear();
       settings(m, this.audio);
@@ -262,36 +277,23 @@ export class View {
     const m = this.m,
       box = $("#tree");
     let s = "";
-    const channels = m.channels;
-    for (const cat of [undefined, ...channels.filter((c) => c.type === 2)]) {
-      const id = cat?.id ?? "",
-        folded = m.folded.has(id);
-      const list = channels.filter((c) => c.type === 3 && c.parent_id === id);
-      if (cat) {
-        const stack = folded ? list.flatMap((c) => m.participants(c.id)).slice(0, 5) : [];
-        s += `<button class="cat" data-k="c:${esc(id)}" data-cat="${esc(id)}" role="treeitem" aria-expanded="${!folded}">
-        ${tile(cat)}<span class="cut">${esc(cat.name)}</span>
-        ${stack.length ? `<span class="stack">${stack.map((p) => avatar(p)).join("")}</span>` : ""}<span class="chev">${icon("chevron-right", 14)}</span></button>`;
+    for (const c of m.channels.filter((x) => x.type === 3)) {
+      const ps = m.participants(c.id),
+        ch = esc(c.id),
+        n = ps.length;
+      const route = m.settings.routes.find((r) => r.id === c.route_id && r.id !== m.settings.default_route_id);
+      s += `<div class="group" data-drop="${ch}"><button class="ch${m.me.channel_id === c.id ? " mine" : ""}" data-k="h:${ch}" data-ch="${ch}" role="treeitem">
+        ${channelTile(c)}<span class="cut">${esc(c.name)}</span>${route ? `<span class="tag cut">${esc(route.name)}</span>` : ""}
+        ${n >= c.max_users ? '<span class="cnt">已满</span>' : ""}</button>`;
+      for (const p of ps) {
+        const marks =
+          (this.audio.get(p.id).hush ? icon("volume-x", 14) : "") +
+          (p.mic && !p.gagged ? "" : bad(icon("mic-off", 14))) +
+          (p.snd ? "" : bad(icon("headphone-off", 14)));
+        s += `<button class="who${p.id === m.user.id ? " me" : ""}${p.away ? " off" : ""}" data-k="p:${esc(p.id)}" data-who="${esc(p.id)}" role="treeitem">
+          ${avatar(p)}<span class="cut">${esc(p.name)}</span><span class="st">${marks}</span></button>`;
       }
-      if (folded) continue;
-      for (const c of list) {
-        const ps = m.participants(c.id),
-          ch = esc(c.id),
-          n = ps.length;
-        const route = m.settings.routes.find((r) => r.id === c.route_id && r.id !== m.settings.default_route_id);
-        s += `<div class="group" data-drop="${ch}"><button class="ch${m.me.channel_id === c.id ? " mine" : ""}" data-k="h:${ch}" data-ch="${ch}" role="treeitem">
-          ${channelTile(c)}<span class="cut">${esc(c.name)}</span>${route ? `<span class="tag cut">${esc(route.name)}</span>` : ""}
-          ${n >= c.max_users ? '<span class="cnt">已满</span>' : ""}</button>`;
-        for (const p of ps) {
-          const marks =
-            (this.audio.get(p.id).hush ? icon("volume-x", 14) : "") +
-            (p.mic && !p.gagged ? "" : bad(icon("mic-off", 14))) +
-            (p.snd ? "" : bad(icon("headphone-off", 14)));
-          s += `<button class="who${p.id === m.user.id ? " me" : ""}${p.away ? " off" : ""}" data-k="p:${esc(p.id)}" data-who="${esc(p.id)}" role="treeitem">
-            ${avatar(p)}<span class="cut">${esc(p.name)}</span><span class="st">${marks}</span></button>`;
-        }
-        s += "</div>";
-      }
+      s += "</div>";
     }
     if (this.lastTree !== s) {
       const was = new Map(all("[data-k]", box).map((el) => [el.dataset.k, el.getBoundingClientRect().top]));
@@ -413,9 +415,11 @@ export class View {
       c = m.selected,
       room = $("#room");
     if (!c) {
+      delete room.dataset.phoneMode;
+      delete room.dataset.joined;
       if (this.layout !== "home") {
         this.layout = "home";
-        room.innerHTML = `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>${callStatus}</div><div class="home"></div>`;
+        room.innerHTML = `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>${callStatus}<button class="key bar-audio only-phone" type="button" data-do="audio" aria-label="声音设置" title="声音设置">${icon("sliders", 17)}</button></div><div class="home"></div>`;
       }
       // Who is here, those in a call first.
       const here = [...m.members].sort((a, b) => Number(!!b.channel_id) - Number(!!a.channel_id));
@@ -428,6 +432,8 @@ export class View {
     }
     const ps = m.participants(c.id),
       shut = c.locked && !m.joined;
+    room.dataset.phoneMode = shut ? "chat" : m.phoneMode;
+    room.dataset.joined = String(m.joined);
     const layout = c.id + (m.joined ? ":in" : shut ? ":shut" : ":out"),
       changed = this.layout !== layout;
     if (changed) {
@@ -435,20 +441,25 @@ export class View {
       this.lastLog = "";
       room.innerHTML =
         `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
-        <button class="title" id="facts" aria-label="频道信息"></button>${callStatus}${m.joined ? '<span class="held only-phone"></span>' : ""}</div>
+        <button class="title" id="facts" aria-label="频道信息"></button>${callStatus}<button class="key bar-audio only-phone" type="button" data-do="audio" aria-label="声音设置" title="声音设置">${icon("sliders", 17)}</button>${m.joined ? '<span class="held only-phone"></span>' : ""}</div>
+        <div id="phone-call-bar" class="phone-call-bar only-phone" hidden></div>
         <div id="tracks" class="nobar"><div class="col"></div></div>
         <div id="split" role="separator" aria-orientation="horizontal" aria-label="声轨与聊天的分界" tabindex="0"></div>
         <div id="log" class="nobar"><div class="col">${shut ? `<span class="shut">${icon("lock", 22)}</span>` : ""}</div></div>` +
         (shut
           ? '<form id="enter" class="compose col row"></form>'
-          : `<div class="compose col row">${composer}${m.joined ? '<button id="talk" class="talk" type="button"></button>' : '<button id="join-here" class="join-key" data-do="join-here" type="button"></button>'}</div>`);
+          : `<div class="compose col row"><button id="mode-toggle" class="mode-key only-phone" data-do="phone-mode" type="button"></button>${composer}<button id="voice-dock" class="voice-dock only-phone" data-do="audio" type="button" aria-label="声音设置">${icon("sliders", 16)}<span>声音设置</span></button>${m.joined ? '<button id="talk" class="talk" type="button"></button>' : '<button id="join-here" class="join-key" data-do="join-here" type="button"></button>'}</div>`);
     }
     html($("#facts"), `${channelTile(c)}<b class="cut">${esc(c.name)}</b>`);
+    this.phoneCallBar(shut);
+    if (!shut) this.phoneModeKey(ps.length > 0);
     if (!m.joined) {
       // Looked at from a call elsewhere, or not let in yet: who is there, what is said, and the right-side join button.
       const full = ps.length >= c.max_users;
-      html($("#tracks .col"), this.rows(c, ps, true));
-      $("#tracks").hidden = $("#split").hidden = !ps.length;
+      const emptyVoice = phone.matches && !shut && m.phoneMode === "voice" && !ps.length;
+      html($("#tracks .col"), emptyVoice ? '<div class="tracks-empty">暂无成员在语音中</div>' : this.rows(c, ps, true));
+      $("#tracks").hidden = !ps.length && !emptyVoice;
+      $("#split").hidden = !ps.length;
       if (shut) {
         html(
           $("#enter"),
@@ -473,6 +484,7 @@ export class View {
       this.messages(changed);
       return;
     }
+    $("#tracks").hidden = $("#split").hidden = false;
     html(
       $("#tracks .col"),
       ruler(
@@ -505,6 +517,45 @@ export class View {
     }
     this.controls();
     this.messages(changed);
+  }
+
+  private phoneModeKey(live: boolean) {
+    const btn = document.querySelector<HTMLButtonElement>("#mode-toggle");
+    if (!btn) return;
+    const voice = this.m.phoneMode === "voice";
+    const label = voice ? "切换到打字" : "切换到语音";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.classList.toggle("live", !voice && live);
+    html(btn, icon(voice ? "message-square" : "audio-lines", 19) + (!voice && live ? '<i class="mode-dot"></i>' : ""));
+  }
+
+  private phoneCallBar(shut: boolean) {
+    const bar = document.querySelector<HTMLElement>("#phone-call-bar");
+    if (!bar) return;
+    const m = this.m,
+      room = m.room;
+    const show = Boolean(room && (!m.joined || (!shut && m.phoneMode === "chat")));
+    bar.hidden = !show;
+    if (!show || !room) return;
+    if (m.media === "other") {
+      html(
+        bar,
+        `<button class="pcb-jump" type="button" data-jump-call="${esc(room.id)}" aria-label="${esc(room.name)}"><span class="pcb-dot other"></span><span class="pcb-title cut">${esc(room.name)}</span></button><div class="pcb-keys">${key("mic", "接管", "mic-off", true)}</div>`,
+      );
+      return;
+    }
+    const p = m.me;
+    html(
+      bar,
+      `<button class="pcb-jump" type="button" data-jump-call="${esc(room.id)}" aria-label="通话中 ${esc(room.name)}"><span class="pcb-dot"></span><span class="pcb-title cut">通话中 <b>${esc(room.name)}</b></span></button><div class="pcb-keys">${key(
+        "mic",
+        m.micStarting ? "麦克风启动中" : p.mic ? "静音" : "开麦",
+        p.mic ? "mic" : "mic-off",
+        !p.mic,
+        m.micStarting ? "starting" : "",
+      )}${key("snd", p.snd ? "关闭声音" : "打开声音", p.snd ? "headphones" : "headphone-off", !p.snd)}${!m.joined ? key("leave", "离开", "log-out") : ""}</div>`,
+    );
   }
 
   private controls() {

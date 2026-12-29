@@ -116,6 +116,7 @@ func (l *EmbeddedLiveKit) configure(path string) error {
 		}
 		rtc["node_ip"] = c.NodeIP
 		rtc["use_external_ip"] = false
+		rtc["stun_servers"] = []string{}
 	} else {
 		rtc["enable_loopback_candidate"] = true
 	}

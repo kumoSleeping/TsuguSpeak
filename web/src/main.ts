@@ -138,105 +138,113 @@ function snapshot(state: Snapshot) {
 }
 
 let unsubscribe: (() => void) | undefined;
-async function start() {
+function start() {
   unsubscribe?.();
   $("#retry").hidden = true;
-  try {
-    const user = await api.me();
-    if (m.data && user.id !== m.user.id) return restart();
-    signedIn(user.id);
-    login.signedIn();
-    unsubscribe = subscribe(
-      (event) => {
-        switch (event.op) {
-          case "snapshot":
-            return snapshot(event.data);
-          case "auth.request.added":
-          case "auth.request.updated":
-            return directory.request(event.data, event.op === "auth.request.added");
-          case "auth.gate.updated":
-            return directory.gate(event.data.open);
-          case "auth.members.updated":
-            return void directory.refresh();
-          case "auth.user.updated": {
-            const next = event.data;
-            if (next.id !== m.user.id) return;
-            m.data.me = next;
-            const p = m.member(next.id);
-            if (p) Object.assign(p, next);
-            directory.reset();
-            updates.snapshot();
-            dismiss();
-            break;
-          }
-          case "update.changed":
-            return updates.changed(event.data);
-          case "channels.updated":
-            m.data.channels = event.data;
-            break;
-          case "settings.updated":
-            m.data.settings = event.data;
-            if (!m.settings.routes.some((r) => r.enabled && r.id === m.route)) m.route = "";
-            break;
-          case "presence.updated": {
-            const data = event.data;
-            for (const p of Array.isArray(data) ? data : [data])
-              if (p.id === m.user.id) p.channel_id = voice.settle(p.channel_id);
-            if (Array.isArray(data)) m.data.members = data;
-            else {
-              const current = m.member(data.id);
-              if (current) Object.assign(current, data);
-              else m.members.push(data);
-            }
-            break;
-          }
-          case "log.appended":
-            if ((document.hidden || !document.hasFocus()) && m.named(event.data)) voice.audio.cue("mention");
-            return history.append(event.data);
-          case "log.deleted":
-            return history.remove(event.data.channel_id, event.data.id);
-          case "force.move": {
-            const { channel_id, by_name } = event.data;
-            if (!channel_id) {
-              voice.leave(true);
-              notice(`${by_name} 将你移出了频道`);
-            } else {
-              void voice.join(channel_id, "", "", true);
-              notice(`${by_name} 将你移至了 ${m.channel(channel_id)?.name ?? "其他频道"}`);
-            }
-            return;
-          }
+  let authed = false;
+  let verifying: Promise<void> | undefined;
+  const verify = () =>
+    (verifying ??= api
+      .me()
+      .then((user) => {
+        authed = true;
+        if (m.data && user.id !== m.user.id) restart();
+      })
+      .catch((err) => {
+        if (err instanceof Fault && err.code === "unauthorized") {
+          unsubscribe?.();
+          unsubscribe = undefined;
+          fail(err);
+          return;
         }
-        history.prune();
-        voice.sync();
-        view.draw();
-        if (event.op === "channels.updated") history.load(m.view);
-      },
-      (ms) => {
-        m.ms = ms;
-        view.signal();
-        if (ms === null && !m.data) notice("连接中断，重试中");
-      },
-      async () => {
-        try {
-          const user = await api.me();
-          if (m.data && user.id !== m.user.id) restart();
-        } catch (err) {
-          if (err instanceof Fault && err.code === "unauthorized") {
-            unsubscribe?.();
-            fail(err);
-          }
+        if (!authed) fail(err);
+      })
+      .finally(() => {
+        verifying = undefined;
+      }));
+  unsubscribe = subscribe(
+    (event) => {
+      if (event.op !== "snapshot" && !m.data) return;
+      switch (event.op) {
+        case "snapshot":
+          if (m.data && event.data.me.id !== m.user.id) return restart();
+          authed = true;
+          signedIn(event.data.me.id);
+          login.signedIn();
+          snapshot(event.data);
+          window.setTimeout(() => (voice.audio as { preload?: () => void }).preload?.(), 80);
+          return;
+        case "auth.request.added":
+        case "auth.request.updated":
+          return directory.request(event.data, event.op === "auth.request.added");
+        case "auth.gate.updated":
+          return directory.gate(event.data.open);
+        case "auth.members.updated":
+          return void directory.refresh();
+        case "auth.user.updated": {
+          const next = event.data;
+          if (next.id !== m.user.id) return;
+          m.data.me = next;
+          const p = m.member(next.id);
+          if (p) Object.assign(p, next);
+          directory.reset();
+          updates.snapshot();
+          dismiss();
+          break;
         }
-      },
-    );
-  } catch (err) {
-    fail(err);
-    if (!kept || !m.data) return;
-    // The page drawn is waiting for its server.
-    m.ms = null;
-    view.signal();
-    window.setTimeout(() => void start(), 2000);
-  }
+        case "update.changed":
+          return updates.changed(event.data);
+        case "channels.updated":
+          m.data.channels = event.data;
+          break;
+        case "settings.updated":
+          m.data.settings = event.data;
+          if (!m.settings.routes.some((r) => r.enabled && r.id === m.route)) m.route = "";
+          break;
+        case "presence.updated": {
+          const data = event.data;
+          for (const p of Array.isArray(data) ? data : [data])
+            if (p.id === m.user.id) p.channel_id = voice.settle(p.channel_id);
+          if (Array.isArray(data)) m.data.members = data;
+          else {
+            const current = m.member(data.id);
+            if (current) Object.assign(current, data);
+            else m.members.push(data);
+          }
+          break;
+        }
+        case "log.appended":
+          if ((document.hidden || !document.hasFocus()) && m.named(event.data)) voice.audio.cue("mention");
+          return history.append(event.data);
+        case "log.deleted":
+          return history.remove(event.data.channel_id, event.data.id);
+        case "force.move": {
+          const { channel_id, by_name } = event.data;
+          if (!channel_id) {
+            voice.leave(true);
+            notice(`${by_name} 将你移出了频道`);
+          } else {
+            void voice.join(channel_id, "", "", true);
+            notice(`${by_name} 将你移至了 ${m.channel(channel_id)?.name ?? "其他频道"}`);
+          }
+          return;
+        }
+      }
+      history.prune();
+      voice.sync();
+      view.draw();
+      if (event.op === "channels.updated") history.load(m.view);
+    },
+    (ms) => {
+      m.ms = ms;
+      view.signal();
+      if (ms === null) {
+        if (!authed) void verify();
+        else if (!m.data) notice("连接中断，重试中");
+      }
+    },
+    verify,
+  );
 }
 window.addEventListener("pagehide", () => {
   // History is kept only in the managed cache, never in the tab snapshot.
@@ -266,6 +274,7 @@ function look(id: string) {
   m.page = "";
   m.home = false;
   m.view = id;
+  m.phoneMode = m.me.channel_id === id ? "voice" : "chat";
   if (phone.matches) $("#app").classList.add("in");
   view.draw();
   history.load(id);
@@ -323,6 +332,11 @@ function action(key: string, b: HTMLElement) {
       return voice.sound();
     case "leave":
       return voice.leave();
+    case "phone-mode":
+      m.phoneMode = m.phoneMode === "voice" ? "chat" : "voice";
+      view.draw();
+      if (m.phoneMode === "chat") view.messages(true);
+      return;
     case "audio":
       return panels.devices(b);
     case "set":
@@ -398,10 +412,11 @@ $("#app").onclick = (e) => {
     }
     return;
   }
-  if (d.cat) {
-    if (m.folded.has(d.cat)) m.folded.delete(d.cat);
-    else m.folded.add(d.cat);
+  if (d.jumpCall) {
+    look(d.jumpCall);
+    m.phoneMode = "voice";
     view.draw();
+    return;
   }
   if (d.ch) {
     look(d.ch);
@@ -461,6 +476,14 @@ gestures({
   move: (id, to) => voice.move(id, to),
   unlock: () => {
     if (m.data && (m.room || !m.page)) voice.audio.unlock();
+  },
+  openAudio: () => {
+    if (!m.data || $("#pop")) return;
+    const anchor =
+      ($("#app").classList.contains("in")
+        ? document.querySelector<HTMLElement>("#voice-dock, .bar [data-do=audio]")
+        : document.querySelector<HTMLElement>("#self")) ?? $("#me");
+    panels.devices(anchor);
   },
 });
 boot(m, history, () => {

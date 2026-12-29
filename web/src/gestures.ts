@@ -1,4 +1,4 @@
-import { $, all, dismiss, pref } from "./ui";
+import { $, all, dismiss, phone, pref } from "./ui";
 
 let height = Number(pref("split")) || 0;
 export function setSplit(value = height) {
@@ -38,6 +38,7 @@ type Actions = {
   enter: (id: string) => void;
   move: (id: string, to: string) => void;
   unlock: () => void;
+  openAudio?: () => void;
 };
 
 export function gestures(action: Actions) {
@@ -48,6 +49,7 @@ export function gestures(action: Actions) {
     externalHeld = false,
     skip = false;
   let press = { x: 0, y: 0 };
+  let pull: { id: number; x: number; y: number; done: boolean } | undefined;
   let drag: { row: HTMLElement; x: number; y: number; ghost?: HTMLElement; target?: HTMLElement | null } | undefined;
   function hold() {
     if (action.muted()) {
@@ -76,7 +78,8 @@ export function gestures(action: Actions) {
     if (commit && target) action.move(row.dataset.who!, target.dataset.drop!);
   }
   function cancel() {
-    if (pointer !== undefined || drag?.ghost) skip = true;
+    if (pointer !== undefined || drag?.ghost || pull?.done) skip = true;
+    pull = undefined;
     if (!externalHeld) release();
     drop(false);
     clearTimeout(pressing);
@@ -113,6 +116,17 @@ export function gestures(action: Actions) {
       key.setPointerCapture(pointer);
       if (action.muted()) timer = window.setTimeout(hold, 200);
       return;
+    }
+    if (
+      phone.matches &&
+      action.openAudio &&
+      el.closest("#me, .compose") &&
+      !el.closest("#ats") &&
+      !(el.matches("textarea,input") && (el as HTMLInputElement | HTMLTextAreaElement).value)
+    ) {
+      pull = { id: e.pointerId, x: e.clientX, y: e.clientY, done: false };
+    } else {
+      pull = undefined;
     }
     // A finger held on what has a menu opens it; where the browser says so itself (Android), it does.
     const menu = e.pointerType === "touch" && el.closest<HTMLElement>(".m,[data-ch],[data-cat],[data-who],[data-duck]");
@@ -163,6 +177,17 @@ export function gestures(action: Actions) {
   document.addEventListener("contextmenu", () => clearTimeout(pressing), true);
   window.addEventListener("pointermove", (e) => {
     if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) clearTimeout(pressing);
+    if (pull && e.pointerId === pull.id && !pull.done) {
+      const dx = e.clientX - pull.x,
+        dy = e.clientY - pull.y;
+      if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy)) pull = undefined;
+      else if (dy < -42 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+        pull.done = true;
+        skip = true;
+        clearTimeout(pressing);
+        action.openAudio?.();
+      }
+    }
     if (!drag || !e.isPrimary) return;
     if (!drag.ghost) {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
@@ -195,6 +220,7 @@ export function gestures(action: Actions) {
     { passive: false },
   );
   window.addEventListener("pointerup", (e) => {
+    if (pull?.id === e.pointerId) pull = undefined;
     if (pointer === e.pointerId) release(true);
     if (!e.isPrimary) return;
     clearTimeout(pressing);
