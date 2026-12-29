@@ -80,6 +80,9 @@ export class Panels {
       const { enabled, auto, thresholdDb } = saved.expander ?? {};
       if (typeof enabled === "boolean" && typeof auto === "boolean" && Number.isFinite(thresholdDb))
         audio.setExpander({ enabled, auto, thresholdDb: Math.max(-60, Math.min(-12, thresholdDb)) });
+      const { auto: gainAuto, manualDb } = saved.micGain ?? {};
+      if (typeof gainAuto === "boolean" || Number.isFinite(manualDb))
+        audio.setMicGain({ auto: gainAuto, manualDb });
       // One-time bump of the legacy default (50 -> 65); custom values and future manual changes to 50 stay untouched.
       if (!saved.cueVolV2 && saved.cueVolume === 50) {
         audio.cueVolume = 65;
@@ -96,7 +99,7 @@ export class Panels {
       device: audio.preferredDevice,
       output: audio.preferredOutput,
     };
-    pref("audio", JSON.stringify({ ...values, expander: audio.expander, ptt: m.ptt, cueVolV2: true }));
+    pref("audio", JSON.stringify({ ...values, expander: audio.expander, micGain: audio.micGain, ptt: m.ptt, cueVolV2: true }));
   }
 
   toggleCues() {

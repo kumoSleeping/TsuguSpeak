@@ -2,11 +2,24 @@ import processorURL from "./tx-audio.worklet.js?url&no-inline";
 import modelURL from "./rnnoise/rnnoise.wasm?url&no-inline";
 
 export type Expander = { enabled: boolean; auto: boolean; thresholdDb: number };
-export type TxMeter = { rawDb: number; outDb: number; floorDb: number; thresholdDb: number; open: boolean };
+export type MicGain = { auto: boolean; manualDb: number };
+export type TxMeter = {
+  rawDb: number;
+  outDb: number;
+  peakDb?: number;
+  floorDb: number;
+  thresholdDb: number;
+  open: boolean;
+  autoGainDb?: number;
+  manualGainDb?: number;
+};
 
 type TxOptions = {
   expander: Expander;
+  micGain?: MicGain;
+  initialAutoGainDb?: number;
   muted?: boolean;
+  onAutoGain?: (db: number) => void;
   onOverload?: () => void;
   onFallback: () => void;
 };
@@ -52,7 +65,12 @@ export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions) {
     channelCount: 1,
     channelCountMode: "explicit",
     outputChannelCount: [1],
-    processorOptions: { expander: options.expander, muted: !!options.muted },
+    processorOptions: {
+      expander: options.expander,
+      micGain: options.micGain,
+      initialAutoGainDb: options.initialAutoGainDb,
+      muted: !!options.muted,
+    },
   });
   let closed = false,
     revision = 0,
@@ -70,6 +88,7 @@ export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions) {
     if (closed) return;
     if (data === "overload") options.onOverload?.();
     if (data === "unavailable") fallback();
+    if (data?.op === "gain" && Number.isFinite(data.autoGainDb)) options.onAutoGain?.(data.autoGainDb);
     if (typeof data?.rawDb === "number") meter = data;
     if (data === muteId) finish?.(true);
   };
@@ -81,6 +100,9 @@ export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions) {
     },
     setExpander(options: Expander) {
       if (!closed) node.port.postMessage({ op: "expander", options });
+    },
+    setGain(options: MicGain) {
+      if (!closed) node.port.postMessage({ op: "gain", options });
     },
     async setRNNoise(enabled: boolean) {
       if (closed) return;

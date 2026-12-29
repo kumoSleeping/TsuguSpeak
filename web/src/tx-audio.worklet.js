@@ -89,6 +89,7 @@ class Expander {
   detectedSum = 0;
   rawSum = 0;
   outSum = 0;
+  peak = 0;
   meterCount = 0;
 
   configure(options) {
@@ -192,9 +193,11 @@ class Expander {
     return y * this.gain;
   }
 
-  meter(raw, out, port) {
+  meter(raw, out, port, gainInfo) {
     this.rawSum += raw * raw;
     this.outSum += out * out;
+    const mag = Math.abs(out);
+    if (mag > this.peak) this.peak = mag;
     if (++this.meterCount < 40 * tick) return;
     // Track typical strong syllables after denoising, before expansion.
     // Ignore quiet frames and cap each 40 ms adjustment to reject spikes.
@@ -203,11 +206,14 @@ class Expander {
     port.postMessage({
       rawDb: db(this.rawSum / this.meterCount),
       outDb: db(this.outSum / this.meterCount),
+      peakDb: db(this.peak * this.peak),
       floorDb: this.floor,
       thresholdDb: this.threshold,
       open: !this.enabled || this.open,
+      autoGainDb: gainInfo?.autoGainDb ?? 0,
+      manualGainDb: gainInfo?.manualGainDb ?? 0,
     });
-    this.detectedSum = this.rawSum = this.outSum = this.meterCount = 0;
+    this.detectedSum = this.rawSum = this.outSum = this.peak = this.meterCount = 0;
   }
 
   clear() {
@@ -217,9 +223,160 @@ class Expander {
     this.background = -48;
     this.rawEnergy = 0;
     this.hold = this.power = this.energy = this.count = this.delta = 0;
-    this.detectedSum = this.rawSum = this.outSum = this.meterCount = 0;
+    this.detectedSum = this.rawSum = this.outSum = this.peak = this.meterCount = 0;
     this.cursor = this.sum = this.filled = 0;
     this.gain = this.goal = 1;
+  }
+}
+
+// Post-denoise, post-expander speech-only makeup gain plus manual trim.
+// Freezing while muted, gated, or non-speech keeps keyboard clicks, fans,
+// and speaker leak from pumping up the floor.
+class SendGain {
+  auto = true;
+  manualDb = 0;
+  manualCurrent = 1;
+  manualTarget = 1;
+  manualStep = 1 / Math.round(sampleRate * 0.01);
+  autoDb = 0;
+  targetDb = 0;
+  savedDb = NaN;
+  active = false;
+  frame = Math.round(sampleRate / 100);
+  samples = 0;
+  sum = 0;
+  peak = 0;
+  frames = 0;
+  total = 0;
+  strongest = 0;
+  speechFrames = 0;
+  modelFrames = 0;
+  history = new Uint8Array(40);
+  bins = new Uint16Array(121);
+  count = 0;
+  settled = 0;
+  targetLufs = -18;
+  upRate = 3 / sampleRate;
+  downRate = 6 / sampleRate;
+
+  configure(options, initialAutoDb) {
+    if (options) {
+      if (typeof options.auto === "boolean") this.auto = options.auto;
+      if (Number.isFinite(options.manualDb)) this.manualDb = Math.max(-12, Math.min(18, options.manualDb));
+      this.manualTarget = 10 ** (this.manualDb / 20);
+      if (!this.auto) {
+        this.active = false;
+        this.targetDb = 0;
+      }
+    }
+    if (Number.isFinite(initialAutoDb)) {
+      this.autoDb = this.targetDb = Math.max(-12, Math.min(18, initialAutoDb));
+      this.savedDb = this.autoDb;
+    }
+  }
+
+  sample(x, eligible, vad, port) {
+    if (this.manualCurrent !== this.manualTarget) {
+      const diff = this.manualTarget - this.manualCurrent;
+      if (Math.abs(diff) <= this.manualStep) this.manualCurrent = this.manualTarget;
+      else this.manualCurrent += Math.sign(diff) * this.manualStep;
+    }
+    if (this.auto) {
+      // Measure pre-manual voice so dragging manual trim gives immediate feedback
+      // instead of fighting the automatic estimator.
+      const e = x * x;
+      this.sum += e;
+      if (e > this.peak) this.peak = e;
+      if (++this.samples === this.frame) {
+        const mean = this.sum / this.frame;
+        this.sum = this.samples = 0;
+        const model = vad >= 0;
+        if (eligible && (!model || vad >= 0.35)) {
+          this.speechFrames++;
+          this.total += mean;
+          if (this.peak > this.strongest) this.strongest = this.peak;
+        }
+        if (model) this.modelFrames++;
+        this.peak = 0;
+        if (++this.frames === 10) {
+          this.update(port);
+          this.frames = this.total = this.strongest = this.speechFrames = this.modelFrames = 0;
+        }
+      }
+      if (this.active) {
+        const diff = this.targetDb - this.autoDb;
+        if (diff > 0) this.autoDb += Math.min(diff, this.upRate);
+        else if (diff < 0) this.autoDb += Math.max(diff, -this.downRate);
+      }
+      return x * this.manualCurrent * 10 ** (this.autoDb / 20);
+    }
+    if (this.autoDb !== 0) {
+      const diff = -this.autoDb;
+      if (Math.abs(diff) <= this.downRate) this.autoDb = 0;
+      else this.autoDb += Math.sign(diff) * this.downRate;
+      return x * this.manualCurrent * 10 ** (this.autoDb / 20);
+    }
+    return x * this.manualCurrent;
+  }
+
+  update(port) {
+    const model = this.modelFrames >= 5;
+    if (this.speechFrames < 6) {
+      this.active = false;
+      return;
+    }
+    const mean = this.total / this.speechFrames;
+    const meanDb = 10 * Math.log10(Math.max(1e-8, mean));
+    const minDb = model ? -48 : -42;
+    const crest = model ? 12 : 8;
+    // Reject near-silence, sharp transients (keystrokes), and brief clicks.
+    if (meanDb < minDb || this.strongest > mean * crest) {
+      this.active = false;
+      return;
+    }
+    this.active = true;
+    const bin = Math.max(0, Math.min(120, Math.round((meanDb + 60) * 2)));
+    const idx = this.count % this.history.length;
+    if (this.count >= this.history.length) this.bins[this.history[idx]]--;
+    this.history[idx] = bin;
+    this.bins[bin]++;
+    this.count++;
+    if (this.count < 3) return;
+    const size = Math.min(this.count, this.history.length);
+    let rank = Math.ceil(0.7 * size);
+    let i = 0;
+    while (i < 120 && rank > this.bins[i]) {
+      rank -= this.bins[i];
+      i++;
+    }
+    const estDb = -60 + i / 2;
+    this.targetDb = Math.max(-12, Math.min(18, this.targetLufs - estDb));
+    if (Math.abs(this.targetDb - this.autoDb) <= 0.3) this.settled++;
+    else this.settled = 0;
+    const moved = Number.isFinite(this.savedDb)
+      ? Math.abs(this.autoDb - this.savedDb) >= 1.0
+      : Math.abs(this.autoDb) >= 0.5;
+    const settledSave =
+      this.settled >= 8 &&
+      (!Number.isFinite(this.savedDb) || Math.abs(this.autoDb - this.savedDb) >= 0.25);
+    if (moved || settledSave) {
+      this.settled = 0;
+      this.savedDb = this.autoDb;
+      port.postMessage({ op: "gain", autoGainDb: Math.round(this.autoDb * 100) / 100 });
+    }
+  }
+
+  resetWindow() {
+    this.samples = this.sum = this.peak = this.frames = 0;
+    this.total = this.strongest = this.speechFrames = this.modelFrames = 0;
+    this.active = false;
+  }
+
+  get info() {
+    return {
+      autoGainDb: this.auto ? Math.round(this.autoDb * 10) / 10 : 0,
+      manualGainDb: Math.round(this.manualDb * 10) / 10,
+    };
   }
 }
 
@@ -315,6 +472,7 @@ class TxAudio extends AudioWorkletProcessor {
   dryPosition = 0;
   limiter = new Limiter();
   expander = new Expander();
+  sendGain = new SendGain();
   gain = 0;
   wet = 0;
   noise = false;
@@ -332,12 +490,16 @@ class TxAudio extends AudioWorkletProcessor {
   constructor({ processorOptions: options }) {
     super();
     this.expander.configure(options.expander);
+    this.sendGain.configure(options.micGain, options.initialAutoGainDb);
     this.muted = options.muted;
     this.port.onmessageerror = () => this.port.postMessage("unavailable");
     this.port.onmessage = ({ data }) => {
       switch (data.op) {
         case "expander":
           this.expander.configure(data.options);
+          break;
+        case "gain":
+          this.sendGain.configure(data.options);
           break;
         case "noise":
           this.requestNoise(data.enabled, data.bytes);
@@ -406,6 +568,7 @@ class TxAudio extends AudioWorkletProcessor {
     this.hp.z1 = this.hp.z2 = 0;
     this.dry.fill(0);
     this.expander.clear();
+    this.sendGain.resetWindow();
     this.limiter.clear();
     this.denoiser?.reset();
     this.priming = this.noise ? frame * 3 : 0;
@@ -446,11 +609,13 @@ class TxAudio extends AudioWorkletProcessor {
         y += this.wet * (clean - y);
       }
       const vad = this.wet >= 0.5 ? this.denoiser.vad : -1;
-      y = this.limiter.sample(this.expander.sample(y, raw, vad));
+      const expanded = this.expander.sample(y, raw, vad);
+      const eligible = !this.muted && (!this.expander.enabled || this.expander.open);
+      y = this.limiter.sample(this.sendGain.sample(expanded, eligible, vad, this.port));
       if (this.warmup > 0) this.warmup--;
       else this.gain = step(this.gain, Number(!this.muted));
       out[i] = y * this.gain;
-      this.expander.meter(raw, out[i], this.port);
+      this.expander.meter(raw, out[i], this.port, this.sendGain.info);
     }
     return true;
   }

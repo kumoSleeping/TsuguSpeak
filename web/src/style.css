@@ -2643,6 +2643,37 @@ a.act {
 .ln .val#gate-db {
   width: auto;
 }
+.ln .val#mic-gain-db {
+  width: auto;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.meter-note {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  color: var(--ink-3);
+  background: color-mix(in oklch, var(--float) 82%, transparent);
+}
+.meter-note:empty {
+  display: none;
+}
+.meter-note.ok {
+  color: var(--run);
+}
+.meter-note.warn {
+  color: var(--warn, oklch(0.62 0.14 70));
+}
+.meter-note.err {
+  color: var(--err);
+}
 /* One's own voice heard back: its keys on the line, how far it is under them. */
 .test {
   display: flex;

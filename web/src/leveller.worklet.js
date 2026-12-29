@@ -100,8 +100,10 @@ class SpeechMeter {
   savedReference = NaN;
   quantumEnergy = 0;
 
-  constructor(reference) {
+  constructor(reference, initialGain) {
     this.reference = new SpeechReference(reference);
+    this.saved = Number.isFinite(initialGain) && Number.isFinite(reference) ? clamp(initialGain) : NaN;
+    this.savedReference = Number.isFinite(reference) ? reference : NaN;
   }
 
   sample(raw) {
@@ -195,17 +197,24 @@ class SpeechMeter {
   }
 
   report(db, port) {
-    if (!this.active) return;
+    if (!this.active || !Number.isFinite(this.reference.lufs)) return;
+    const referenceLufs = this.reference.lufs;
+    const moved = Number.isFinite(this.saved)
+      ? Math.abs(db - this.saved) >= 1.0
+      : Math.abs(db) >= 0.5;
     if (Math.abs(this.target - db) > 0.2) this.settled = 0;
-    else if (++this.settled >= 20 && this.count >= 40) {
+    else this.settled++;
+    const settledSave =
+      this.settled >= 10 &&
+      this.count >= 20 &&
+      (!Number.isFinite(this.saved) ||
+        Math.abs(this.saved - db) >= 0.15 ||
+        Math.abs(this.savedReference - referenceLufs) >= 0.5);
+    if ((this.count >= 17 && moved) || settledSave) {
       this.settled = 0;
-      const referenceLufs = this.reference.lufs;
-      if (!Number.isFinite(this.saved) || Math.abs(this.saved - db) >= 0.15 ||
-          Math.abs(this.savedReference - referenceLufs) >= 0.5) {
-        this.saved = db;
-        this.savedReference = referenceLufs;
-        port.postMessage({ gainDb: db, referenceLufs });
-      }
+      this.saved = db;
+      this.savedReference = referenceLufs;
+      port.postMessage({ gainDb: db, referenceLufs });
     }
   }
 }
@@ -260,7 +269,7 @@ class Leveller extends AudioWorkletProcessor {
     super();
     const initial = options.processorOptions?.gainDb;
     const reference = options.processorOptions?.referenceLufs;
-    this.meter = new SpeechMeter(Number.isFinite(reference) ? reference : -Infinity);
+    this.meter = new SpeechMeter(Number.isFinite(reference) ? reference : -Infinity, initial);
     this.db = Number.isFinite(initial) && Number.isFinite(reference) ? clamp(initial) : 0;
     this.port.onmessage = () => { this.stopped = true; };
   }

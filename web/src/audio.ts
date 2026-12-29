@@ -6,8 +6,26 @@ import { Playback } from "./playback";
 import { monitor, type Downlink, type Network } from "./network";
 import type { CoreRoom, LocalAudioTrack } from "livekit-client/core";
 import type { Controls, Ticket } from "./api";
-import type { Expander, TxAudio, TxMeter } from "./tx-audio";
+import type { Expander, MicGain, TxAudio, TxMeter } from "./tx-audio";
 export type { MicTestMode, MicTestState } from "./mic-test";
+
+const txGainKey = "tsuguspeak.txgain.v1";
+function readAutoGain(device: string) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(txGainKey) ?? "{}");
+    const v = raw?.[device || "default"];
+    return Number.isFinite(v) ? Math.max(-12, Math.min(18, v)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function saveAutoGain(device: string, db: number) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(txGainKey) ?? "{}");
+    raw[device || "default"] = Math.max(-12, Math.min(18, Math.round(db * 100) / 100));
+    localStorage.setItem(txGainKey, JSON.stringify(raw));
+  } catch {}
+}
 
 // Shared 21.3 ms buffer: keeps low-voice peaks intact during 30 Hz / 10 Hz polls without per-member allocations.
 const meterSamples = new Float32Array(1024);
@@ -176,6 +194,7 @@ export class AudioEngine {
   readonly txProtect = true;
   readonly balance = true;
   expander: Expander = { enabled: true, auto: true, thresholdDb: -42 };
+  micGain: MicGain = { auto: true, manualDb: 0 };
   private workletFailed = false;
   private modelFailed = false;
 
@@ -211,7 +230,8 @@ export class AudioEngine {
       micError,
     );
     this.test = test;
-    void test.start(this.expander, this.ns);
+    const device = this.device;
+    void test.start(this.expander, this.ns, this.micGain, readAutoGain(device), (db) => saveAutoGain(device, db));
   }
 
   playTest(mode: MicTestMode) {
@@ -236,10 +256,15 @@ export class AudioEngine {
       (this.expander.auto ? "自动 " : "手动 ") + Math.round(this.txMeter().thresholdDb) + " dB";
     const ec = settings?.echoCancellation === true ? "开" : settings?.echoCancellation === false ? "关" : "—";
     const agc = settings?.autoGainControl === true ? "开" : settings?.autoGainControl === false ? "关" : "—";
+    const m = this.txMeter();
+    const autoText = this.micGain.auto
+      ? `开 ${(m.autoGainDb ?? 0) >= 0 ? "+" : ""}${(m.autoGainDb ?? 0).toFixed(1)} dB`
+      : "关";
+    const manualText = `${this.micGain.manualDb >= 0 ? "+" : ""}${this.micGain.manualDb.toFixed(0)} dB`;
     const baseMs = this.ctx && Number.isFinite(this.ctx.baseLatency) ? Math.round(this.ctx.baseLatency * 1000) + " ms" : "—";
     return "采集 " + (settings?.sampleRate ?? "—") + " Hz  处理 " + (this.ctx?.sampleRate ?? "—") +
       " Hz  延迟 " + baseMs + "  码率上限 " + this.kbps + " kbps  DTX 开 RED 开  回声消除 " + ec +
-      "  AGC " + agc + "  降噪 " + mode + "  门限 " + gate;
+      "  浏览器AGC " + agc + "  自动补益 " + autoText + "  手动增益 " + manualText + "  降噪 " + mode + "  门限 " + gate;
   }
 
   diagnosticText() {
@@ -1056,6 +1081,17 @@ export class AudioEngine {
     this.input?.effects?.tx.setExpander(this.expander);
   }
 
+  setMicGain(patch: Partial<MicGain>) {
+    const prev = this.micGain,
+      manual = patch.manualDb ?? prev.manualDb;
+    this.micGain = {
+      auto: typeof patch.auto === "boolean" ? patch.auto : prev.auto,
+      manualDb: Number.isFinite(manual) ? Math.min(18, Math.max(-12, Math.round(manual))) : prev.manualDb,
+    };
+    this.input?.effects?.tx.setGain(this.micGain);
+    this.test?.setGain(this.micGain);
+  }
+
   txMeter(): TxMeter {
     if (this.test?.meter) return this.test.meter;
     const input = this.input;
@@ -1066,9 +1102,12 @@ export class AudioEngine {
     return {
       rawDb: level,
       outDb: level,
+      peakDb: level,
       floorDb: -60,
       thresholdDb: this.expander.auto ? -42 : this.expander.thresholdDb,
       open: level > -60,
+      autoGainDb: this.micGain.auto ? (readAutoGain(this.device) ?? 0) : 0,
+      manualGainDb: this.micGain.manualDb,
     };
   }
 
@@ -1106,7 +1145,10 @@ export class AudioEngine {
       if (input.raw.readyState !== "live" || !this.processing) return;
       tx = await createTxAudio(ctx, {
         expander: this.expander,
+        micGain: this.micGain,
+        initialAutoGainDb: readAutoGain(input.device),
         muted: !this.mic,
+        onAutoGain: (db) => saveAutoGain(input.device, db),
         onOverload: () => {
           if (
             this.input !== input ||
@@ -1156,6 +1198,7 @@ export class AudioEngine {
   private configureProcessing(input: Input) {
     const effect = input.effects!;
     effect.tx.setExpander(this.expander);
+    effect.tx.setGain(this.micGain);
     const settings = input.raw.getSettings();
     const noise = this.useModel && settings.noiseSuppression !== true;
     if (effect.noise === noise) return;

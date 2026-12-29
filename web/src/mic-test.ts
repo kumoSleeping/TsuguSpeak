@@ -1,5 +1,5 @@
 import recorderURL from "./mic-test.worklet.js?url&no-inline";
-import type { Expander, TxAudio } from "./tx-audio";
+import type { Expander, MicGain, TxAudio } from "./tx-audio";
 import type { MicRequest } from "./audio";
 
 export type MicTestMode = "processed" | "raw";
@@ -47,7 +47,17 @@ export class MicTest {
     return this.tx?.meter;
   }
 
-  async start(expander: Expander, noise: boolean) {
+  setGain(options: MicGain) {
+    this.tx?.setGain(options);
+  }
+
+  async start(
+    expander: Expander,
+    noise: boolean,
+    micGain?: MicGain,
+    initialAutoGainDb?: number,
+    onAutoGain?: (db: number) => void,
+  ) {
     const ctx = this.ctx;
     this.emit({ phase: "starting", mode: this.mode, progress: 0 });
     const result = await this.request.result;
@@ -62,6 +72,9 @@ export class MicTest {
       let fallback = false;
       const tx = await createTxAudio(ctx, {
         expander,
+        micGain,
+        initialAutoGainDb,
+        onAutoGain,
         onFallback: () => {
           if (this.recorder) this.stop("降噪加载失败，请重试");
           fallback = true;
