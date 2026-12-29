@@ -2,6 +2,8 @@ import { icon, type Icon } from "./icon";
 
 export const callStatus = '<span id="call-status" role="status" hidden></span>';
 export const phone = matchMedia("(max-width:519px),(max-width:767px) and (max-aspect-ratio:4/5)");
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+export const reduced = () => calm.matches;
 export const $ = <T extends HTMLElement = HTMLElement>(selector: string, parent: ParentNode = document) =>
   parent.querySelector<T>(selector)!;
 export const all = <T extends HTMLElement = HTMLElement>(selector: string, parent: ParentNode = document) => [
@@ -23,6 +25,8 @@ function morph(now: Element, next: ParentNode) {
       const own = (name: string) => o.matches("canvas") && !name.startsWith("data-");
       for (const { name, value } of n.attributes) if (o.getAttribute(name) !== value) o.setAttribute(name, value);
       for (const { name } of [...o.attributes]) if (!n.hasAttribute(name) && !own(name)) o.removeAttribute(name);
+      if (o instanceof HTMLInputElement && n instanceof HTMLInputElement && o !== document.activeElement && o.value !== n.value)
+        o.value = n.value;
       morph(o, n);
     } else if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue;
   }
@@ -57,6 +61,7 @@ export function pref(key: string, value?: string | null) {
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
 export const themes = ["light", "dark", "auto"] as const;
+export const themeNames = ["浅色", "深色", "跟随系统"] as const;
 export const theme = () => {
   const kept = pref("theme");
   return kept === "light" || kept === "dark" ? kept : "auto";
@@ -69,13 +74,48 @@ dark.addEventListener("change", () => {
   if (theme() === "auto") setTheme("auto");
 });
 
+/** Ir's pushIn: a newly sent or received bubble rises softly into place; reduced motion fades only. */
+export function pushIn(el: HTMLElement, side: "left" | "right" = "left") {
+  el.style.transformOrigin = `${side} bottom`;
+  const anim = el.animate(
+    reduced()
+      ? [{ opacity: 0 }, { opacity: 1 }]
+      : [
+          { opacity: 0, transform: "translateY(6px) scale(0.985)" },
+          { opacity: 1, transform: "none" },
+        ],
+    {
+      duration: reduced() ? 150 : 220,
+      easing: "cubic-bezier(0.25, 0.85, 0.35, 1)",
+      fill: "backwards",
+    },
+  );
+  void anim.finished.then(
+    () => (el.style.transformOrigin = ""),
+    () => {},
+  );
+}
+
 let noticeTimer = 0;
+let noticeLeave = 0;
 export function notice(message: string) {
   const el = $("#notice");
+  clearTimeout(noticeTimer);
+  clearTimeout(noticeLeave);
+  delete el.dataset.leaving;
   el.textContent = message;
   el.hidden = false;
-  clearTimeout(noticeTimer);
-  noticeTimer = window.setTimeout(() => (el.hidden = true), 4000);
+  noticeTimer = window.setTimeout(() => {
+    if (reduced()) {
+      el.hidden = true;
+      return;
+    }
+    el.dataset.leaving = "";
+    noticeLeave = window.setTimeout(() => {
+      delete el.dataset.leaving;
+      el.hidden = true;
+    }, 150);
+  }, 4000);
 }
 
 // Two colours of a face and the OKLCH hue of its ground, which tints its card.
@@ -237,7 +277,7 @@ function fold(el: HTMLElement) {
   el.inert = true;
   el.dataset.closed = "";
   el.dispatchEvent(new Event("close"));
-  window.setTimeout(() => el.remove(), 100);
+  window.setTimeout(() => el.remove(), reduced() ? 0 : 150);
 }
 
 let anchor: HTMLElement | null = null;

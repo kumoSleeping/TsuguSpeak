@@ -1,5 +1,5 @@
 import { api, can, Fault, subscribe, type Snapshot, type Settings } from "./api";
-import { $, app, dismiss, notice, phone, sure } from "./ui";
+import { $, app, dismiss, notice, phone, setTheme, sure, themes } from "./ui";
 import { History } from "./history";
 import { Login } from "./login";
 import { copy, jump } from "./chat";
@@ -13,7 +13,7 @@ import { gestures } from "./gestures";
 import { view as enlarge } from "./picture";
 import { Sounds } from "./sounds";
 import { Updates } from "./updates";
-import { bitrates } from "./settings";
+import { bitrates, syncSettingsNav } from "./settings";
 import { icon } from "./icon";
 import { chrome } from "./chrome";
 
@@ -55,8 +55,8 @@ const compose = new Compose(
   m,
   api,
   (item) => {
+    if (item.channel_id === m.view) view.stickBottom();
     history.append(item);
-    if (item.channel_id === m.view) view.messages(true);
   },
   fail,
 );
@@ -276,6 +276,7 @@ function action(key: string, b: HTMLElement) {
       return openPage("update");
     case "back":
       $("#app").classList.remove("in");
+      syncSettingsNav(m);
       return;
     case "take":
       return void voice.adopt(true);
@@ -324,7 +325,7 @@ $("#app").onclick = (e) => {
     });
   }
   if (b.id === "home") return home();
-  if (b.id === "server-face") return panels.server(b);
+  if (b.id === "server-face" || "facePick" in d) return panels.server($("#server-face") ?? b);
   if (b.id === "sig") return panels.routes(b);
   if (b.id === "facts") return panels.facts(b);
   if (b.id === "add") return panels.add(b);
@@ -336,10 +337,20 @@ $("#app").onclick = (e) => {
     return updates.run(d.update ?? d.sw ?? "");
   }
   if (m.page) {
+    if (d.sw === "cues") return panels.toggleCues();
     if (d.sw === "agent") return configure({ voice_agent_enabled: !m.settings.voice_agent_enabled });
     if (d.sw)
       return configure({ routes: m.settings.routes.map((r) => (r.id === d.sw ? { ...r, enabled: !r.enabled } : r)) });
-    if (d.index) return configure({ bitrate_cap_kbps: bitrates[+d.index] });
+    if (d.index) {
+      const seg = b.closest<HTMLElement>("[data-seg]")?.dataset.seg;
+      if (seg === "theme") {
+        setTheme(themes[+d.index]);
+        view.tracks.bind();
+        view.draw();
+        return;
+      }
+      if (seg === "cap") return configure({ bitrate_cap_kbps: bitrates[+d.index] });
+    }
     return;
   }
   if (d.cat) {

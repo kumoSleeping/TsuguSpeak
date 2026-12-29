@@ -2,7 +2,7 @@ import { can, records, type Channel, type Member } from "./api";
 import { conversation } from "./chat";
 import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
-import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, tile, toggle } from "./ui";
+import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { networkDetails, settings } from "./settings";
 import { Tracks } from "./tracks";
@@ -31,10 +31,16 @@ export class View {
   tracks: Tracks;
   private layout = "";
   private lastLog = "";
+  private lastRoom = "";
   private lastTree = "";
   private low = true;
+  private glideRaf = 0;
+  private gliding = false;
   private resized = new ResizeObserver(([{ target }]) => {
-    if (this.low) target.scrollTop = target.scrollHeight;
+    if (this.low) {
+      this.stopGlide();
+      target.scrollTop = target.scrollHeight;
+    }
   });
   private circle: { room: string; ids: string[] } = { room: "", ids: [] };
   constructor(
@@ -49,11 +55,64 @@ export class View {
       "scroll",
       (e) => {
         const log = e.target as HTMLElement;
-        if (log.id === "log") this.low = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+        if (log.id === "log" && !this.gliding) this.low = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
       },
       true,
     );
+    for (const evt of ["wheel", "touchstart", "pointerdown"] as const)
+      room.addEventListener(
+        evt,
+        (e) => {
+          if ((e.target as Element).closest?.("#log")) this.stopGlide();
+        },
+        { capture: true, passive: true },
+      );
     $("#add").innerHTML = icon("plus", 18);
+  }
+
+  private stopGlide() {
+    if (this.glideRaf) cancelAnimationFrame(this.glideRaf);
+    this.glideRaf = 0;
+    this.gliding = false;
+  }
+
+  stickBottom() {
+    this.low = true;
+  }
+
+  private follow(log: HTMLElement, instant: boolean) {
+    if (instant || reduced()) {
+      this.stopGlide();
+      log.scrollTop = log.scrollHeight;
+      return;
+    }
+    const max = Math.max(0, log.scrollHeight - log.clientHeight);
+    if (max - log.scrollTop <= 1) {
+      log.scrollTop = max;
+      return;
+    }
+    // Far up when sending: jump within 96px of bottom first, then ease out (Ir stick.tsx).
+    if (max - log.scrollTop > Math.max(96, log.clientHeight * 0.6)) log.scrollTop = Math.max(0, max - 96);
+    if (this.gliding) return;
+    this.gliding = true;
+    let pos = log.scrollTop;
+    let last = performance.now();
+    const step = (now: number) => {
+      if (!log.isConnected) return this.stopGlide();
+      const dt = Math.min(32, Math.max(1, now - last));
+      last = now;
+      const target = Math.max(0, log.scrollHeight - log.clientHeight);
+      const rem = target - pos;
+      if (rem <= 0.5) {
+        log.scrollTop = target;
+        this.stopGlide();
+        return;
+      }
+      pos += rem * (1 - Math.exp(-dt / 73));
+      log.scrollTop = pos;
+      this.glideRaf = requestAnimationFrame(step);
+    };
+    this.glideRaf = requestAnimationFrame(step);
   }
 
   draw() {
@@ -67,8 +126,10 @@ export class View {
     this.audio.sounds = m.settings.sounds;
     this.heed();
     if (m.page) {
-      this.layout = this.lastTree = "";
-      settings(m);
+      this.layout = this.lastTree = this.lastRoom = "";
+      this.stopGlide();
+      m.born.clear();
+      settings(m, this.audio);
     } else {
       this.tree();
       this.room();
@@ -101,7 +162,7 @@ export class View {
 
   directory() {
     this.self();
-    if (this.m.page === "members" && can(this.m.user, "admin")) settings(this.m);
+    if (this.m.page && can(this.m.user, "admin")) settings(this.m, this.audio);
   }
 
   network() {
@@ -143,7 +204,7 @@ export class View {
   }
 
   updates() {
-    if (this.m.page === "update") settings(this.m);
+    if (this.m.page) settings(this.m, this.audio);
     this.signal();
   }
 
@@ -163,7 +224,7 @@ export class View {
     if (this.m.data) this.latencies();
     const bar = $("#room .bar");
     const phoneKey = $(".bar .update-key");
-    if (!label || !phone.matches) phoneKey?.remove();
+    if (!label || !phone.matches || this.m.page) phoneKey?.remove();
     else if (bar) {
       const button = phoneKey ?? document.createElement("button");
       button.className = "sig update-key";
@@ -440,17 +501,54 @@ export class View {
     const m = this.m;
     const log = $("#log");
     if (m.page || !log || (m.selected?.locked && !m.joined)) return;
+    const switched = this.lastRoom !== m.view;
+    this.lastRoom = m.view;
+    if (switched) {
+      this.stopGlide();
+      m.born.clear();
+    }
     // A name or a face changed is changed in what was said too.
     const next = [m.view, m.logs.length, m.logs[0]?.id, m.logs.at(-1)?.id, ...m.members.map((p) => p.name + p.avatar)].join("\n");
+    let liveBorn = false;
     if (this.lastLog !== next) {
       bottom ||= this.low;
       this.lastLog = next;
       html($(".col", log), conversation(m));
+      for (const img of all<HTMLImageElement>(".pic img", log)) {
+        if (!img.complete) {
+          img.classList.add("loading");
+          const done = () => img.classList.remove("loading");
+          img.addEventListener("load", done, { once: true });
+          img.addEventListener("error", done, { once: true });
+        }
+      }
+      if (!switched && m.born.size) {
+        for (const id of m.born) {
+          const item = m.logs.find((x) => x.id === id);
+          if (!item) continue;
+          liveBorn = true;
+          if (item.kind === "chat") {
+            const el = log.querySelector<HTMLElement>(`[data-log="${id}"]`);
+            if (!el) continue;
+            const run = el.closest<HTMLElement>(".run");
+            const target = run && all(".m", run).length === 1 ? run : el;
+            pushIn(target, item.user_id === m.user.id ? "right" : "left");
+          } else {
+            const ev = all<HTMLElement>(".ev", log).at(-1);
+            if (ev && !reduced())
+              ev.animate([{ opacity: 0 }, { opacity: 1 }], {
+                duration: 150,
+                easing: "cubic-bezier(0.25, 0.85, 0.35, 1)",
+              });
+          }
+        }
+      }
+      m.born.clear();
       if (m.joined) this.compose.draw();
     }
     if (bottom) {
       this.low = true;
-      log.scrollTop = log.scrollHeight;
+      this.follow(log, switched || !liveBorn);
     }
   }
 }

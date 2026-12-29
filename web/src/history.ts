@@ -14,6 +14,7 @@ export class History {
   // Keep permitted rows visible while fetching any events missed during a restart.
   reset(logs: Record<string, Log[]>) {
     this.requests.clear();
+    this.m.born.clear();
     this.m.data.logs = logs;
     this.prune();
   }
@@ -37,8 +38,13 @@ export class History {
       (!this.requests.has(item.channel_id) && this.m.me.channel_id !== item.channel_id)
     )
       return;
+    const list = this.m.data.logs[item.channel_id] ?? [];
+    const fresh = !list.some((x) => x.id === item.id) && (!list.length || item.id > list[list.length - 1].id);
     this.m.append(item);
-    if (item.channel_id === this.m.view) this.changed();
+    if (item.channel_id === this.m.view) {
+      if (fresh && !this.m.page) this.m.born.add(item.id);
+      this.changed();
+    }
   }
 
   remove(channel: string, id: number) {
