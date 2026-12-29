@@ -338,7 +338,7 @@ export class View {
     if (!p.mic) return bad("已静音");
     return (
       `<span class="num rtt" data-rtt="${esc(p.id)}"></span>` +
-      (volume === 100 ? "" : `<span class="num vol" title="音量 ${volume}%">${icon("volume-2", 12)}${volume}</span>`)
+      (volume === 100 ? "" : `<span class="num vol" title="长期增益 ${volume}%">增益 ${volume}%</span>`)
     );
   }
 

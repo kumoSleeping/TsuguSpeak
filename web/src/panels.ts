@@ -400,7 +400,7 @@ export class Panels {
         p,
         `<span class="cut">${esc(p.name)}</span>`,
         sub,
-        `${line("音量", `${slider("vol", "音量", volume, 200)}<span class="val num">${volume}%</span>`)}
+        `${line("增益", `${slider("vol", "增益", volume, 200)}<span class="val num">${volume}%</span>`)}
       <div class="keys">${cardKey("hush", hush ? "volume-2" : "volume-x", hush ? "取消屏蔽" : "屏蔽")}
       ${pull ? cardKey("pull", "log-in", "移入") : ""}
       ${admin && !p.master ? cardKey("gag", p.gagged ? "mic" : "mic-off", p.gagged ? "解禁" : "禁言") + cardKey("kick", "user-x", "移出") : ""}</div>`,
