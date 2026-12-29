@@ -89,6 +89,13 @@ export class Panels {
     pref("audio", JSON.stringify({ ...values, expander: audio.expander, ptt: m.ptt }));
   }
 
+  toggleCues() {
+    this.audio.cues = !this.audio.cues;
+    if (this.audio.cues) this.audio.cue("on");
+    this.keep();
+    this.view.draw();
+  }
+
   password(c: Channel, wrong: boolean) {
     const at = $("#enter button");
     if (!at) return;

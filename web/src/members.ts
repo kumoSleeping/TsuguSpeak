@@ -1,7 +1,7 @@
 import { can, type Account, type LoginRequest, type api as endpoints } from "./api";
 import { icon } from "./icon";
 import type { Model } from "./model";
-import { block, field, settle } from "./settings";
+import { block, field, head, settle } from "./settings";
 import { $, chooser, dismiss, esc, face, list, pop, sure, toggle, type Option } from "./ui";
 
 const date = (time: number) =>
@@ -14,17 +14,17 @@ const date = (time: number) =>
   });
 const device = (name: string) => esc(name.replace("Macintosh", "macOS") || "未知设备");
 const disc = (name: string) =>
-  `<span class="disc">${icon(/iPhone|iPad|Android/.test(name) ? "smartphone" : "laptop", 18)}</span>`;
+  `<span class="disc">${icon(/iPhone|iPad|Android/.test(name) ? "smartphone" : "laptop", 16)}</span>`;
 
-/** Ir's FoldCard. end: a control over its head's right end; no body: nothing to open. */
-function fold(m: Model, id: string, head: string, body: string, end = "") {
+/** Ir's FoldRow: a member's row, unfolding their role and device sessions underneath. */
+function fold(m: Model, id: string, rowHead: string, body: string) {
   const open = !!body && m.opened.has(id);
   return `<div class="fold${open ? " on" : ""}" data-fold="${esc(id)}">
-    <button class="fold-h" aria-expanded="${open}"${body ? "" : " disabled"}>${head}${body ? `<span class="chev">${icon("chevron-right", 14)}</span>` : ""}</button>${end}
+    <button class="fold-h" type="button" aria-expanded="${open}"${body ? "" : " disabled"}>${rowHead}${body ? `<span class="chev">${icon("chevron-right", 15)}</span>` : ""}</button>
     <div class="fold-b"><div>${body}</div></div></div>`;
 }
-const words = (name: string, sub: string) =>
-  `<span class="two"><span class="cut">${name}</span><span class="cut xs num">${sub}</span></span>`;
+const words = (name: string, sub: string, tags = "") =>
+  `<span class="two"><span class="two-h"><span class="cut">${name}</span>${tags}</span>${sub ? `<span class="cut xs num">${sub}</span>` : ""}</span>`;
 
 // An approved application is a new member, or one more device of a member.
 function identities(m: Model): Option[] {
@@ -44,48 +44,66 @@ function application(r: LoginRequest, m: Model) {
   const open = !!m.queue?.open,
     options = identities(m);
   const picked = options.find((o) => o.value === (m.bindings.get(r.id) ?? "")) ?? options[0];
-  return `<div class="request-row" data-request="${esc(r.id)}">${face(r)}${words(esc(r.name), `${device(r.device)}　${date(r.created_at)}`)}
-    <span class="v">${open && options.length > 1 ? chooser(r.id, "批准为", picked.label) : ""}
-    <button class="act" data-deny="${esc(r.id)}">${open ? "拒绝" : "删除"}</button><button class="act go" data-allow="${esc(r.id)}"${open ? "" : " disabled"}>批准</button></span></div>`;
+  return `<div class="req-card" data-request="${esc(r.id)}"><div class="req-who">${face(r)}${words(esc(r.name), `${device(r.device)}　${date(r.created_at)}`)}</div>
+    <div class="req-acts">${open && options.length > 1 ? chooser(r.id, "批准为", picked.label) : ""}
+    <button class="act" type="button" data-deny="${esc(r.id)}">${open ? "拒绝" : "删除"}</button><button class="act primary" type="button" data-allow="${esc(r.id)}"${open ? "" : " disabled"}>批准</button></div></div>`;
 }
 
 function account(a: Account, m: Model) {
   const own = m.user.id === a.id,
     sessions = a.sessions ?? [];
-  const label = a.master ? "Master" : a.admin ? "管理员" : "";
+  const roleLabel = a.master ? "Master" : a.admin ? "管理员" : "";
+  const tags =
+    (own ? '<span class="tag">自己</span>' : "") + (roleLabel ? `<span class="tag role">${roleLabel}</span>` : "");
   const role =
-    m.user.master && !a.master && !own ? field("设为管理员", toggle("role", !!a.admin, "设为管理员 " + a.name)) : "";
-  return `<div data-account="${esc(a.id)}">${fold(
-    m,
-    a.id,
-    face(a) +
-      words(esc(a.name), sessions.length ? `${sessions.length} 台设备` : "未登录") +
-      (label ? `<span class="tag">${label}</span>` : ""),
-    role +
-      sessions
+    m.user.master && !a.master && !own ? field("管理员权限", toggle("role", !!a.admin, "设为管理员 " + a.name)) : "";
+  const devices = sessions.length
+    ? sessions
         .map(
           (s) => `<div class="device-row">${disc(s.device)}${words(device(s.device), date(s.last_seen || s.created_at))}
-      <span class="v">${s.current ? "当前设备" : !a.master || own ? `<button class="act" data-revoke="${esc(s.id)}">删除</button>` : ""}</span></div>`,
+      <span class="v">${s.current ? '<span class="tag">当前设备</span>' : !a.master || own ? `<button class="act quiet" type="button" data-revoke="${esc(s.id)}"><span data-label>移除</span></button>` : ""}</span></div>`,
         )
-        .join(""),
+        .join("")
+    : '<div class="s-empty">暂无活跃登录设备</div>';
+  const count = `<span class="fold-meta num">${sessions.length ? `${sessions.length} 台设备` : "未登录"}</span>`;
+  return `<div class="member-item" data-account="${esc(a.id)}">${fold(
+    m,
+    a.id,
+    face(a) + words(esc(a.name), "", tags) + count,
+    role + devices,
   )}</div>`;
 }
 
 export function membersPage(m: Model) {
   const q = m.queue;
-  const apply = fold(
-    m,
-    "apply",
-    `<span class="disc">${icon("user-plus", 18)}</span>` +
-      words("允许申请", q?.requests.length ? `${q.requests.length} 个申请` : "无申请"),
-    q?.requests.map((r) => application(r, m)).join("") ?? "",
-    toggle("apply", !!q?.open, "允许申请", !q),
+  const requests = q?.requests ?? [];
+  const online = m.members.length;
+  const top = head(
+    `<span class="disc lg">${icon("users", 20)}</span>`,
+    "成员与申请",
+    `已注册 ${m.accounts.length}${online ? `　${online} 在线` : ""}`,
   );
-  const failed = m.directoryError ? field("读取失败", '<button class="act" data-sw="retry">重试</button>') : "";
-  const own = [...m.accounts].sort((a, b) => Number(b.id === m.user.id) - Number(a.id === m.user.id));
+  const failed = m.directoryError
+    ? `<div class="s-alert err" role="alert"><span>读取成员目录失败</span><button class="act" type="button" data-sw="retry">重试</button></div>`
+    : "";
+  const gateState = !q ? "读取中" : q.open ? "已开启" : "已关闭";
+  const gateRow = field("允许新申请", `<span class="s-muted">${gateState}</span>${toggle("apply", !!q?.open, "允许申请", !q)}`);
+  const emptyHint =
+    q?.open && !requests.length ? '<div class="s-empty">当前没有待处理的加入申请</div>' : "";
+  const reqBlock = requests.length
+    ? `<div id="requests-list">${block(requests.map((r) => application(r, m)).join(""), "待处理申请", String(requests.length))}</div>`
+    : "";
+  const own = [...m.accounts].sort(
+    (a, b) =>
+      Number(b.id === m.user.id) - Number(a.id === m.user.id) ||
+      Number(!!b.master) - Number(!!a.master) ||
+      Number(!!b.admin) - Number(!!a.admin),
+  );
   return (
-    `<div id="requests">${block(failed + apply)}</div>` +
-    `<div id="accounts">${m.accounts.length ? block(own.map((a) => account(a, m)).join(""), "成员", String(m.accounts.length)) : ""}</div>`
+    top +
+    failed +
+    `<div id="requests">${block(gateRow + emptyHint)}${reqBlock}</div>` +
+    `<div id="accounts">${m.accounts.length ? block(own.map((a) => account(a, m)).join(""), "全部成员", String(m.accounts.length)) : ""}</div>`
   );
 }
 
@@ -137,7 +155,7 @@ export class Directory {
   }
 
   async refresh() {
-    if (!can(this.m.user, "admin") || this.m.page !== "members") return;
+    if (!can(this.m.user, "admin")) return;
     const version = ++this.memberVersion;
     try {
       const { members } = await this.api.members();
@@ -145,7 +163,7 @@ export class Directory {
       this.m.accounts = members ?? [];
       this.draw();
     } catch (err) {
-      if (version === this.memberVersion) this.error(err);
+      if (version === this.memberVersion && this.m.page === "members") this.error(err);
     }
   }
 
@@ -192,7 +210,7 @@ export class Directory {
       at,
       `<div class="review" data-request="${esc(r.id)}"><div class="review-h"><b class="cut">${esc(r.name)}</b>${face(r)}</div>
       <p>申请加入　${device(r.device)}</p>
-      <div class="pair"><button data-deny="${esc(r.id)}">拒绝</button><button class="go" data-allow="${esc(r.id)}">批准</button></div></div>`,
+      <div class="pair"><button type="button" data-deny="${esc(r.id)}">拒绝</button><button class="primary" type="button" data-allow="${esc(r.id)}">批准</button></div></div>`,
       "pad",
     );
     if (panel)

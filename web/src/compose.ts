@@ -3,11 +3,12 @@ import { plain } from "./chat";
 import { icon } from "./icon";
 import type { Model } from "./model";
 import { accept, pick, shrink, type Shot } from "./picture";
-import { $, all, draw, esc, face, notice } from "./ui";
+import { $, all, draw, esc, face, notice, reduced } from "./ui";
 
 export const composer = `<form class="box" id="say">
-  <div id="ats" class="pop menu nobar" role="listbox" aria-label="成员" hidden></div>
-  <button id="answer" type="button" aria-label="取消引用" hidden></button><div id="shots" class="nobar" hidden></div>
+  <div id="ats" class="pop menu nobar" role="listbox" aria-label="成员" inert></div>
+  <div id="answer-wrap" class="reveal" inert><div class="reveal-in"><button id="answer" type="button" aria-label="取消引用"></button></div></div>
+  <div id="shots-wrap" class="reveal" inert><div class="reveal-in"><div id="shots" class="nobar"></div></div></div>
   <div class="typed"><button class="key" id="attach" type="button" aria-label="图片" title="图片">${icon("image-plus", 17)}</button>
   <textarea id="txt" rows="1" aria-label="消息" enterkeyhint="send" autocomplete="off"></textarea>
   <button class="send" aria-label="发送" disabled><span>${icon("arrow-up", 16)}</span></button></div></form>`;
@@ -70,7 +71,7 @@ export class Compose {
       const at = (e.target as Element).closest<HTMLElement>("[data-drop-shot]")?.dataset.dropShot;
       if (at === undefined || this.sending.has(this.m.view)) return;
       const [shot] = this.shots.get(this.m.view)!.splice(+at, 1);
-      URL.revokeObjectURL(shot.url);
+      window.setTimeout(() => URL.revokeObjectURL(shot.url), 240);
       this.draw();
     };
     const list = $("#ats");
@@ -84,7 +85,7 @@ export class Compose {
       e.preventDefault();
       void this.send();
     };
-    this.draw();
+    this.draw(true);
   }
 
   /** The message to answer; none: not any more. */
@@ -95,32 +96,52 @@ export class Compose {
     this.text.focus();
   }
 
-  draw() {
+  private snapRows() {
+    for (const id of ["#answer-wrap", "#shots-wrap"]) {
+      const el = $(id);
+      if (!el) continue;
+      el.classList.add("snap");
+      requestAnimationFrame(() => el.classList.remove("snap"));
+    }
+  }
+
+  draw(snap = false) {
     const text = this.text;
     if (!text) return;
+    if (snap) this.snapRows();
     const id = this.m.view,
       shots = this.shots.get(id) ?? [],
       busy = this.sending.has(id);
     text.style.height = "";
     text.style.height = Math.min(text.scrollHeight, 220) + "px";
-    $<HTMLButtonElement>(".send").disabled = busy || (!text.value.trim() && !shots.length);
+    const sendBtn = $<HTMLButtonElement>(".send");
+    sendBtn.disabled = busy || (!text.value.trim() && !shots.length);
+    sendBtn.classList.toggle("busy", busy);
+    draw($("span", sendBtn), busy ? `<i class="ic spin">${icon("loader", 15)}</i>` : icon("arrow-up", 16));
+
     const item = this.m.logs.find((x) => x.id === this.replies.get(id));
     if (!item) this.replies.delete(id);
-    const answer = $("#answer");
-    answer.hidden = !item;
+    const answerWrap = $("#answer-wrap"),
+      answer = $("#answer");
+    answerWrap.toggleAttribute("data-open", !!item);
+    answerWrap.inert = !item;
     if (item) draw(answer, `${icon("reply", 13)}<b>${esc(item.user_name)}</b><span class="cut">${esc(plain(item))}</span>`);
-    const tray = $("#shots");
-    tray.hidden = !shots.length;
+
+    const shotsWrap = $("#shots-wrap"),
+      tray = $("#shots");
+    shotsWrap.toggleAttribute("data-open", shots.length > 0);
+    shotsWrap.inert = !shots.length;
     tray.classList.toggle("busy", busy);
-    draw(
-      tray,
-      shots
-        .map(
-          (s, i) =>
-            `<span class="shot"><img src="${s.url}" alt=""><button type="button" data-drop-shot="${i}" aria-label="移除">${icon("x", 12)}</button></span>`,
-        )
-        .join(""),
-    );
+    if (shots.length)
+      draw(
+        tray,
+        shots
+          .map(
+            (s, i) =>
+              `<span class="shot"><img src="${s.url}" alt=""><button type="button" data-drop-shot="${i}" aria-label="移除">${icon("x", 12)}</button></span>`,
+          )
+          .join(""),
+      );
   }
 
   private async attach(files: File[]) {
@@ -149,10 +170,16 @@ export class Compose {
     const shots = this.shots.get(id) ?? [];
     if (this.sending.has(id) || (!text && !shots.length)) return;
     if ([...text].length > 1000) return notice("消息最多 1000 字");
-    this.write("");
+    if (!reduced())
+      $(".send span")?.animate([{ transform: "scale(0.86)" }, { transform: "none" }], {
+        duration: 200,
+        easing: "cubic-bezier(0.2, 0.9, 0.3, 1)",
+      });
+    // Ir's composer snap: rows over the box collapse together as the sent bubble rises in.
+    this.snapRows();
     this.replies.delete(id);
     if (shots.length) this.sending.add(id);
-    this.draw();
+    this.write("");
     this.text.focus();
     let first = true;
     try {
@@ -163,8 +190,11 @@ export class Compose {
         this.sent(await this.api.chat(id, { text, image_url, reply_to: first ? reply : undefined }));
         first = false;
         text = "";
-        if (shot) URL.revokeObjectURL(shots.shift()!.url);
-        this.draw();
+        if (shot) {
+          const url = shots.shift()!.url;
+          window.setTimeout(() => URL.revokeObjectURL(url), 240);
+        }
+        this.draw(true);
       } while (shots.length);
     } catch (e) {
       if (first && !this.m.drafts.get(id)) {
@@ -226,7 +256,10 @@ export class Compose {
 
   private list() {
     const el = $("#ats");
-    el.hidden = !this.options.length;
+    const open = this.options.length > 0;
+    el.toggleAttribute("data-open", open);
+    el.inert = !open;
+    if (!open) return;
     draw(
       el,
       this.options
@@ -242,7 +275,10 @@ export class Compose {
   private close() {
     this.options = [];
     const el = $("#ats");
-    if (el) el.hidden = true;
+    if (el) {
+      el.removeAttribute("data-open");
+      el.inert = true;
+    }
   }
 
   private name(p: Member) {

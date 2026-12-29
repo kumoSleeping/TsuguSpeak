@@ -1,25 +1,41 @@
 import { membersPage } from "./members";
 import { metrics } from "./network";
 import { icon, type Icon } from "./icon";
-import { $, app, brand, callStatus, esc, faceKey, patch, segments, toggle } from "./ui";
+import {
+  $,
+  all,
+  app,
+  brand,
+  callStatus,
+  draw,
+  esc,
+  faceKey,
+  patch,
+  phone,
+  reduced,
+  segments,
+  theme,
+  themeNames,
+  themes,
+  toggle,
+} from "./ui";
 import type { Model } from "./model";
 
-// Each page's own quiet colour, as in Ir's settings list.
-const pages: Record<string, [string, Icon, string]> = {
-  server: ["服务器", "server", "oklch(.6 .02 260)"],
-  members: ["成员", "users", "oklch(.6 .1 150)"],
-  net: ["语音", "audio-lines", "oklch(.64 .1 70)"],
-  agent: ["语音 Agent", "bot", "oklch(.58 .11 300)"],
-  update: ["更新", "arrow-up", "oklch(.58 .09 235)"],
-};
 export const bitrates = [24, 32, 48, 64];
 
-/** Ir's Field: its name at the left, its value or control at the right. */
-export const field = (name: string, value: string) =>
-  `<div class="fd"><span class="nm">${esc(name)}</span><span class="v num">${value}</span></div>`;
-/** Ir's Block: apart from the next by a hairline and its room. */
+let lastCues = true;
+
+/** Ir's Head: the section's mark or face, its title, and live figures under it. */
+export const head = (faceHtml: string, title: string, figures = "", tag = "") =>
+  `<header class="s-head"><span class="s-face">${faceHtml}</span><div class="s-title"><div class="s-name"><h1>${title}</h1>${tag ? `<span class="tag">${tag}</span>` : ""}</div>${figures ? `<div class="s-figs num">${figures}</div>` : ""}</div></header>`;
+
+/** Ir's Field: its name (and optional faint hint) at the left, its value or control at the right. */
+export const field = (name: string, value: string, hint = "") =>
+  `<div class="fd"><span class="nm">${esc(name)}${hint ? `<small>${esc(hint)}</small>` : ""}</span><span class="v num">${value}</span></div>`;
+
+/** Ir's Block: apart from the next by a hairline and generous breathing room. */
 export const block = (body: string, title = "", note = "") =>
-  `<section class="bk">${title ? `<h2>${title}<span class="num">${note}</span></h2>` : ""}${body}</section>`;
+  `<section class="bk">${title ? `<h2><span>${title}</span>${note ? `<span class="num">${note}</span>` : ""}</h2>` : ""}<div class="bk-list">${body}</div></section>`;
 
 export function networkDetails(model: Model) {
   if (model.media !== "live") return "";
@@ -32,91 +48,313 @@ function bytes(size: number) {
   return size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.ceil(size / 1024)} KB`;
 }
 
+function stamp(ms?: number) {
+  if (!ms) return "";
+  return new Date(ms).toLocaleString("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function serverPage(m: Model) {
+  const name = m.settings.server_name || app;
+  const rooms = m.channels.filter((c) => c.type === 3).length;
+  const online = m.members.length;
+  const custom = !!m.settings.face;
+  return (
+    head(
+      faceKey("server-face", "换图标", brand(m.settings.face, 48)),
+      esc(name),
+      `${rooms} 个语音频道　${online} 在线`,
+    ) +
+    block(
+      `<div class="fd"><label class="nm" for="server-name">服务器名称</label><span class="v"><input class="field" id="server-name" value="${esc(name)}" maxlength="32" placeholder="${app}" autocomplete="off"></span></div>` +
+        field(
+          "服务器图标",
+          `<span class="s-muted">${custom ? "已自定义" : "默认图标"}</span><button class="act" type="button" data-face-pick>${custom ? "更换或移除" : "上传图标"}</button>`,
+        ),
+    )
+  );
+}
+
+function netPage(m: Model) {
+  const s = m.settings;
+  const enabled = s.routes.filter((r) => r.enabled || r.id === s.default_route_id).length;
+  const routes = s.routes
+    .map((r) => {
+      const def = r.id === s.default_route_id;
+      const on = def || r.enabled;
+      return `<div class="fd route-row"><span class="nm route-nm"><span class="dot" data-q="${on ? "ok" : ""}"></span><span class="cut">${esc(r.name)}</span>${def ? '<span class="tag">默认</span>' : ""}</span><span class="v num">${def ? '<span class="s-muted">默认启用</span>' : toggle(r.id, r.enabled, r.name)}</span></div>`;
+    })
+    .join("");
+  return (
+    head(
+      `<span class="disc lg">${icon("audio-lines", 20)}</span>`,
+      "线路与音质",
+      `上限 ${s.bitrate_cap_kbps} kbps　${enabled} / ${s.routes.length} 线路启用`,
+    ) +
+    (m.media === "live" ? block('<div class="media-network"></div>', "当前通话", "实时") : "") +
+    block(
+      field(
+        "全局码率上限",
+        `${segments("cap", "码率上限", bitrates.indexOf(s.bitrate_cap_kbps), bitrates.map(String))}<span class="s-unit">kbps</span>`,
+      ),
+    ) +
+    block(routes, "通话线路", `${enabled} / ${s.routes.length}`)
+  );
+}
+
+function lookPage() {
+  const idx = themes.indexOf(theme());
+  const opts = [
+    `${icon("sun", 14)}<span>浅色</span>`,
+    `${icon("moon", 14)}<span>深色</span>`,
+    `${icon("monitor", 14)}<span>跟随系统</span>`,
+  ];
+  return (
+    head(`<span class="disc lg">${icon("sun-moon", 20)}</span>`, "外观", `当前主题　${themeNames[idx]}`) +
+    block(
+      field("界面主题", segments("theme", "界面主题", idx, opts, [...themeNames])) +
+        field("进出与操作提示音", toggle("cues", lastCues, "提示音")),
+    )
+  );
+}
+
+function agentPage(m: Model) {
+  const on = m.settings.voice_agent_enabled;
+  return (
+    head(`<span class="disc lg">${icon("bot", 20)}</span>`, "语音 Agent", on ? "已允许接入" : "未开启", "实验") +
+    block(field("允许邀请语音 Agent", toggle("agent", on, "允许邀请语音 Agent")))
+  );
+}
+
 function updatePage(m: Model) {
   const u = m.update,
     busy = m.updateBusy;
-  const action = (name: string, text: string, disabled = busy) =>
-    `<button class="act" data-update="${name}"${disabled ? " disabled" : ""}><span data-label>${text}</span></button>`;
+  const action = (name: string, text: string, primary = false, disabled = busy, spinning = false) =>
+    `<button class="act${primary ? " primary" : ""}" type="button" data-update="${name}"${disabled ? " disabled" : ""}>${spinning ? `<span class="ic spin">${icon("refresh", 13)}</span>` : name === "check" ? `<span class="ic">${icon("refresh", 13)}</span>` : ""}<span data-label>${text}</span></button>`;
   const error = m.updateError || (u?.error ? `更新失败：${u.error}` : u?.phase === "failed" ? "更新失败" : "");
-  const message = error ? `<p class="note err" role="alert">${esc(error)}</p>` : "";
-  if (!u) return error ? block(field("版本", action("read", "重试")) + message) : "";
+  const alert = error ? `<div class="s-alert err" role="alert"><span>${esc(error)}</span></div>` : "";
+  const top = head(
+    `<span class="disc lg">${icon("arrow-up", 20)}</span>`,
+    "系统更新",
+    u ? `当前版本 ${esc(u.current)}` : "正在获取版本状态",
+  );
+  if (!u)
+    return (
+      top +
+      block(
+        field("版本状态", error ? action("read", "重试", false, false) : '<span class="s-muted">读取中</span>') + alert,
+      )
+    );
   const downloading = u.phase === "downloading",
-    restarting = u.phase === "restarting";
+    restarting = u.phase === "restarting",
+    checking = u.phase === "checking";
   const size = u.size ?? 0,
     progress = size > 0 ? Math.min(100, Math.max(0, Math.floor(((u.got ?? 0) * 100) / size))) : null;
   const latest = u.checkedAt && !u.available && !busy && !error;
+  const checked = stamp(u.checkedAt);
+  const state = checking
+    ? "正在检查"
+    : latest
+      ? checked
+        ? `已是最新　${checked}`
+        : "已是最新"
+      : !u.source
+        ? "手动部署"
+        : checked
+          ? `上次检查 ${checked}`
+          : "";
   let body = field(
-    "版本",
-    `${latest ? "<span>已是最新</span>" : ""}${esc(u.current)}${u.source ? action("check", u.phase === "checking" ? "检查中" : "检查更新") : ""}`,
+    "当前版本",
+    `<code class="ver">${esc(u.current)}</code>${u.source ? action("check", checking ? "检查中" : "检查更新", false, busy, checking) : ""}`,
+    state,
   );
-  if (u.source) body += field("Beta 更新", toggle("beta", u.beta, "Beta 更新", busy));
+  if (u.source) body += field("Beta 更新通道", toggle("beta", u.beta, "Beta 更新", busy));
+
+  let card = "";
   if (u.available || downloading || restarting) {
-    const state = restarting ? "重启中" : downloading ? `下载中${progress === null ? "" : ` ${progress}%`}` : "";
-    body += field(
-      `新版本 ${u.latest ?? ""}`,
-      state || `${size ? bytes(size) : ""}${action("install", "更新并重启")}`,
-    );
-    if (downloading)
-      body += `<div class="cap" role="progressbar" aria-label="下载进度" ${progress === null ? "" : `aria-valuenow="${progress}"`}><i style="transform:scaleX(${(progress ?? 0) / 100})"></i></div>`;
-    if (u.notes) body += `<p class="note">${esc(u.notes)}</p>`;
+    const right = restarting
+      ? `<span class="s-state"><span class="ic spin">${icon("loader", 14)}</span>重启中</span>`
+      : downloading
+        ? `<span class="s-state"><span class="ic spin">${icon("loader", 14)}</span>下载中${progress === null ? "" : ` ${progress}%`}</span>`
+        : action("install", "更新并重启", true);
+    card = `<section class="update-card"><div class="uc-head"><div class="uc-title"><span class="dot" data-q="bad"></span><b>新版本 ${esc(u.latest ?? "")}</b>${size ? `<span class="s-muted num">${bytes(size)}</span>` : ""}</div><div class="v num">${right}</div></div>${
+      downloading
+        ? `<div class="cap" role="progressbar" aria-label="下载进度"${progress === null ? "" : ` aria-valuenow="${progress}"`}><i style="transform:scaleX(${(progress ?? 0) / 100})"></i></div>`
+        : ""
+    }${u.notes ? `<div class="note">${esc(u.notes)}</div>` : ""}</section>`;
   }
-  body += message;
-  return block(body) + (u.engine_restart_pending ? block(field("语音引擎有新版本", action("engine", "重启"))) : "");
+
+  const engine = u.engine_restart_pending
+    ? block(field("语音引擎有新版本", action("engine", "重启引擎")))
+    : "";
+
+  return top + card + block(body) + engine + alert;
+}
+
+export interface SettingsSection {
+  id: string;
+  nav: string;
+  title: string;
+  icon: Icon;
+  group: string;
+  tag?: string;
+  face?: (m: Model) => string;
+  meta?: (m: Model) => string;
+  render: (m: Model) => string;
+}
+
+/** Modular section registry: new tabs (e.g. Sound Pack) slot straight into this list. */
+export const sections: SettingsSection[] = [
+  {
+    id: "server",
+    nav: "服务器",
+    title: "服务器",
+    icon: "server",
+    group: "管理",
+    face: (m) => `<span class="nav-brand">${brand(m.settings.face, 24)}</span>`,
+    meta: (m) => `<span class="nav-meta cut">${esc(m.settings.server_name || app)}</span>`,
+    render: serverPage,
+  },
+  {
+    id: "members",
+    nav: "成员",
+    title: "成员与申请",
+    icon: "users",
+    group: "管理",
+    meta: (m) => {
+      const waiting = m.queue?.open ? m.queue.requests.length : 0;
+      if (waiting) return `<span class="nav-badge num">${waiting}</span>`;
+      return m.accounts.length ? `<span class="nav-meta num">${m.accounts.length}</span>` : "";
+    },
+    render: membersPage,
+  },
+  {
+    id: "net",
+    nav: "语音",
+    title: "线路与音质",
+    icon: "audio-lines",
+    group: "管理",
+    meta: (m) => `<span class="nav-meta num">${m.settings.bitrate_cap_kbps} kbps</span>`,
+    render: netPage,
+  },
+  {
+    id: "look",
+    nav: "外观",
+    title: "外观",
+    icon: "sun-moon",
+    group: "偏好与系统",
+    meta: () => `<span class="nav-meta">${themeNames[themes.indexOf(theme())]}</span>`,
+    render: lookPage,
+  },
+  {
+    id: "agent",
+    nav: "语音 Agent",
+    title: "语音 Agent",
+    icon: "bot",
+    group: "偏好与系统",
+    tag: "实验",
+    meta: (m) => (m.settings.voice_agent_enabled ? '<span class="nav-meta">开启</span>' : ""),
+    render: agentPage,
+  },
+  {
+    id: "update",
+    nav: "更新",
+    title: "系统更新",
+    icon: "arrow-up",
+    group: "偏好与系统",
+    meta: (m) =>
+      m.update?.available
+        ? `<span class="nav-new num"><span class="dot" data-q="bad"></span>${esc(m.update.latest ?? "新版本")}</span>`
+        : m.update?.current
+          ? `<span class="nav-meta num">${esc(m.update.current)}</span>`
+          : "",
+    render: updatePage,
+  },
+];
+
+function sectionOf(id: string) {
+  return sections.find((s) => s.id === id) ?? sections[0];
 }
 
 function pageBody(m: Model) {
-  if (m.page === "members") return membersPage(m);
-  if (m.page === "update") return updatePage(m);
-  if (m.page === "server")
-    return block(
-      field("图标", faceKey("server-face", "换图标", brand(m.settings.face))) +
-        `<div class="fd"><label class="nm" for="server-name">名称</label><input class="field" id="server-name" value="${esc(m.settings.server_name || app)}" maxlength="32" autocomplete="off"></div>`,
-    );
-  const s = m.settings;
-  if (m.page === "agent") return block(field("允许邀请", toggle("agent", s.voice_agent_enabled, "允许邀请语音 Agent")));
-  return (
-    (m.media === "live" ? block('<div class="media-network"></div>', "当前通话") : "") +
-    block(
-      field(
-        "码率上限",
-        `${segments("cap", "码率上限", bitrates.indexOf(s.bitrate_cap_kbps), bitrates.map(String))}<span>kbps</span>`,
-      ),
-    ) +
-    block(
-      s.routes
-        .map((r) => field(r.name, r.id === s.default_route_id ? "默认" : toggle(r.id, r.enabled, r.name)))
-        .join(""),
-      "线路",
-    )
-  );
+  return sectionOf(m.page).render(m);
+}
+
+function navList(m: Model) {
+  const active = !phone.matches || $("#app").classList.contains("in");
+  let out = "",
+    group = "";
+  for (const s of sections) {
+    if (s.group !== group) {
+      if (group) out += "</div>";
+      group = s.group;
+      out += `<div class="nav-g"><span class="nav-gt">${esc(group)}</span>`;
+    }
+    const lead = s.face ? s.face(m) : `<span class="nav-ic">${icon(s.icon, 15)}</span>`;
+    out += `<button class="nav" type="button" data-page="${s.id}" role="treeitem" aria-selected="${active && s.id === m.page}">${lead}<span class="nav-nm"><span class="cut">${s.nav}</span>${s.tag ? `<span class="tag">${s.tag}</span>` : ""}</span>${s.meta ? s.meta(m) : ""}<span class="nav-chev only-phone">${icon("chevron-right", 15)}</span></button>`;
+  }
+  return out + (group ? "</div>" : "");
+}
+
+function barHtml(s: SettingsSection) {
+  return `<button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button><div class="crumb"><span class="not-phone">设置</span><i class="not-phone">/</i><b>${s.nav}</b>${s.tag ? `<span class="tag">${s.tag}</span>` : ""}</div>${callStatus}`;
 }
 
 let previous = "";
-/** What a press already changed in place is not drawn again. */
-export function settle(m: Model) {
-  previous = m.page + pageBody(m);
+let previousPage = "";
+
+/** Keep nav selection accurate when backing out to the mobile settings list. */
+export function syncSettingsNav(m: Model) {
+  if (!m.page) return;
+  const active = !phone.matches || $("#app").classList.contains("in");
+  for (const b of all<HTMLElement>("#tree .nav"))
+    b.setAttribute("aria-selected", String(active && b.dataset.page === m.page));
 }
 
-export function settings(m: Model) {
-  const body = pageBody(m);
-  if ($(".pg") && previous === m.page + body) return;
-  const same = $(".pg") && previous.startsWith(m.page);
-  previous = m.page + body;
+/** What a press already changed in place is not drawn again. */
+export function settle(m: Model) {
+  previousPage = m.page;
+  previous = m.page + "\0" + pageBody(m);
+}
+
+export function settings(m: Model, audio?: { cues: boolean }) {
+  if (audio) lastCues = audio.cues;
+  const sec = sectionOf(m.page);
+  m.page = sec.id;
+  draw($("#tree"), navList(m));
+  const body = sec.render(m);
+  const key = sec.id + "\0" + body;
+  const hasPg = !!$(".pg");
+  if (hasPg && previous === key) return;
+  const same = hasPg && previousPage === sec.id;
+  previousPage = sec.id;
+  previous = key;
   if (same) {
-    patch($(".pg > div"), body);
+    patch($(".pg-in"), body);
     return;
   }
-  const [name, i, color] = pages[m.page];
-  const tag = (key: string) => (key === "agent" ? '<span class="tag">实验</span>' : "");
-  $("#tree").innerHTML = Object.entries(pages)
-    .map(
-      ([key, [label, item, c]]) =>
-        `<button class="nav" data-page="${key}" role="treeitem" aria-selected="${key === m.page}"><span style="color:${c}">${icon(item, 18)}</span>${label}${tag(key)}</button>`,
-    )
-    .join("");
   delete $("#room").dataset.pane;
+  if (hasPg) {
+    draw($("#room .bar"), barHtml(sec));
+    const pg = $(".pg"),
+      inner = $(".pg-in");
+    pg.scrollTop = 0;
+    patch(inner, body);
+    if (!reduced() && !phone.matches)
+      inner.animate(
+        [
+          { opacity: 0, transform: "translateY(4px)" },
+          { opacity: 1, transform: "none" },
+        ],
+        { duration: 160, easing: "cubic-bezier(0.25, 0.85, 0.35, 1)" },
+      );
+    return;
+  }
   $("#room").innerHTML =
-    `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
-    <span class="chi" style="color:${color}">${icon(i, 18)}</span><div class="crumb"><span>设置</span><i>/</i>${name}${tag(m.page)}</div>${callStatus}</div>
-    <div class="pg nobar"><div>${body}</div></div>`;
+    `<div class="bar" data-app-drag>${barHtml(sec)}</div><div class="pg nobar"><div class="pg-in">${body}</div></div>`;
 }

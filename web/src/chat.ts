@@ -175,10 +175,11 @@ export function jump(id: string) {
   el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
   const spot = $(".bub,.pic", el),
     own = getComputedStyle(spot).backgroundColor;
-  const deep = getComputedStyle(document.documentElement).getPropertyValue("--ink-4");
-  spot.animate([{ backgroundColor: deep }, { backgroundColor: deep, offset: 0.3 }, { backgroundColor: own }], {
-    duration: 900,
-    delay: still ? 0 : 200,
+  const deep = getComputedStyle(document.documentElement).getPropertyValue("--fill-2");
+  spot.animate([{ backgroundColor: own }, { backgroundColor: deep, offset: 0.22 }, { backgroundColor: deep, offset: 0.55 }, { backgroundColor: own }], {
+    duration: 760,
+    delay: still ? 0 : 180,
+    easing: "cubic-bezier(0.25, 0.85, 0.35, 1)",
   });
 }
 
