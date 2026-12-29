@@ -106,7 +106,7 @@ func (s *SQLiteStore) migrate() error {
 	default:
 		return fmt.Errorf("unsupported database version %d", version)
 	}
-	if _, err = tx.Exec(timelineSchema); err != nil {
+	if _, err = tx.Exec(timelineSchema + loginSchema); err != nil {
 		return err
 	}
 	return tx.Commit()

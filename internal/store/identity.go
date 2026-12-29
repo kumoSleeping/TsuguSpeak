@@ -41,6 +41,13 @@ type Sessions interface {
 	SetRole(actor, target string, admin bool) (User, error)
 	Revoke(actor User, target, sessionID string) error
 	Logout(sessionID string) error
+	IssueLink(Link) error
+	PeekLink(hash string) (User, error)
+	RedeemLink(hash, name string, session Session) (User, error)
+	SetPassword(userID, hash string) error
+	HasPassword(userID string) (bool, error)
+	Password(name string) (userID, hash string, err error)
+	Enter(userID string, session Session) (User, error)
 }
 
 type queryer interface{ QueryRow(string, ...any) *sql.Row }
@@ -148,10 +155,30 @@ func (s *SQLiteStore) Login(name string, master bool, session Session) (User, er
 }
 
 func (s *SQLiteStore) Rename(id, name string) (User, error) {
-	if _, err := s.db.Exec("UPDATE users SET name=? WHERE id=? AND approved", name, id); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return User{}, err
 	}
-	return profile(s.db, id)
+	defer tx.Rollback()
+	var has bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM passwords WHERE user_id=?)", id).Scan(&has); err != nil {
+		return User{}, err
+	}
+	if has {
+		if taken, err := nameTaken(tx, id, name); err != nil {
+			return User{}, err
+		} else if taken {
+			return User{}, fault.NameTaken
+		}
+	}
+	if _, err = tx.Exec("UPDATE users SET name=? WHERE id=? AND approved", name, id); err != nil {
+		return User{}, err
+	}
+	u, err := profile(tx, id)
+	if err != nil {
+		return User{}, err
+	}
+	return u, tx.Commit()
 }
 
 func (s *SQLiteStore) Members(current string) ([]MemberInfo, error) {
@@ -248,8 +275,18 @@ func (s *SQLiteStore) Revoke(actor User, target, id string) error {
 	if n, _ := result.RowsAffected(); id != "" && n != 1 {
 		return fault.NotFound
 	}
+	// Nor may a link the removed device had issued let it back in.
+	if _, err = tx.Exec("DELETE FROM login_links WHERE issuer_session=?", id); err != nil {
+		return err
+	}
 	// A previously approved but uncollected device must not undo a full revocation.
 	if id == "" {
+		if _, err = tx.Exec("DELETE FROM login_links WHERE user_id=? OR issued_by=?", target, target); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("DELETE FROM passwords WHERE user_id=?", target); err != nil {
+			return err
+		}
 		if _, err = tx.Exec("UPDATE applications SET status='rejected' WHERE status='approved' AND user_id=?", target); err != nil {
 			return err
 		}

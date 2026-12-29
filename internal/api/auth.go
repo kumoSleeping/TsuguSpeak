@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 
 	"tsuguspeak/internal/access"
@@ -75,6 +76,7 @@ func (s Server) identity(mux *http.ServeMux) {
 		s.Hub.AdminEvent("auth.members.updated", nil)
 		return map[string]any{"user": u}, nil
 	}))
+	s.logins(mux)
 	mux.HandleFunc("GET /v1/internal/auth.requests", s.adminGet(func(store.User) (any, error) { return s.Auth.Requests() }))
 	type approval struct {
 		ID     string `json:"id"`
@@ -153,5 +155,93 @@ func (s Server) identity(mux *http.ServeMux) {
 		s.Hub.Revoke(q.ID, q.SessionID)
 		s.Hub.AdminEvent("auth.members.updated", nil)
 		return nil, nil
+	}))
+}
+
+// logins: one-time links and name with password, beside the approval queue.
+func (s Server) logins(mux *http.ServeMux) {
+	const prefix = "POST /v1/internal/auth."
+	// signedIn ends the session this browser held before it became someone else's.
+	signedIn := func(u, before store.User) (any, error) {
+		if before.SessionID != "" {
+			// The new cookie is already on its way: a failure here must not read as a failed sign-in.
+			if err := s.Auth.End(before.SessionID); err != nil {
+				slog.Error("end replaced session", "error", err)
+			}
+			s.Hub.Revoke(before.ID, before.SessionID)
+		}
+		s.Hub.AdminEvent("auth.members.updated", nil)
+		return map[string]any{"user": u}, nil
+	}
+	type issue struct {
+		ID     string `json:"user_id"`
+		Invite bool   `json:"invite"`
+	}
+	mux.HandleFunc(prefix+"link.issue", post(s, func(u store.User, q issue, _ *http.Request) (any, error) {
+		if (q.ID == "") != q.Invite {
+			return nil, fault.BadInput
+		}
+		// Anyone may link their own account elsewhere; for others it is the Master's alone.
+		if q.ID != u.ID {
+			if err := access.Check(u, access.Master, ""); err != nil {
+				return nil, err
+			}
+		}
+		token, expires, err := s.Auth.Issue(u, q.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"token": token, "expires_at": expires * 1000}, nil
+	}))
+	type link struct {
+		Token string `json:"token"`
+	}
+	mux.HandleFunc(prefix+"link", public(func(_ http.ResponseWriter, _ *http.Request, q link) (any, error) {
+		u, err := s.Auth.Peek(q.Token)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"name": u.Name}, nil
+	}))
+	type redeem struct {
+		Token string `json:"token"`
+		Name  string `json:"name"`
+	}
+	mux.HandleFunc(prefix+"redeem", public(func(w http.ResponseWriter, r *http.Request, q redeem) (any, error) {
+		before, _ := s.Auth.Current(r)
+		u, err := s.Auth.Redeem(w, r, q.Token, q.Name)
+		if err != nil {
+			return nil, err
+		}
+		return signedIn(u, before)
+	}))
+	type login struct {
+		Name     string `json:"name"`
+		Password string `json:"password"`
+	}
+	mux.HandleFunc(prefix+"login", public(func(w http.ResponseWriter, r *http.Request, q login) (any, error) {
+		before, _ := s.Auth.Current(r)
+		u, err := s.Auth.PasswordLogin(w, r, q.Name, q.Password)
+		if err != nil {
+			return nil, err
+		}
+		return signedIn(u, before)
+	}))
+	mux.HandleFunc("GET /v1/internal/auth.password", reply(func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		u, err := s.Auth.Current(r)
+		if err != nil {
+			return nil, err
+		}
+		set, err := s.Auth.HasPassword(u.ID)
+		return map[string]bool{"set": set}, err
+	}))
+	type password struct {
+		Password *string `json:"password"`
+	}
+	mux.HandleFunc(prefix+"password", post(s, func(u store.User, q password, _ *http.Request) (any, error) {
+		if q.Password == nil {
+			return nil, fault.BadInput
+		}
+		return nil, s.Auth.SetPassword(u, *q.Password)
 	}))
 }

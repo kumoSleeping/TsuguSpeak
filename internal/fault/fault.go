@@ -25,6 +25,10 @@ var (
 	ApplicationExpired = &Kind{410, "expired", "申请已过期"}
 	AmbiguousName      = &Kind{409, "ambiguous_name", "有同名申请，请指定申请 ID"}
 	AlreadyClaimed     = &Kind{409, "already_claimed", "Master 已认领"}
+	LinkExpired        = &Kind{410, "link_expired", "链接已失效"}
+	WrongLogin         = &Kind{403, "wrong_login", "名字或密码不对"}
+	NameTaken          = &Kind{409, "name_taken", "已有同名成员设了密码，请换个名字"}
+	WeakPassword       = &Kind{400, "weak_password", "密码至少 4 位"}
 
 	UpdateBusy       = &Kind{409, "update_busy", "更新中"}
 	UpToDate         = &Kind{409, "up_to_date", "已是最新版本"}

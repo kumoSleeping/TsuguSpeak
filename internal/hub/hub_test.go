@@ -45,13 +45,13 @@ func TestLastSocketGraceAndReconnect(t *testing.T) {
 			}
 		}
 		h.Disconnect(first)
-		check(11*time.Second, media.Publish)
+		check(hub.Grace+time.Second, media.Publish)
 		h.Disconnect(second)
-		check(9*time.Second, media.Publish)
+		check(hub.Grace-time.Second, media.Publish)
 		third := connect()
 		check(2*time.Second, media.Publish)
 		h.Disconnect(third)
-		check(10*time.Second, media.Absent)
+		check(hub.Grace, media.Absent)
 		state := h.State(u)
 		logs, err := h.Logs(u, "one")
 		if err != nil || len(state.Members) != 0 || len(logs) != 2 || logs[1].Kind != "leave" {
@@ -245,7 +245,7 @@ func TestHotRestartRestoresSlotsBeforeFirstSnapshot(t *testing.T) {
 		if m.ID != a.ID || m.ChannelID != "one" || m.Mic || m.Snd || m.RouteID != "hk" {
 			t.Fatalf("restored slot: %+v", m)
 		}
-		<-time.After(9 * time.Second)
+		<-time.After(hub.Grace - time.Second)
 		synctest.Wait()
 		if after.Permission("ch_one", b.ID) != media.Absent || after.Permission("ch_one", a.ID) != media.Publish {
 			t.Fatal("grace did not expire exactly once for the absent peer")

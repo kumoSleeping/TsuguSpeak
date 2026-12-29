@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -27,6 +28,7 @@ type Provider interface {
 	Current(*http.Request) (store.User, error)
 	Session(http.ResponseWriter, *http.Request, string) (store.User, error)
 	Logout(http.ResponseWriter, *http.Request, store.User) error
+	End(sessionID string) error
 	Apply(*http.Request, string, string) (store.Application, bool, error)
 	Poll(http.ResponseWriter, *http.Request, string, string) (string, store.User, error)
 	Claim(http.ResponseWriter, *http.Request, string, string) (store.User, error)
@@ -36,12 +38,19 @@ type Provider interface {
 	Members(string) ([]store.MemberInfo, error)
 	SetRole(string, string, bool) (store.User, error)
 	Revoke(store.User, string, string) error
+	Issue(store.User, string) (string, int64, error)
+	Peek(string) (store.User, error)
+	Redeem(http.ResponseWriter, *http.Request, string, string) (store.User, error)
+	PasswordLogin(http.ResponseWriter, *http.Request, string, string) (store.User, error)
+	SetPassword(store.User, string) error
+	HasPassword(string) (bool, error)
 }
 
 type BrowserProvider struct {
 	store.Sessions
 	adminToken string
 	claimPath  string
+	passwords  access.Limiter
 }
 
 const lifetime = 180 * 24 * time.Hour
@@ -187,6 +196,11 @@ func (p *BrowserProvider) Logout(w http.ResponseWriter, r *http.Request, u store
 	return nil
 }
 
+// End drops a session without touching the cookie, for a browser that now holds another.
+func (p *BrowserProvider) End(sessionID string) error {
+	return p.Sessions.Logout(sessionID)
+}
+
 func (p *BrowserProvider) Apply(r *http.Request, name, verifier string) (store.Application, bool, error) {
 	name = strings.TrimSpace(name)
 	v, err := base64.RawURLEncoding.Strict().DecodeString(verifier)
@@ -229,4 +243,79 @@ func (p *BrowserProvider) Claim(w http.ResponseWriter, r *http.Request, name, to
 		os.Remove(p.claimPath)
 	}
 	return u, err
+}
+
+const linkLifetime = 24 * time.Hour
+
+// Issue makes a one-time login for a member, or an invitation when target is empty.
+// The caller has already decided that u may issue it.
+func (p *BrowserProvider) Issue(u store.User, target string) (string, int64, error) {
+	token := randomToken()
+	expires := time.Now().Add(linkLifetime).Unix()
+	err := p.IssueLink(store.Link{Hash: digest(token), UserID: target, IssuedBy: u.ID, IssuerSession: u.SessionID, Expires: expires})
+	return token, expires, err
+}
+
+func (p *BrowserProvider) Peek(token string) (store.User, error) {
+	return p.PeekLink(digest(token))
+}
+
+func (p *BrowserProvider) Redeem(w http.ResponseWriter, r *http.Request, token, name string) (store.User, error) {
+	name = strings.TrimSpace(name)
+	if name != "" && !validName(name) {
+		return store.User{}, fault.BadInput
+	}
+	session, cookie := newSession(r)
+	u, err := p.RedeemLink(digest(token), name, session)
+	if err == nil {
+		setCookie(w, r, cookie)
+	}
+	return u, err
+}
+
+func (p *BrowserProvider) PasswordLogin(w http.ResponseWriter, r *http.Request, name, password string) (store.User, error) {
+	name = strings.TrimSpace(name)
+	if !validName(name) || password == "" || len(password) > maxPassword {
+		return store.User{}, fault.WrongLogin
+	}
+	id, hash, err := p.Password(name)
+	if err != nil {
+		return store.User{}, err
+	}
+	// Failures are counted by name and by client, and cost the same, whether or not the name exists.
+	if id == "" {
+		hash = nobody()
+	}
+	err = p.passwords.Verify(name, access.Remote(r), password, func(s string) bool { return access.Matches(hash, s) && id != "" })
+	if errors.Is(err, fault.WrongPassword) {
+		return store.User{}, fault.WrongLogin
+	}
+	if err != nil {
+		return store.User{}, err
+	}
+	session, cookie := newSession(r)
+	u, err := p.Enter(id, session)
+	if err == nil {
+		setCookie(w, r, cookie)
+	}
+	return u, err
+}
+
+// nobody is the hash an unknown name is checked against.
+var nobody = sync.OnceValue(func() string { return access.Hash(randomToken()) })
+
+// Meant to be convenient rather than strong: these are voice room accounts.
+const minPassword, maxPassword = 4, 128
+
+func (p *BrowserProvider) SetPassword(u store.User, password string) error {
+	if password == "" {
+		return p.Sessions.SetPassword(u.ID, "")
+	}
+	if utf8.RuneCountInString(password) < minPassword {
+		return fault.WeakPassword
+	}
+	if len(password) > maxPassword {
+		return fault.BadInput
+	}
+	return p.Sessions.SetPassword(u.ID, access.Hash(password))
 }

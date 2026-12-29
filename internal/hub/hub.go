@@ -16,7 +16,8 @@ import (
 	"tsuguspeak/internal/version"
 )
 
-const Grace = 10 * time.Second
+// Keep voice membership across brief background pauses, sleep and network blips.
+const Grace = 5 * time.Minute
 
 type Presence struct {
 	store.User

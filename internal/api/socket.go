@@ -12,6 +12,11 @@ import (
 	"tsuguspeak/internal/fault"
 )
 
+const (
+	socketPingInterval = 25 * time.Second
+	socketPingTimeout  = 15 * time.Second
+)
+
 func (s Server) socket(w http.ResponseWriter, r *http.Request) {
 	u, err := s.Auth.Current(r)
 	if err != nil {
@@ -50,15 +55,33 @@ func (s Server) socket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	// RFC 6455 pings are answered by the browser network thread even while
+	// background-tab JavaScript timers are throttled.
+	go func() {
+		ticker := time.NewTicker(socketPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pingCtx, stop := context.WithTimeout(ctx, socketPingTimeout)
+				err := conn.Ping(pingCtx)
+				stop()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	for {
 		var msg struct {
 			Op string `json:"op"`
 			TS int64  `json:"ts"`
 			MS int    `json:"ms"`
 		}
-		read, stop := context.WithTimeout(ctx, 30*time.Second)
-		err = wsjson.Read(read, conn, &msg)
-		stop()
+		err = wsjson.Read(ctx, conn, &msg)
 		if err != nil {
 			return
 		}
