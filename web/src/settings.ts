@@ -116,7 +116,7 @@ export function settings(m: Model) {
     .join("");
   delete $("#room").dataset.pane;
   $("#room").innerHTML =
-    `<div class="bar"><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
+    `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
     <span class="chi" style="color:${color}">${icon(i, 18)}</span><div class="crumb"><span>设置</span><i>/</i>${name}${tag(m.page)}</div>${callStatus}</div>
     <div class="pg nobar"><div>${body}</div></div>`;
 }

@@ -14,6 +14,7 @@ import { view as enlarge } from "./picture";
 import { Updates } from "./updates";
 import { bitrates } from "./settings";
 import { icon } from "./icon";
+import { chrome } from "./chrome";
 
 interface Bridge {
   Invoke?: (message: string) => void;
@@ -25,6 +26,7 @@ function painted() {
   else bridge?.invoke?.("ir:painted");
 }
 requestAnimationFrame(painted);
+chrome();
 
 const m = new Model();
 // Drawn from what the tab kept until the server's first answer: seen, not yet used.

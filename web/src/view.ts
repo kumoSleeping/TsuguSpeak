@@ -326,7 +326,7 @@ export class View {
       room = $("#room");
     if (!c) {
       this.layout = "";
-      room.innerHTML = "";
+      room.innerHTML = '<div class="strip" data-app-drag></div>';
       return;
     }
     const ps = m.participants(c.id);
@@ -336,7 +336,7 @@ export class View {
       this.layout = layout;
       this.lastLog = "";
       room.innerHTML =
-        `<div class="bar"><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
+        `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
         <span class="chi" style="color:var(--ink-2)"></span><b class="cut"></b>${callStatus}
         <button class="facts num" id="facts" aria-label="频道信息" hidden></button>${m.joined ? '<span class="held only-phone"></span>' : ""}</div>` +
         (m.joined

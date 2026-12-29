@@ -2749,6 +2749,62 @@ button.quote:hover {
     margin-left: 5px;
   }
 }
+/* The desktop window, which has no title bar: its keys at the top right, the bars leave their room. */
+.strip {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 48px;
+}
+#win {
+  position: fixed;
+  z-index: 10;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 2px;
+}
+#win .key {
+  width: 32px;
+  height: 32px;
+}
+[data-desktop] {
+  --win: 108px;
+}
+[data-desktop] :is(.head, .bar) {
+  user-select: none;
+  -webkit-user-select: none;
+}
+[data-desktop] .bar {
+  padding-right: calc(var(--win) + 6px);
+}
+[data-desktop] .brand {
+  top: 10px;
+}
+[data-desktop] #wave {
+  top: 11px;
+  right: calc(var(--win) + 16px);
+}
+@media (max-width: 519px), (max-width: 767px) and (max-aspect-ratio: 4/5) {
+  [data-desktop] .head {
+    padding-right: calc(var(--win) + 2px);
+  }
+  [data-desktop] .bar {
+    padding-right: calc(var(--win) + 2px);
+  }
+  #win {
+    top: 10px;
+  }
+}
+@media (max-width: 860px) {
+  /* What to press comes before the count: the room's name keeps a place. */
+  [data-desktop] #call-status:not([hidden]) ~ .facts,
+  [data-desktop] #call-status .i {
+    display: none;
+  }
+  [data-desktop] #call-status:not([hidden]) ~ .held {
+    margin-left: auto;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::after,
