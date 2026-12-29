@@ -14,11 +14,15 @@ import {
   phone,
   reduced,
   segments,
+  sure,
   theme,
   themeNames,
   themes,
   toggle,
 } from "./ui";
+import { can } from "./api";
+import { state, clear, update } from "./device/state";
+import { defaults, kinds, type Kind } from "./device/store";
 import type { Model } from "./model";
 import { soundsBlock } from "./sounds";
 
@@ -47,7 +51,48 @@ export function networkDetails(model: Model) {
 }
 
 function bytes(size: number) {
-  return size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.ceil(size / 1024)} KB`;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 ** 2) return `${Math.round(size / 1024)} KB`;
+  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(1)} MB`;
+  return `${(size / 1024 ** 3).toFixed(2)} GB`;
+}
+
+const labels = { face: "头像与图标", image: "聊天图片", audio: "音声与降噪模型", chat: "聊天记录" };
+const days = [7, 30, 90], caps = [100, 300, 1024];
+
+function cachePage() {
+  const conf = state?.conf ?? defaults;
+  const rows = kinds.map((kind) => {
+    const u = state?.usage[kind];
+    const count = u ? u.n + (kind === "chat" ? " 条" : " 项") : "";
+    const clean = `<button class="act" data-clear="${kind}" aria-label="清理${labels[kind]}"${u?.n ? "" : " disabled"}><span data-label>清理</span></button>`;
+    return field(labels[kind], `<span class="s-muted">${u ? bytes(u.bytes) : "—"}</span>${clean}`, count);
+  });
+  return head(`<span class="disc lg">${icon("laptop", 20)}</span>`, "缓存",
+    state ? "本机已用　" + bytes(state.total) : "本机缓存不可用") +
+    block(rows.join("")) +
+    (state ? block(
+      field("保留天数", segments("days", "保留天数", days.indexOf(conf.days), days.map((n) => n + " 天"))) +
+      field("容量上限", segments("capMB", "容量上限", caps.indexOf(conf.capMB), caps.map(bytesInMB))) +
+      field("在本机保存聊天记录", toggle("chats", conf.chats, "在本机保存聊天记录")),
+    ) : "");
+}
+
+function bytesInMB(n: number) {
+  return n === 1024 ? "1 GB" : n + " MB";
+}
+
+export function cacheClick(b: HTMLElement) {
+  const { clear: kind, index, sw } = b.dataset;
+  if (kind && kinds.includes(kind as Kind)) {
+    if (sure(b, "确认清理")) void clear(kind as Kind);
+  } else if (sw === "chats" && state) {
+    void update({ chats: !state.conf.chats });
+  } else if (index !== undefined) {
+    const key = b.closest<HTMLElement>("[data-seg]")?.dataset.seg;
+    if (key === "days") void update({ days: days[+index] });
+    if (key === "capMB") void update({ capMB: caps[+index] });
+  }
 }
 
 function stamp(ms?: number) {
@@ -269,6 +314,15 @@ export const sections: SettingsSection[] = [
     render: lookPage,
   },
   {
+    id: "cache",
+    nav: "缓存",
+    title: "缓存",
+    icon: "laptop",
+    group: "偏好与系统",
+    meta: () => `<span class="nav-meta num">${state ? bytes(state.total) : "—"}</span>`,
+    render: cachePage,
+  },
+  {
     id: "agent",
     nav: "语音 Agent",
     title: "语音 Agent",
@@ -294,6 +348,10 @@ export const sections: SettingsSection[] = [
   },
 ];
 
+export function allowedPage(m: Model, id: string) {
+  return id === "look" || id === "cache" || can(m.user, "admin");
+}
+
 function sectionOf(id: string) {
   return sections.find((s) => s.id === id) ?? sections[0];
 }
@@ -307,6 +365,7 @@ function navList(m: Model) {
   let out = "",
     group = "";
   for (const s of sections) {
+    if (!allowedPage(m, s.id)) continue;
     if (s.group !== group) {
       if (group) out += "</div>";
       group = s.group;

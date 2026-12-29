@@ -173,6 +173,17 @@ func (s Server) chatImage(w http.ResponseWriter, r *http.Request) {
 		fault.Write(w, err)
 		return
 	}
+	// Only the device worker opts in. Browser HTTP caches and protected
+	// rooms keep the original no-store policy.
+	if r.Header.Get("X-Tsu-Device") == "1" {
+		for _, room := range s.Hub.Channels() {
+			if room.ID == r.PathValue("channel_id") && !room.Locked {
+				w.Header().Set("Cache-Control", "private")
+				w.Header().Add("Vary", "X-Tsu-Device")
+				break
+			}
+		}
+	}
 	serveImage(s.MediaDownload(w, r), r, img)
 }
 

@@ -174,6 +174,10 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 	mux.HandleFunc("GET /v1/", missing)
 	mux.HandleFunc("POST /v1/", missing)
 	files := http.FileServerFS(dist)
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		files.ServeHTTP(s.MediaDownload(w, r), r)
 	})

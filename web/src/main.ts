@@ -13,7 +13,10 @@ import { gestures } from "./gestures";
 import { view as enlarge } from "./picture";
 import { Sounds } from "./sounds";
 import { Updates } from "./updates";
-import { bitrates, retentions, syncSettingsNav } from "./settings";
+import { boot, signedIn } from "./device/boot";
+import { forget } from "./device/forget";
+import { refresh } from "./device/state";
+import { allowedPage, bitrates, cacheClick, retentions, settings, syncSettingsNav } from "./settings";
 import { icon } from "./icon";
 import { chrome } from "./chrome";
 
@@ -32,6 +35,7 @@ chrome();
 const m = new Model();
 // Drawn from what the tab kept until the server's first answer: seen, not yet used.
 let kept = m.restore();
+if (kept) m.data.logs = {};
 const history = new History(m, api, () => view.messages(), fail);
 const voice = new Voice(m, api, {
   look: (id) => {
@@ -76,7 +80,7 @@ const panels = new Panels(m, view, voice.audio, api, {
   logout: () =>
     void api
       .logout()
-      .then(restart)
+      .then(() => restart())
       .catch(fail),
 });
 
@@ -84,6 +88,7 @@ function fail(error: unknown) {
   if (error instanceof Fault && error.code === "unauthorized") {
     if (!$("#app").hidden) restart();
     else {
+      void forget(false);
       login.prompt();
     }
     return;
@@ -95,11 +100,16 @@ function fail(error: unknown) {
 }
 
 /** Begin again as no one: nothing of this page is kept. */
-function restart() {
+let restarting = false;
+function restart(notify = true) {
+  if (restarting) return;
+  restarting = true;
   unsubscribe?.();
   voice.stop();
+  dismiss();
+  $("#app").hidden = true;
   m.data = undefined!;
-  location.reload();
+  void forget(notify).then(() => location.reload());
 }
 
 function snapshot(state: Snapshot) {
@@ -124,6 +134,7 @@ async function start() {
   try {
     const user = await api.me();
     if (m.data && user.id !== m.user.id) return restart();
+    signedIn(user.id);
     login.signedIn();
     unsubscribe = subscribe(
       (event) => {
@@ -216,7 +227,13 @@ async function start() {
   }
 }
 window.addEventListener("pagehide", () => {
-  m.save($("#app").classList.contains("in"));
+  // History is kept only in the managed cache, never in the tab snapshot.
+  if (m.data) {
+    const logs = m.data.logs;
+    m.data.logs = {};
+    m.save($("#app").classList.contains("in"));
+    m.data.logs = logs;
+  }
   unsubscribe?.();
   voice.stop();
 });
@@ -269,7 +286,8 @@ function stand(id: string, to: "low" | "solo") {
 }
 
 function openPage(page: string) {
-  if (!can(m.user, "admin")) return;
+  if (!allowedPage(m, page)) return;
+  if (page === "cache") void refresh();
   dismiss();
   m.page = page;
   if (page === "members") void directory.refresh();
@@ -308,13 +326,13 @@ function action(key: string, b: HTMLElement) {
     case "audio":
       return panels.devices(b);
     case "set":
-      if (!can(m.user, "admin")) return;
       dismiss();
-      m.page = m.page ? "" : "members";
-      if (m.page && !phone.matches) void directory.refresh();
+      m.page = m.page ? "" : can(m.user, "admin") ? "members" : "look";
+      if (m.page) void refresh();
+      if (m.page === "members" && !phone.matches) void directory.refresh();
       $("#app").classList.remove("in");
       view.draw();
-      if (m.page)
+      if (m.page && can(m.user, "admin"))
         void api
           .settings()
           .then((s) => {
@@ -352,6 +370,7 @@ $("#app").onclick = (e) => {
   if (b.id === "facts") return panels.facts(b);
   if (b.id === "add") return panels.add(b);
   if (d.page) return openPage(d.page);
+  if (m.page === "cache") return cacheClick(b);
   if (m.page === "server" && sounds.click(b)) return;
   if (m.page === "members") return void directory.click(b);
   if (m.page === "update") {
@@ -446,6 +465,10 @@ gestures({
     if (m.data && (m.room || !m.page)) voice.audio.unlock();
   },
 });
+boot(m, history, () => {
+  if (m.data && m.page && allowedPage(m, m.page)) settings(m, voice.audio);
+}, () => restart(false));
+
 if (kept) {
   $("#app").inert = true;
   $("#app").classList.toggle("in", m.inside);

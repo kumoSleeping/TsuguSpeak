@@ -4,7 +4,7 @@ import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
 import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
-import { networkDetails, settings } from "./settings";
+import { allowedPage, networkDetails, settings } from "./settings";
 import { duo, ruler, track, Tracks } from "./tracks";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
@@ -120,7 +120,7 @@ export class View {
     const m = this.m;
     if (m.home) m.view = "";
     else if (!m.selected) m.view = m.room?.id ?? m.channels.find((c) => c.type === 3)?.id ?? "";
-    if (!can(m.user, "admin")) m.page = "";
+    if (m.page && !allowedPage(m, m.page)) m.page = "";
     $("#add").hidden = !!m.page || !can(m.user, "member");
     this.head();
     this.self();
@@ -252,9 +252,7 @@ export class View {
             : key("mic", p.mic ? "静音" : "开麦", p.mic ? "mic" : "mic-off", !p.mic) +
               this.held(p)
           : "") +
-        (can(m.user, "admin")
-          ? `<button class="key" id="gear" data-do="set" aria-label="${m.page ? "返回" : "设置"}" title="${m.page ? "返回" : "设置"}">${icon(m.page ? "chevron-left" : "settings", 17)}${waiting && !m.page ? `<span id="request-count" class="num">${waiting}</span>` : ""}</button>`
-          : ""),
+        `<button class="key" id="gear" data-do="set" aria-label="${m.page ? "返回" : "设置"}" title="${m.page ? "返回" : "设置"}">${icon(m.page ? "chevron-left" : "settings", 17)}${waiting && !m.page && can(m.user, "admin") ? `<span id="request-count" class="num">${waiting}</span>` : ""}</button>`,
     );
   }
 
