@@ -409,11 +409,11 @@ export class AudioEngine {
     this.acquiring = undefined;
   }
 
-  private constraints(requireProcessing = false, relaxed = false): MediaTrackConstraints {
+  private constraints(requireProcessing = false): MediaTrackConstraints {
     const flag = (value: boolean) => (requireProcessing ? { exact: value } : value);
     return {
-      deviceId: !relaxed && this.device ? { exact: this.device } : undefined,
-      ...(relaxed ? {} : { sampleRate: 48000 }),
+      deviceId: this.device ? { exact: this.device } : undefined,
+      sampleRate: 48000,
       channelCount: 1,
       echoCancellation: flag(this.echo),
       noiseSuppression: flag(this.ns && !this.useModel),
@@ -422,19 +422,7 @@ export class AudioEngine {
   }
 
   private async captureStream(requireProcessing = false) {
-    try {
-      return await navigator.mediaDevices.getUserMedia({ audio: this.constraints(requireProcessing) });
-    } catch (err) {
-      // Some mobile browsers reject sampleRate: 48000 or a stale deviceId before initializing audio.
-      if (
-        !requireProcessing &&
-        err instanceof DOMException &&
-        ["OverconstrainedError", "TypeError"].includes(err.name)
-      ) {
-        return navigator.mediaDevices.getUserMedia({ audio: this.constraints(false, true) });
-      }
-      throw err;
-    }
+    return navigator.mediaDevices.getUserMedia({ audio: this.constraints(requireProcessing) });
   }
 
   async connect(ticket: Ticket, id: string) {
