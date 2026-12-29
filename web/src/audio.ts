@@ -437,10 +437,13 @@ export class AudioEngine {
         this.applyRate();
       });
       room.on(RoomEvent.Disconnected, (reason) => {
-        if (this.room !== room || !this.ready) return;
+        // A takeover can arrive before connect() resolves. Yield immediately
+        // so its rejection cannot start a retry against the new owner.
+        const duplicate = reason === DisconnectReason.DUPLICATE_IDENTITY;
+        if (this.room !== room || (!this.ready && !duplicate)) return;
         this.markConnection("断线");
         this.stop();
-        this.events.disconnected(reason === DisconnectReason.DUPLICATE_IDENTITY);
+        this.events.disconnected(duplicate);
       });
       await room.connect(ticket.livekit_url, ticket.token);
       if (this.room !== room) return;

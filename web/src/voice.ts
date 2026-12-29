@@ -14,19 +14,22 @@ type Actions = {
   close: () => void;
 };
 
+const resumeKey = "tsuguspeak.voice.resume";
+
 export class Voice {
   readonly audio: AudioEngine;
   private lease!: CallLease;
   private muteQueue = Promise.resolve();
   private revision = 0;
   private slot = "";
-  private restoredSlot: string;
+  private restoredSlot = "";
   private retry = 0;
   private retries = 0;
   private restore = false;
   private joining = false;
   private queued?: [string, string, string, boolean];
   private claiming = false;
+  private takingOver = false;
   private previous?: Controls;
 
   constructor(
@@ -34,17 +37,40 @@ export class Voice {
     private api: typeof endpoints,
     private actions: Actions,
   ) {
-    // main.ts restores this tab's view before constructing Voice.
-    this.restoredSlot = m.data ? m.me.channel_id : "";
+    // The saved view includes calls held on other devices. Only the tab
+    // that actually held the call may reclaim it after a reload.
+    try {
+      const owner = sessionStorage.getItem(resumeKey);
+      sessionStorage.removeItem(resumeKey);
+      if (m.data && owner === m.user.id) this.restoredSlot = m.me.channel_id;
+    } catch {
+      // Without session storage the user can still take the call explicitly.
+    }
+    window.addEventListener("pagehide", () => {
+      if (!this.slot || !this.lease?.held || !m.data || m.me.channel_id !== this.slot) return;
+      try {
+        sessionStorage.setItem(resumeKey, m.user.id);
+      } catch {
+        // Storage can be disabled in embedded browsers.
+      }
+    }, { capture: true });
     this.audio = new AudioEngine(notice, () => this.set({ mic: false, temp: false }), {
       connected: () => {
+        this.takingOver = false;
         clearTimeout(this.retry);
         this.retries = 0;
         if (m.room) this.audio.setBitrate(m.bitrate(m.room));
         this.status("live");
       },
       reconnecting: () => this.status("recovering"),
-      disconnected: (duplicate) => (duplicate ? this.passive() : this.recover()),
+      disconnected: (duplicate) => {
+        // Two devices can reach the SFU during the same initial handshake.
+        // Only an explicit takeover may retry a duplicate, and only once.
+        const retry = !duplicate || this.takingOver;
+        this.takingOver = false;
+        if (retry) this.recover();
+        else this.passive();
+      },
       network: (stats) => {
         m.network = stats;
         this.actions.network();
@@ -128,7 +154,7 @@ export class Voice {
   private resetMedia() {
     this.revision++;
     this.joining = false;
-    this.claiming = false;
+    this.claiming = this.takingOver = false;
     clearTimeout(this.retry);
     this.audio.stop();
     if (this.m.controls.temp) this.m.controls = { mic: false, snd: this.previous?.snd ?? true, temp: false };
@@ -166,8 +192,12 @@ export class Voice {
     if (this.slot !== me.channel_id) {
       if (this.slot) this.resetMedia();
       this.slot = me.channel_id;
+      // Presence is account-wide, but Web Locks only coordinate pages in
+      // the same browser profile. An idle page must not issue a second ticket.
+      const follow = this.lease.held || restoring;
+      if (!follow) m.media = "other";
       this.actions.look(this.slot);
-      if (m.media !== "other") void this.adopt(false, restoring);
+      if (follow) void this.adopt(false, restoring);
       return;
     }
     if (!this.lease.held) return;
@@ -196,6 +226,7 @@ export class Voice {
       if (revision !== this.revision) return;
     }
     this.claiming = false;
+    this.takingOver = take;
     if (before === m.controls) this.set({ mic, snd: me.snd, temp: false });
     this.drainJoin();
     if (!this.joining) this.reconnect();
