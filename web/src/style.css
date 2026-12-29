@@ -160,7 +160,7 @@ svg.i {
 
 #app {
   display: grid;
-  grid-template-columns: 304px minmax(0, 1fr);
+  grid-template-columns: var(--side-w, 304px) minmax(0, 1fr);
   height: 100dvh;
 }
 
@@ -784,6 +784,35 @@ svg.i {
   height: var(--th);
   max-height: calc(100% - 228px);
   min-height: 82px;
+}
+#side-split {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -5px;
+  width: 9px;
+  z-index: 4;
+  cursor: ew-resize;
+  touch-action: none;
+  outline-offset: -2px;
+}
+#side-split::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 2.5px;
+  width: 4px;
+  height: 36px;
+  margin-top: -18px;
+  border-radius: 2px;
+  background: var(--ink-4);
+  opacity: 0;
+  transition: opacity var(--fade);
+}
+#side-split:hover::after,
+#side-split.on::after,
+#side-split:focus-visible::after {
+  opacity: 1;
 }
 #split {
   position: relative;
@@ -4155,13 +4184,16 @@ code.ver {
 
 @media (min-width: 520px) and (max-width: 860px) and (aspect-ratio>4/5), (min-width: 768px) and (max-width: 860px) {
   #app {
-    grid-template-columns: clamp(256px, 100vw - 300px, 288px) minmax(0, 1fr);
+    grid-template-columns: clamp(220px, var(--side-w, 288px), max(220px, 100vw - 300px)) minmax(0, 1fr);
   }
   #tracks {
     --by: 136px;
   }
 }
 @media (max-width: 519px), (max-width: 767px) and (max-aspect-ratio: 4/5) {
+  #side-split {
+    display: none;
+  }
   .pop:not(.menu, #list) {
     left: 12px !important;
     right: 12px;

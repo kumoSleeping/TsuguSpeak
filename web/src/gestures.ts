@@ -13,6 +13,17 @@ export function setSplit(value = height) {
   pref("split", String(height));
 }
 
+let sideWidth = Number(pref("sidew")) || 0;
+export function setSideWidth(value = sideWidth) {
+  const app = $("#app");
+  if (!app) return;
+  const max = Math.max(220, Math.min(460, window.innerWidth - 320));
+  sideWidth = value ? Math.round(Math.max(220, Math.min(value, max))) : 0;
+  if (sideWidth) app.style.setProperty("--side-w", sideWidth + "px");
+  else app.style.removeProperty("--side-w");
+  pref("sidew", String(sideWidth));
+}
+
 type Actions = {
   temporary: (on: boolean) => void;
   muted: () => boolean;
@@ -63,6 +74,10 @@ export function gestures(action: Actions) {
     clearTimeout(pressing);
   }
   window.addEventListener("blur", cancel);
+  window.addEventListener("resize", () => {
+    if (sideWidth) setSideWidth(sideWidth);
+  });
+  setSideWidth();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) cancel();
   });
@@ -92,6 +107,23 @@ export function gestures(action: Actions) {
         skip = true;
         menu.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY }));
       }, 550);
+    }
+    const sideSplit = el.closest<HTMLElement>("#side-split");
+    if (sideSplit) {
+      e.preventDefault();
+      const x = e.clientX,
+        w = $("#side").offsetWidth;
+      sideSplit.setPointerCapture(e.pointerId);
+      sideSplit.classList.add("on");
+      document.body.style.cursor = "ew-resize";
+      sideSplit.onpointermove = (m) => {
+        if (Math.abs(m.clientX - x) > 2) setSideWidth(w + m.clientX - x);
+      };
+      sideSplit.onlostpointercapture = () => {
+        sideSplit.onpointermove = null;
+        sideSplit.classList.remove("on");
+        document.body.style.cursor = "";
+      };
     }
     const split = el.closest<HTMLElement>("#split");
     if (split) {
@@ -165,6 +197,7 @@ export function gestures(action: Actions) {
   window.addEventListener("dblclick", (e) => {
     const el = e.target as HTMLElement;
     if (el.closest("#split")) setSplit(0);
+    if (el.closest("#side-split")) setSideWidth(0);
     const ch = el.closest<HTMLElement>("[data-ch]");
     if (ch) action.enter(ch.dataset.ch!);
   });
@@ -181,6 +214,11 @@ export function gestures(action: Actions) {
     if (dir && el.id === "split") {
       e.preventDefault();
       setSplit($("#tracks").offsetHeight + dir * 16);
+    }
+    const sideDir = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+    if (sideDir && el.id === "side-split") {
+      e.preventDefault();
+      setSideWidth($("#side").offsetWidth + sideDir * 16);
     }
     const item = el.closest<HTMLElement>('[role="treeitem"]');
     if (item && dir) {
