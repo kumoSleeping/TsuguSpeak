@@ -13,19 +13,52 @@ type Counters = {
   samples: number;
   concealed: number;
   silent: number;
+  concealEvents: number;
+  jbDelay: number;
+  jbEmitted: number;
+  nack: number;
+  retx: number;
+  energy: number;
+  energyDur: number;
 };
 type Sample = Counters & { time: number; bytes: number };
 export type Downlink = {
   id: string;
+  codec: string | null;
+  kbps: number | null;
   jitter: number | null;
   rtt: number | null;
+  bufferMs: number | null;
+  bufferTargetMs?: number | null;
+  nack: number | null;
+  levelDb: number | null;
   packets?: { received: number; lost: number };
-  audio?: { samples: number; concealed: number; silent: number | null };
+  audio?: { samples: number; concealed: number; silent: number | null; events: number | null };
+};
+export type Uplink = {
+  codec: string | null;
+  kbps: number | null;
+  targetKbps: number | null;
+  rtt: number | null;
+  lost: number | null;
+  retransmitted: number | null;
+  nack: number | null;
+  levelDb: number | null;
 };
 
 const ms = (value: number) => (Number.isFinite(value) && value >= 0 ? value * 1000 : null);
+const dbfs = (rms: number) => (Number.isFinite(rms) && rms > 0 ? Math.max(-96, 20 * Math.log10(rms)) : null);
+const codecName = (report: RTCStatsReport, codecId?: string) => {
+  const mime = codecId && (report.get(codecId) as { mimeType?: string } | undefined)?.mimeType;
+  return mime ? mime.replace(/^audio\//i, "").toLowerCase() : null;
+};
+const delta = (curr: number, prev: number) =>
+  Number.isFinite(curr) && Number.isFinite(prev) && curr >= prev ? curr - prev : null;
 
-export function monitor(room: CoreRoom, update: (value: Network, tracks: Downlink[]) => void) {
+export function monitor(
+  room: CoreRoom,
+  update: (value: Network, tracks: Downlink[], uplink: Uplink | null) => void,
+) {
   let previous = new Map<string, Sample>();
   let stopped = false,
     timer = 0;
@@ -43,6 +76,7 @@ export function monitor(room: CoreRoom, update: (value: Network, tracks: Downlin
     if (stopped) return;
     const next = new Map<string, Sample>();
     const tracks: Downlink[] = [];
+    let uplink: Uplink | null = null;
     let received = 0,
       lost = 0,
       jitter = 0,
@@ -63,19 +97,62 @@ export function monitor(room: CoreRoom, update: (value: Network, tracks: Downlin
           samples: stat.totalSamplesReceived,
           concealed: stat.concealedSamples,
           silent: stat.silentConcealedSamples,
+          concealEvents: stat.concealmentEvents,
+          jbDelay: stat.jitterBufferDelay,
+          jbEmitted: stat.jitterBufferEmittedCount,
+          nack: stat.nackCount,
+          retx: stat.retransmittedPacketsSent,
+          energy: stat.totalAudioEnergy,
+          energyDur: stat.totalSamplesDuration,
         };
         if (!Number.isFinite(curr.time) || !Number.isFinite(curr.bytes)) return;
         next.set(key, curr);
         const prev = previous.get(key);
         const interval = prev && curr.time - prev.time;
         if (!prev || !interval || interval < 0 || interval > 60000 || curr.bytes < prev.bytes) return;
+        const kbps = ((curr.bytes - prev.bytes) * 8) / interval;
         const dir = inbound ? "down" : "up";
-        result[dir] = (result[dir] ?? 0) + ((curr.bytes - prev.bytes) * 8) / interval;
-        if (!inbound) return;
+        result[dir] = (result[dir] ?? 0) + kbps;
+        if (!inbound) {
+          const remote = stat.remoteId ? report.get(stat.remoteId) : undefined;
+          const source = stat.mediaSourceId ? report.get(stat.mediaSourceId) : undefined;
+          const level =
+            typeof source?.audioLevel === "number" ? dbfs(source.audioLevel) : null;
+          const target =
+            typeof stat.targetBitrate === "number" && Number.isFinite(stat.targetBitrate)
+              ? stat.targetBitrate / 1000
+              : null;
+          uplink = {
+            codec: codecName(report, stat.codecId),
+            kbps: (uplink?.kbps ?? 0) + kbps,
+            targetKbps: target ?? uplink?.targetKbps ?? null,
+            rtt: ms(remote?.roundTripTime) ?? uplink?.rtt ?? null,
+            lost: typeof remote?.packetsLost === "number" ? Math.max(0, remote.packetsLost) : uplink?.lost ?? null,
+            retransmitted: delta(curr.retx, prev.retx) ?? uplink?.retransmitted ?? null,
+            nack: delta(curr.nack, prev.nack) ?? uplink?.nack ?? null,
+            levelDb: level ?? uplink?.levelDb ?? null,
+          };
+          return;
+        }
         // The selected pair measures this client to the SFU, not end-to-end latency.
         const transport = report.get(stat.transportId);
         const pair = report.get(transport?.selectedCandidatePairId);
-        const track: Downlink = { id, jitter: ms(stat.jitter), rtt: ms(pair?.currentRoundTripTime) };
+        const dDelay = delta(curr.jbDelay, prev.jbDelay);
+        const dEmitted = delta(curr.jbEmitted, prev.jbEmitted);
+        const bufferMs = dDelay !== null && dEmitted !== null && dEmitted > 0 ? (dDelay / dEmitted) * 1000 : null;
+        const dEnergy = delta(curr.energy, prev.energy);
+        const dDur = delta(curr.energyDur, prev.energyDur);
+        const levelDb = dEnergy !== null && dDur !== null && dDur > 0 ? dbfs(Math.sqrt(dEnergy / dDur)) : null;
+        const track: Downlink = {
+          id,
+          codec: codecName(report, stat.codecId),
+          kbps,
+          jitter: ms(stat.jitter),
+          rtt: ms(pair?.currentRoundTripTime),
+          bufferMs,
+          nack: delta(curr.nack, prev.nack),
+          levelDb,
+        };
         tracks.push(track);
         if (track.jitter !== null) {
           jitter += track.jitter;
@@ -92,12 +169,17 @@ export function monitor(room: CoreRoom, update: (value: Network, tracks: Downlin
         const concealed = curr.concealed - prev.concealed;
         const silent = curr.silent - prev.silent;
         if (samples > 0 && concealed >= 0 && concealed <= samples)
-          track.audio = { samples, concealed, silent: silent >= 0 && silent <= concealed ? silent : null };
+          track.audio = {
+            samples,
+            concealed,
+            silent: silent >= 0 && silent <= concealed ? silent : null,
+            events: delta(curr.concealEvents, prev.concealEvents),
+          };
       });
     previous = next;
     if (received + lost > 0) result.loss = (100 * lost) / (received + lost);
     if (count) result.jitter = jitter / count;
-    update(result, tracks);
+    update(result, tracks, uplink);
     timer = window.setTimeout(poll, 2000);
   }
 

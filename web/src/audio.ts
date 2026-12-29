@@ -3,7 +3,7 @@ import { Diagnostics } from "./diag";
 import { MicTest, type MicTestMode, type MicTestState } from "./mic-test";
 import { MemberMix, Stands, type ScrubSnapshot } from "./mix";
 import { Playback } from "./playback";
-import { monitor, type Network } from "./network";
+import { monitor, type Downlink, type Network } from "./network";
 import type { CoreRoom, LocalAudioTrack } from "livekit-client/core";
 import type { Controls, Ticket } from "./api";
 import type { Expander, TxAudio, TxMeter } from "./tx-audio";
@@ -33,13 +33,18 @@ type Remote = {
   meter: Meter;
   playback: Playback;
   track: MediaStreamTrack;
+  receiver?: RTCRtpReceiver;
+  bufferTargetMs?: number;
+  calmTicks?: number;
   /** How loud it is played right now, on its way to what it is set to. */
   heard?: number;
 };
 
 type MicResult = { stream: MediaStream } | { error: unknown };
 export type MicRequest = { result: Promise<MicResult | undefined>; cancel: () => void };
-const opus = { dtx: true, red: true, forceStereo: false };
+// Keep RED for packet loss recovery, but disable DTX so high-jitter links
+// do not clip speech onsets while waking from discontinuous silence frames.
+const opus = { dtx: false, red: true, forceStereo: false };
 
 function micError(error: unknown) {
   if (!isSecureContext) return "使用麦克风需要 HTTPS";
@@ -216,8 +221,12 @@ export class AudioEngine {
       : settings?.noiseSuppression ? "浏览器" : input.effects?.noise ? "加载中" : "关";
     const gate = !this.mic || !input?.effects || !this.expander.enabled ? "关" :
       (this.expander.auto ? "自动 " : "手动 ") + Math.round(this.txMeter().thresholdDb) + " dB";
+    const ec = settings?.echoCancellation === true ? "开" : settings?.echoCancellation === false ? "关" : "—";
+    const agc = settings?.autoGainControl === true ? "开" : settings?.autoGainControl === false ? "关" : "—";
+    const baseMs = this.ctx && Number.isFinite(this.ctx.baseLatency) ? Math.round(this.ctx.baseLatency * 1000) + " ms" : "—";
     return "采集 " + (settings?.sampleRate ?? "—") + " Hz  处理 " + (this.ctx?.sampleRate ?? "—") +
-      " Hz  降噪 " + mode + "  门限 " + gate;
+      " Hz  延迟 " + baseMs + "  码率上限 " + this.kbps + " kbps  DTX 关 RED 开  回声消除 " + ec +
+      "  AGC " + agc + "  降噪 " + mode + "  门限 " + gate;
   }
 
   diagnosticText() {
@@ -412,7 +421,8 @@ export class AudioEngine {
           );
       });
       room.on(RoomEvent.TrackSubscribed, (track, _, p) => {
-        if (this.room === room && track.kind === Track.Kind.Audio) this.receive(p.identity, track.mediaStreamTrack);
+        if (this.room === room && track.kind === Track.Kind.Audio)
+          this.receive(p.identity, track.mediaStreamTrack, (track as { receiver?: RTCRtpReceiver }).receiver);
       });
       room.on(RoomEvent.TrackUnsubscribed, (track, _, p) => {
         if (this.remotes.get(p.identity)?.track === track.mediaStreamTrack) this.remove(p.identity);
@@ -455,8 +465,9 @@ export class AudioEngine {
       this.ready = true;
       this.player.open(this.ctx, this.sink);
       this.markConnection("已连接");
-      this.stopMonitor = monitor(room, (stats, tracks) => {
-        this.history.sample(tracks, this.setup());
+      this.stopMonitor = monitor(room, (stats, tracks, uplink) => {
+        this.tuneJitter(tracks);
+        this.history.sample(tracks, this.setup(), uplink);
         this.events.network(stats);
       });
       this.events.connected();
@@ -514,7 +525,43 @@ export class AudioEngine {
     this.remotes.delete(id);
   }
 
-  private receive(id: string, track: MediaStreamTrack) {
+  private tuneJitter(tracks: Downlink[]) {
+    for (const t of tracks) {
+      const peer = this.remotes.get(t.id);
+      if (!peer) continue;
+      const activeConcealed = t.audio && t.audio.silent !== null ? Math.max(0, t.audio.concealed - t.audio.silent) : 0;
+      const cur = peer.bufferTargetMs ?? 0;
+      let need = 0;
+      if (t.jitter !== null && t.jitter >= 22) need = Math.max(need, Math.ceil((t.jitter * 2.2) / 20) * 20);
+      if (activeConcealed > 0) need = Math.max(need, (cur || 60) + 20);
+      if (need > 0) {
+        peer.calmTicks = 0;
+        const next = Math.min(180, Math.max(60, need));
+        if (next > cur) this.applyBufferTarget(peer, next);
+      } else if (cur > 0 && (t.jitter === null || t.jitter < 20) && activeConcealed === 0) {
+        peer.calmTicks = (peer.calmTicks ?? 0) + 1;
+        if (peer.calmTicks >= 5) {
+          peer.calmTicks = 0;
+          this.applyBufferTarget(peer, cur - 20 >= 60 ? cur - 20 : 0);
+        }
+      }
+      t.bufferTargetMs = peer.bufferTargetMs || null;
+    }
+  }
+
+  private applyBufferTarget(peer: Remote, targetMs: number) {
+    peer.bufferTargetMs = targetMs;
+    const rx = peer.receiver as unknown as Record<string, unknown> | undefined;
+    if (!rx) return;
+    try {
+      if ("jitterBufferTarget" in rx) rx.jitterBufferTarget = targetMs || null;
+      else if ("playoutDelayHint" in rx) rx.playoutDelayHint = targetMs ? targetMs / 1000 : undefined;
+    } catch {
+      // Unsupported browser hints must never disrupt active playback.
+    }
+  }
+
+  private receive(id: string, track: MediaStreamTrack, receiver?: RTCRtpReceiver) {
     this.remove(id);
     const ctx = this.ctx!,
       stream = new MediaStream([track]);
@@ -525,7 +572,7 @@ export class AudioEngine {
       () => this.playback(true),
       () => this.warn("自动音量平衡暂不可用，已恢复手动音量"),
     );
-    this.remotes.set(id, { source, playback, meter: new Meter(source), track });
+    this.remotes.set(id, { source, playback, meter: new Meter(source), track, receiver });
     const sink = this.output;
     if (sink)
       void playback.setOutput(sink).catch((error) => {
