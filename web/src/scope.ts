@@ -37,7 +37,6 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
   const bars: [raw: number, out: number, peak: number][] = [];
   const rawHist: number[] = [];
   const outHist: number[] = [];
-  const clipHist: number[] = [];
   let peak: [raw: number, out: number, peak: number] = [low, low, low],
     since = performance.now(),
     look = "",
@@ -46,7 +45,6 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     hopStart = performance.now(),
     hopRaw = low,
     hopOut = low,
-    hopPeak = low,
     hopActive = false,
     nextNoteAt = 0,
     lastFrame = performance.now(),
@@ -161,21 +159,18 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
       hopActive = true;
       hopRaw = Math.max(hopRaw, m.rawDb);
       hopOut = Math.max(hopOut, m.outDb);
-      hopPeak = Math.max(hopPeak, peakSample);
     }
     if (now - hopStart >= 100) {
       hopStart = now;
       if (hopActive) {
         rawHist.push(hopRaw);
         outHist.push(hopOut);
-        clipHist.push(hopPeak >= -3 ? 1 : 0);
         if (rawHist.length > 40) {
           rawHist.shift();
           outHist.shift();
-          clipHist.shift();
         }
       }
-      hopRaw = hopOut = hopPeak = low;
+      hopRaw = hopOut = low;
       hopActive = false;
     }
 
@@ -271,8 +266,7 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     if (rawHist.length >= 8) {
       const rawRef = p70(rawHist);
       const outRef = p70(outHist);
-      const clipCount = clipHist.reduce((sum, v) => sum + v, 0);
-      const sustainedHot = clipCount >= 3 || outRef >= redLineDb;
+      const sustainedHot = outRef >= redLineDb;
       if (sustainedHot || now >= nextNoteAt) {
         if (sustainedHot) {
           msg = "偏大 建议调低";
