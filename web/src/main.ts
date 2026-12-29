@@ -13,7 +13,7 @@ import { gestures } from "./gestures";
 import { view as enlarge } from "./picture";
 import { Sounds } from "./sounds";
 import { Updates } from "./updates";
-import { bitrates, syncSettingsNav } from "./settings";
+import { bitrates, retentions, syncSettingsNav } from "./settings";
 import { icon } from "./icon";
 import { chrome } from "./chrome";
 
@@ -60,7 +60,7 @@ const compose = new Compose(
   },
   fail,
 );
-const view = new View(m, voice.audio, compose);
+const view = new View(m, voice.audio, compose, api);
 const login = new Login(api, () => void start());
 const directory = new Directory(m, api, () => view.directory(), fail);
 const updates = new Updates(m, api, () => view.updates(), fail);
@@ -349,6 +349,13 @@ $("#app").onclick = (e) => {
         view.draw();
         return;
       }
+      if (seg === "keep") {
+        const hours = retentions[+d.index],
+          had = m.settings.timeline_retention_hours ?? 0;
+        // Kept for less long, what is older is gone.
+        if (hours === had || (hours < had && !sure(b, "删去更早"))) return;
+        return configure({ timeline_retention_hours: hours });
+      }
       if (seg === "cap") return configure({ bitrate_cap_kbps: bitrates[+d.index] });
     }
     return;
@@ -381,7 +388,9 @@ $("#app").oncontextmenu = (e) => {
     e.preventDefault();
     return panels.message(line, e);
   }
-  const b = (e.target as HTMLElement).closest("button");
+  const wave = (e.target as HTMLElement).closest(".wave");
+  if (wave) e.preventDefault();
+  const b = wave ? $("[data-who]", wave.parentElement!) : (e.target as HTMLElement).closest("button");
   if (!b) return;
   const { ch, cat, who } = b.dataset;
   if (ch || cat || who || b.classList.contains("talk")) e.preventDefault();

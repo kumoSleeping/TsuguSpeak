@@ -98,6 +98,17 @@ export interface Settings {
   face?: string;
   sound_pack?: string;
   sounds?: Record<string, string>;
+  /** How long the voices' tracks stay on the server; 0: only on the pages in the call. */
+  timeline_retention_hours?: number;
+}
+
+/** The loudest of each bar, 0–255 in base64, by who spoke; next: there are more of them. */
+export interface TimelinePage {
+  from: number;
+  to: number;
+  bins: number;
+  tracks: Record<string, string>;
+  next?: string;
 }
 
 /** Sounds the server has for what the page says by ear; files: their addresses, by what they are for. */
@@ -174,8 +185,24 @@ const request = <T>(path: string, data?: object, timeout?: number) =>
 const picture = <T>(path: string, body?: Blob, method = body ? "PUT" : "DELETE") =>
   call<T>("internal/" + path, { method, body, headers: body && { "Content-Type": body.type } }, 60_000);
 
+/** How far the server's clock is ahead of this one, in ms: nothing while the two may agree. */
+export const clock = { ahead: 0 };
+let slow = -Infinity,
+  fast = Infinity;
+// The server says its time in whole seconds: every answer narrows down where its clock can be.
+function tell(date: string | null, asked: number) {
+  const at = Date.parse(date ?? "");
+  if (!at) return;
+  const low = at - Date.now(),
+    high = at + 1000 - asked;
+  [slow, fast] = low > fast || high < slow ? [low, high] : [Math.max(slow, low), Math.min(fast, high)];
+  clock.ahead = Math.round(Math.max(slow, Math.min(0, fast)));
+}
+
 async function call<T>(path: string, init?: RequestInit, timeout = 12000): Promise<T> {
+  const asked = Date.now();
   const response = await fetch("/v1/" + path, { signal: AbortSignal.timeout(timeout), ...init });
+  tell(response.headers.get("Date"), asked);
   const result = await response.json();
   if (!response.ok || (result.error && result.message)) throw new Fault(result.error, result.message);
   return result;
@@ -225,6 +252,12 @@ export const api = {
   mute: ({ mic, snd, temp }: Controls) => voice("mute", { mic, snd, temp }),
   trail: (channel_id: string, change: { on: boolean } | { toggle_user_id: string }) =>
     voice("trail.set", { channel_id, ...change }),
+  timeline: (channel_id: string, from: number, to: number, bins: number, cursor = "") =>
+    request<TimelinePage>(
+      "internal/voice.timeline?" +
+        new URLSearchParams({ channel_id, from: `${from}`, to: `${to}`, bins: `${bins}`, ...(cursor && { cursor }) }),
+    ),
+  report: (channel_id: string, from: number, peaks: string) => voice("timeline", { channel_id, from, peaks }),
   chat: (channel_id: string, message: { text: string; image_url?: string; reply_to?: number }) =>
     voice<Log>("chat.send", { channel_id, ...message }),
   withdraw: (channel_id: string, id: number) => voice("chat.delete", { channel_id, id }),

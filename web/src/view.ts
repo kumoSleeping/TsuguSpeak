@@ -1,11 +1,11 @@
-import { can, records, type Channel, type Member } from "./api";
+import { can, records, type api as endpoints, type Channel, type Member } from "./api";
 import { conversation } from "./chat";
 import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
 import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { networkDetails, settings } from "./settings";
-import { Tracks } from "./tracks";
+import { ruler, track, Tracks } from "./tracks";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
 
@@ -47,8 +47,9 @@ export class View {
     private m: Model,
     private audio: AudioEngine,
     private compose: Compose,
+    api: Pick<typeof endpoints, "timeline" | "report">,
   ) {
-    this.tracks = new Tracks(audio);
+    this.tracks = new Tracks(audio, m, api);
     // The newest stays in sight while the box or the keyboard takes room.
     const room = $("#room");
     room.addEventListener(
@@ -137,7 +138,7 @@ export class View {
     this.signal();
     this.media();
     this.network();
-    this.tracks.update(m.room, m.room ? m.participants(m.room.id) : []);
+    this.tracks.update();
     if ($("#pop .recs") && m.selected && !m.page) this.facts($("#pop"));
   }
 
@@ -296,6 +297,8 @@ export class View {
       const was = new Map(all("[data-k]", box).map((el) => [el.dataset.k, el.getBoundingClientRect().top]));
       const focus = (document.activeElement as HTMLElement)?.dataset.k;
       this.lastTree = s;
+      // The settings' list stood here: it is to be drawn again when it comes back.
+      html(box, "");
       box.innerHTML = s;
       for (const row of all("[data-k]", box)) {
         if (row.dataset.k === focus) row.focus({ preventScroll: true });
@@ -342,12 +345,16 @@ export class View {
 
   private rows(c: Channel, ps: Member[], plain = false) {
     return ps
-      .map(
-        (p) => `<button class="tr${p.away ? " off" : ""}${plain ? " plain" : ""}" data-who="${esc(p.id)}">
-      ${avatar(p, plain)}<span class="t"><span class="n cut">${esc(p.name)}</span>
-      <span class="s xs">${plain && (!p.snd || !p.mic) ? this.status(p) : ""}</span></span>
-      ${plain ? "" : records(c, p.id) ? `<canvas data-cv="${esc(p.id)}"></canvas>` : '<span class="norec xs">未记录</span>'}</button>`,
-      )
+      .map((p) => {
+        const id = esc(p.id),
+          off = p.away ? " off" : "";
+        const who = `${avatar(p, plain)}<span class="t"><span class="n cut">${esc(p.name)}</span>
+      <span class="s xs">${plain && (!p.snd || !p.mic) ? this.status(p) : ""}</span></span>`;
+        // Who it is opens the card; the track beside it is a thing of its own.
+        return plain
+          ? `<button class="tr plain${off}" data-who="${id}">${who}</button>`
+          : `<div class="tr${off}"><button class="by-whom" data-who="${id}">${who}</button>${records(c, p.id) ? track(id) : '<span class="norec xs">未记录</span>'}</div>`;
+      })
       .join("");
   }
 
@@ -446,8 +453,7 @@ export class View {
     }
     html(
       $("#tracks .col"),
-      `<div class="scale num" ${ps.some((p) => records(c, p.id)) ? "" : "hidden"}><span id="ago"></span><span>现在</span></div>` +
-        this.rows(c, ps),
+      ruler(ps.some((p) => records(c, p.id))) + this.rows(c, ps),
     );
     for (const [i, row] of all("#tracks .tr").entries()) {
       const p = ps[i];

@@ -23,6 +23,7 @@ import type { Model } from "./model";
 import { soundsBlock } from "./sounds";
 
 export const bitrates = [24, 32, 48, 64];
+export const retentions = [0, 1, 6, 24, 168, 720];
 
 let lastCues = true;
 
@@ -77,6 +78,20 @@ function serverPage(m: Model) {
           "服务器图标",
           `<span class="s-muted">${custom ? "已自定义" : "默认图标"}</span><button class="act" type="button" data-face-pick>${custom ? "更换或移除" : "上传图标"}</button>`,
         ),
+    ) +
+    block(
+      field(
+        "保留期",
+        segments("keep", "声轨保留期", retentions.indexOf(m.settings.timeline_retention_hours ?? 0), [
+          "仅本地",
+          "1 小时",
+          "6 小时",
+          "24 小时",
+          "7 天",
+          "30 天",
+        ]),
+      ),
+      "声轨",
     ) +
     block(soundsBlock(m), "提示音")
   );
