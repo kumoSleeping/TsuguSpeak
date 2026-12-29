@@ -9,8 +9,11 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"testing/synctest"
 	"time"
+
+	"tsuguspeak/internal/media"
 )
 
 // Charge the aggregate in each direction, not each HTTP stream. Use virtual
@@ -94,4 +97,33 @@ func TestMediaCancellationAndBypass(t *testing.T) {
 			t.Fatalf("unlimited download: %d, %v", n, err)
 		}
 	})
+}
+
+type stubMedia struct{ media.Backend }
+
+func (stubMedia) ServeHTTP(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+
+func TestStaticAssetsBypassMediaLimit(t *testing.T) {
+	dist := fstest.MapFS{
+		"index.html":          {Data: []byte("<!doctype html>")},
+		"assets/core-test.js": {Data: bytes.Repeat([]byte("x"), 256<<10)},
+	}
+	h := (Server{Media: stubMedia{}}).Handler(dist)
+	start := time.Now()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/core-test.js", nil))
+	if w.Code != http.StatusOK || w.Body.Len() != 256<<10 {
+		t.Fatalf("unexpected asset response: %d len=%d", w.Code, w.Body.Len())
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hashed asset was throttled: %v", elapsed)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Fatalf("unexpected asset Cache-Control: %q", got)
+	}
+	root := httptest.NewRecorder()
+	h.ServeHTTP(root, httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := root.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("unexpected index Cache-Control: %q", got)
+	}
 }

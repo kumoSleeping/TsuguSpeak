@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"strings"
 
 	"tsuguspeak/internal/access"
 	"tsuguspeak/internal/agent"
@@ -181,7 +182,13 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		files.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		files.ServeHTTP(s.MediaDownload(w, r), r)
+		// App bundles and hashed assets are not bulk user media: never queue them behind the 1 Mbps media limiter.
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html") {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		files.ServeHTTP(w, r)
 	})
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fault.Write(w, fault.Forbidden) }))
