@@ -221,6 +221,11 @@ func (s *shortcuts) startSolo(b *binding, probe soloProbe) {
 				}
 			} else if !isDown && wasDown {
 				wasDown = false
+				if b.action == Toggle && !chorded {
+					if (probe.otherMod != nil && probe.otherMod()) || (probe.tapCount != nil && probe.tapCount() != downCount) {
+						chorded = true
+					}
+				}
 				if b.action == Down {
 					s.runOnMain(func() {
 						if s.held == b {

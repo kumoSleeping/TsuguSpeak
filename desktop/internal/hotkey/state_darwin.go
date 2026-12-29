@@ -52,8 +52,10 @@ func probeSolo(acc string) soloProbe {
 	if cfn, err := purego.Dlsym(lib, "CGEventSourceCounterForEventType"); err == nil {
 		var counter func(int32, uint32) uint32
 		purego.RegisterFunc(&counter, cfn)
-		// kCGEventSourceStateCombinedSessionState = 0, kCGEventKeyDown = 10
-		tapCount = func() uint32 { return counter(0, 10) }
+		// Count key-down (10), mouse clicks (1, 3, 25), and scroll wheel (22) on session state 0.
+		tapCount = func() uint32 {
+			return counter(0, 10) + counter(0, 1) + counter(0, 3) + counter(0, 25) + counter(0, 22)
+		}
 	}
 	others := []uint16{59, 62, 56, 60, 55, 54} // Ctrl, Shift, Command
 	if acc == "LAlt" {

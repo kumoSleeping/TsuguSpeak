@@ -109,8 +109,17 @@ func probeSolo(acc string) soloProbe {
 			others = append(others, k)
 		}
 	}
+	var rootFn func(uintptr) uintptr
+	var pointerFn func(uintptr, uintptr, *uintptr, *uintptr, *int32, *int32, *int32, *int32, *uint32) int32
+	purego.RegisterLibFunc(&rootFn, lib, "XDefaultRootWindow")
+	purego.RegisterLibFunc(&pointerFn, lib, "XQueryPointer")
+	root := rootFn(display)
 	var keys [32]byte
+	var retRoot, retChild uintptr
+	var rx, ry, wx, wy int32
+	var btnMask uint32
 	down := func(k uint8) bool { return k != 0 && keys[k/8]&(1<<(k%8)) != 0 }
+	isTarget := func(k uint8) bool { return k != 0 && (k == target[0] || k == target[1]) }
 	return soloProbe{
 		pressed: func() bool {
 			return query(display, &keys) != 0 && (down(target[0]) || down(target[1]))
@@ -118,6 +127,25 @@ func probeSolo(acc string) soloProbe {
 		otherMod: func() bool {
 			for _, k := range others {
 				if down(k) {
+					return true
+				}
+			}
+			for byteIdx, v := range keys {
+				if v == 0 {
+					continue
+				}
+				for bit := range uint8(8) {
+					if v&(1<<bit) == 0 {
+						continue
+					}
+					if !isTarget(uint8(byteIdx)*8 + bit) {
+						return true
+					}
+				}
+			}
+			if root != 0 && pointerFn(display, root, &retRoot, &retChild, &rx, &ry, &wx, &wy, &btnMask) != 0 {
+				// Button1Mask..Button5Mask (0x1f00); ignore Lock/Mod bits.
+				if btnMask&0x1f00 != 0 {
 					return true
 				}
 			}
