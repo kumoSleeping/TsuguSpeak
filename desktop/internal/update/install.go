@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -139,8 +140,8 @@ func (r *Release) Prepare(ctx context.Context, transport http.RoundTripper, exe 
 	return p, nil
 }
 
-func writeFile(dst string, src io.Reader, size, limit int64, mode os.FileMode) error {
-	if size < 1 || size > limit {
+func writeFile(dst string, src io.Reader, size int64, mode os.FileMode) error {
+	if size < 0 || size > maxBinary {
 		return ErrArchive
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
@@ -173,10 +174,10 @@ func unpackTar(src io.Reader, dst string) error {
 	stream := &io.LimitedReader{R: gz, N: maxBinary + (1 << 20)}
 	tr := tar.NewReader(stream)
 	h, err := tr.Next()
-	if err != nil || h.Name != "tsuguspeak-desktop" || h.Typeflag != tar.TypeReg {
+	if err != nil || h.Name != "tsuguspeak-desktop" || h.Typeflag != tar.TypeReg || h.Size == 0 {
 		return ErrArchive
 	}
-	if err = writeFile(dst, tr, h.Size, maxBinary, 0755); err != nil {
+	if err = writeFile(dst, tr, h.Size, 0755); err != nil {
 		return err
 	}
 	if _, err = tr.Next(); err != io.EOF {
@@ -189,45 +190,92 @@ func unpackTar(src io.Reader, dst string) error {
 	return nil
 }
 
-// Only extract the files actually shipped. Archive paths never select an
-// arbitrary destination, nor may a link redirect a later write.
+const (
+	maxZipEntries = 512
+	maxResources  = 32 << 20
+	contents      = appName + "/Contents/"
+	resourceDir   = contents + "Resources"
+)
+
+func bundleDir(name string) bool {
+	switch name {
+	case appName, appName + "/Contents", contents + "MacOS", contents + "_CodeSignature", resourceDir:
+		return true
+	}
+	return false
+}
+
+// A Mac release must contain the signed executable and its two manifests.
+// The Resources subtree can change between versions. Never restore archive
+// permissions, links or executable resources.
 func unpackZip(src io.ReaderAt, size int64, root string, mac bool) error {
 	z, err := zip.NewReader(src, size)
 	if err != nil {
 		return err
 	}
+	if len(z.File) > maxZipEntries {
+		return ErrArchive
+	}
 	bin := "TsuguSpeak.exe"
 	if mac {
 		bin = appName + "/" + macBinary
 	}
-	files := map[string]bool{bin: true}
-	if mac {
-		files[appName+"/Contents/Info.plist"] = true
-		files[appName+"/Contents/_CodeSignature/CodeResources"] = true
-	}
+	seen := make(map[string]bool, len(z.File))
+	remaining := int64(maxResources)
 	for _, f := range z.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if !files[f.Name] || !f.Mode().IsRegular() {
+		name := strings.TrimSuffix(f.Name, "/")
+		mode := f.Mode()
+		if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.ContainsAny(name, "\\:\x00") || seen[name] {
 			return ErrArchive
 		}
-		delete(files, f.Name)
-		limit, mode := int64(1<<20), os.FileMode(0644)
-		if f.Name == bin {
-			limit, mode = maxBinary, 0755
+		// Unix archives carry permission bits. DOS headers have synthetic modes.
+		host := f.CreatorVersion >> 8
+		if mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || (host == 3 || host == 19) && mode.Perm()&0002 != 0 {
+			return ErrArchive
+		}
+		seen[name] = true
+		resource := mac && strings.HasPrefix(name, resourceDir+"/")
+		if mode.Type() == os.ModeDir {
+			if !mac || name == f.Name || f.UncompressedSize64 != 0 || (!resource && !bundleDir(name)) {
+				return ErrArchive
+			}
+			continue
+		}
+		if !mode.IsRegular() || name != f.Name || f.UncompressedSize64 > maxBinary ||
+			(name != bin && mode.Perm()&0111 != 0) {
+			return ErrArchive
+		}
+		n := int64(f.UncompressedSize64)
+		perm := os.FileMode(0644)
+		switch {
+		case name == bin:
+			perm = 0755
+		case resource:
+			remaining -= n
+			if remaining < 0 {
+				return ErrArchive
+			}
+		case mac && (name == contents+"Info.plist" || name == contents+"_CodeSignature/CodeResources"):
+			if n > 1<<20 {
+				return ErrArchive
+			}
+		default:
+			return ErrArchive
+		}
+		if !resource && n == 0 {
+			return ErrArchive
 		}
 		in, err := f.Open()
 		if err != nil {
 			return err
 		}
-		err = writeFile(filepath.Join(root, f.Name), in, int64(f.UncompressedSize64), limit, mode)
+		err = writeFile(filepath.Join(root, filepath.FromSlash(name)), in, n, perm)
 		in.Close()
 		if err != nil {
 			return err
 		}
 	}
-	if len(files) != 0 {
+	if !seen[bin] || mac && (!seen[contents+"Info.plist"] || !seen[contents+"_CodeSignature/CodeResources"]) {
 		return ErrArchive
 	}
 	return nil

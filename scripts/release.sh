@@ -83,7 +83,8 @@ finish() {
                 unzip -Z1 "$file" | grep -Fxq 'TsuguSpeak.exe' ;;
             *-darwin-*.zip)
                 unzip -tq "$file" >/dev/null
-                unzip -Z1 "$file" | grep -Fxq 'TsuguSpeak.app/Contents/MacOS/TsuguSpeak' ;;
+                unzip -Z1 "$file" | grep -Fxq 'TsuguSpeak.app/Contents/MacOS/TsuguSpeak'
+                unzip -Z1 "$file" | grep -Fxq 'TsuguSpeak.app/Contents/Resources/icon.icns' ;;
             *-app-linux-*.tar.gz)
                 "$TAR" -tzf "$file" | grep -Fxq 'tsuguspeak-desktop' ;;
             *) "$TAR" -tzf "$file" >/dev/null ;;

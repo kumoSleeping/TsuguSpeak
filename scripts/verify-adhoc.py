@@ -22,12 +22,27 @@ def verify(app):
     binary = contents / "MacOS/TsuguSpeak"
     info = contents / "Info.plist"
     resources = contents / "_CodeSignature/CodeResources"
-    files = {entry for entry in app.rglob("*") if entry.is_file()}
-    check(files == {binary, info, resources}, "unexpected bundle layout")
+    icon = contents / "Resources/icon.icns"
+    entries = list(app.rglob("*"))
+    check(all(not f.is_symlink() and (f.is_file() or f.is_dir()) for f in entries), "unexpected file type")
+    files = {f for f in entries if f.is_file()}
+    assets = {f for f in files if contents / "Resources" in f.parents}
+    check(icon in assets and files - assets == {binary, info, resources}, "unexpected bundle layout")
     plist = plistlib.loads(info.read_bytes())
     check(plist["CFBundleExecutable"] == binary.name, "executable name")
     check(plist["CFBundleIdentifier"] == "app.tsuguspeak.desktop", "bundle identifier")
     check(plist.get("NSMicrophoneUsageDescription"), "missing microphone usage description")
+
+    check(plist.get("CFBundleIconFile") == icon.name, "icon declaration")
+    data = icon.read_bytes()
+    check(data[:4] == b"icns" and int.from_bytes(data[4:8], "big") == len(data), "invalid icon")
+
+    sealed = plistlib.loads(resources.read_bytes())
+    names = {f.relative_to(contents).as_posix() for f in assets}
+    check(set(sealed["files2"]) == names, "signed resources differ from bundle")
+    for name in names:
+        digest = hashlib.sha256((contents / name).read_bytes()).digest()
+        check(sealed["files2"][name].get("hash2") == digest, f"resource hash for {name}")
 
     def rc(*args):
         return subprocess.check_output(["rcodesign", "-C", "/dev/null", *args, binary])
@@ -50,7 +65,7 @@ def verify(app):
                                   resources.read_bytes()), start=1):
         start = offset - index * size
         check(hashlib.sha256(data).digest() == directory[start:start + size], f"special slot {index}")
-    print(f"Verified {app.name}: {pages} code pages, Info.plist, requirements and CodeResources")
+    print(f"Verified {app.name}: {pages} code pages, Info.plist, requirements, CodeResources and {len(names)} resources")
 
 
 if __name__ == "__main__":

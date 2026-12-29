@@ -1,11 +1,7 @@
 package client
 
 import (
-	"bytes"
-	"image"
-	"image/color"
-	"image/draw"
-	"image/png"
+	_ "embed"
 	"log"
 	"runtime"
 	"slices"
@@ -13,26 +9,31 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// The five bars stay legible in the small monochrome menu bar icon.
-func waveIcon() []byte {
-	i := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-	for n, h := range []int{4, 9, 14, 8, 5} {
-		x := 2 + 6*n
-		draw.Draw(i, image.Rect(x, 16-h, x+4, 16+h), image.NewUniform(color.Black), image.Point{}, draw.Src)
-	}
-	var b bytes.Buffer
-	_ = png.Encode(&b, i)
-	return b.Bytes()
-}
+//go:embed icons/window.png
+var windowIcon []byte
+
+//go:embed icons/dock.png
+var dockIcon []byte
+
+//go:embed icons/template.png
+var trayTemplate []byte
 
 func item(label, acc string, click func()) *mygo.MenuItem {
 	return &mygo.MenuItem{Label: label, Accelerator: acc, Click: func(*mygo.MenuItem, *mygo.Window) { click() }}
 }
 
 func (d *desktop) setupMenu() {
-	icon := waveIcon()
-	d.win.SetIcon(icon)
-	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "tsuguspeak", ToolTip: name, Icon: icon, IconIsTemplate: true})
+	icon := windowIcon
+	mac := runtime.GOOS == "darwin"
+	if mac {
+		if err := mygo.App.Dock.SetIcon(dockIcon); err != nil {
+			log.Printf("dock icon: %v", err)
+		}
+		icon = trayTemplate
+	} else if err := d.win.SetIcon(windowIcon); err != nil {
+		log.Printf("window icon: %v", err)
+	}
+	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "tsuguspeak", ToolTip: name, Icon: icon, IconIsTemplate: mac})
 	if err != nil {
 		log.Printf("tray: %v", err)
 	} else {

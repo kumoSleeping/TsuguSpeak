@@ -1,0 +1,141 @@
+// Adapted from Iridium internal/desktop/sign/icons.go.
+// Copyright (c) 2026 kumoSleeping. Distributed under the MIT license (see LICENSE).
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+)
+
+// rsrcObject is a COFF object of one .rsrc section: the icons (RT_ICON 1…n) and their group
+// (RT_GROUP_ICON 3), the data entries' addresses relocated (ADDR32NB) by the linker.
+func rsrcObject(machine, relocType uint16, sizes []int, imgs [][]byte) []byte {
+	const (
+		rtIcon      = 3
+		rtGroupIcon = 14
+		lang        = 0x0409
+	)
+	group := new(bytes.Buffer)
+	le := func(w *bytes.Buffer, v any) { _ = binary.Write(w, binary.LittleEndian, v) }
+	le(group, [3]uint16{0, 1, uint16(len(imgs))})
+	for i, s := range sizes {
+		d := uint8(s)
+		if s >= 256 {
+			d = 0
+		}
+		le(group, [4]uint8{d, d, 0, 0})
+		le(group, [2]uint16{1, 32})
+		le(group, uint32(len(imgs[i])))
+		le(group, uint16(i+1))
+	}
+
+	// The tree: root (types) → names → languages → data entries; then the data.
+	type leaf struct {
+		typ, id uint32
+		data    []byte
+	}
+	var leaves []leaf
+	for i, b := range imgs {
+		leaves = append(leaves, leaf{rtIcon, uint32(i + 1), b})
+	}
+	leaves = append(leaves, leaf{rtGroupIcon, 3, group.Bytes()})
+
+	dirSize := func(n int) int { return 16 + 8*n }
+	// Layout: root dir; one name dir per type; one language dir per leaf; data entries; data.
+	types := []struct {
+		typ    uint32
+		leaves []int
+	}{{rtIcon, nil}, {rtGroupIcon, nil}}
+	for i, l := range leaves {
+		for t := range types {
+			if types[t].typ == l.typ {
+				types[t].leaves = append(types[t].leaves, i)
+			}
+		}
+	}
+	off := dirSize(len(types))
+	nameDir := make([]int, len(types))
+	for t := range types {
+		nameDir[t] = off
+		off += dirSize(len(types[t].leaves))
+	}
+	langDir := make([]int, len(leaves))
+	for i := range leaves {
+		langDir[i] = off
+		off += dirSize(1)
+	}
+	entry := make([]int, len(leaves))
+	for i := range leaves {
+		entry[i] = off
+		off += 16
+	}
+	dataAt := make([]int, len(leaves))
+	for i, l := range leaves {
+		off = (off + 7) &^ 7
+		dataAt[i] = off
+		off += len(l.data)
+	}
+	sec := make([]byte, (off+7)&^7)
+	put32 := func(at int, v uint32) { binary.LittleEndian.PutUint32(sec[at:], v) }
+	put16 := func(at int, v uint16) { binary.LittleEndian.PutUint16(sec[at:], v) }
+	dir := func(at, ids int) { put16(at+14, uint16(ids)) }
+	const sub = 0x80000000
+	dir(0, len(types))
+	for t, ty := range types {
+		put32(16+8*t, ty.typ)
+		put32(16+8*t+4, sub|uint32(nameDir[t]))
+		dir(nameDir[t], len(ty.leaves))
+		for k, i := range ty.leaves {
+			at := nameDir[t] + 16 + 8*k
+			put32(at, leaves[i].id)
+			put32(at+4, sub|uint32(langDir[i]))
+		}
+	}
+	var relocs []int
+	for i, l := range leaves {
+		dir(langDir[i], 1)
+		put32(langDir[i]+16, lang)
+		put32(langDir[i]+20, uint32(entry[i]))
+		put32(entry[i], uint32(dataAt[i])) // DataRVA: the section's own offset, relocated
+		put32(entry[i]+4, uint32(len(l.data)))
+		relocs = append(relocs, entry[i])
+		copy(sec[dataAt[i]:], l.data)
+	}
+
+	var o bytes.Buffer
+	const hdr, shdr = 20, 40
+	rawAt := hdr + shdr
+	relAt := rawAt + len(sec)
+	symAt := relAt + 10*len(relocs)
+	le(&o, machine)
+	le(&o, uint16(1))     // sections
+	le(&o, uint32(0))     // time
+	le(&o, uint32(symAt)) // symbol table
+	le(&o, uint32(1))     // symbols
+	le(&o, uint16(0))     // optional header
+	le(&o, uint16(0))     // characteristics
+	o.WriteString(".rsrc\x00\x00\x00")
+	le(&o, uint32(0))           // virtual size
+	le(&o, uint32(0))           // virtual address
+	le(&o, uint32(len(sec)))    // raw size
+	le(&o, uint32(rawAt))       // raw data
+	le(&o, uint32(relAt))       // relocations
+	le(&o, uint32(0))           // line numbers
+	le(&o, uint16(len(relocs))) // relocations
+	le(&o, uint16(0))           // line numbers
+	le(&o, uint32(0x40000040))  // initialized data, readable
+	o.Write(sec)
+	for _, at := range relocs {
+		le(&o, uint32(at))
+		le(&o, uint32(0)) // symbol 0: .rsrc
+		le(&o, relocType)
+	}
+	o.WriteString(".rsrc\x00\x00\x00")
+	le(&o, uint32(0)) // value
+	le(&o, int16(1))  // section 1
+	le(&o, uint16(0)) // type
+	le(&o, uint8(3))  // static
+	le(&o, uint8(0))  // aux
+	le(&o, uint32(4)) // string table: empty
+	return o.Bytes()
+}

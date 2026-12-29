@@ -17,7 +17,8 @@ trap 'rm -rf "$dir"' EXIT
 app="$dir/TsuguSpeak.app"
 exe="$app/Contents/MacOS/TsuguSpeak"
 plist="$app/Contents/Info.plist"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+install -m 644 desktop/cmd/tsuguspeak-desktop/icon.icns "$app/Contents/Resources/icon.icns"
 install -m 755 "$binary" "$exe"
 "${GO:-go}" version -m "$exe" > "$dir/build"
 grep -Fq "GOARCH=$arch" "$dir/build"
@@ -28,7 +29,7 @@ sed "s/@VERSION@/$version/g" desktop/cmd/tsuguspeak-desktop/Info.plist > "$plist
 if [ "$(uname -s)" = Darwin ]; then
     codesign --force --deep -s - "$app"
     codesign --verify --deep --strict "$app"
-    ditto -c -k --keepParent "$app" "$dir/app.zip"
+    ditto -c -k --norsrc --keepParent "$app" "$dir/app.zip"
     ditto -x -k "$dir/app.zip" "$dir/check"
     codesign --verify --deep --strict "$dir/check/TsuguSpeak.app"
 else
