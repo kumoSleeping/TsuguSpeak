@@ -16,6 +16,7 @@ const keptKey = "tsuguspeak.page";
 
 export class Model {
   media: "idle" | "connecting" | "live" | "recovering" | "failed" | "disabled" | "other" = "idle";
+  micStarting = false;
   network?: Network;
   blocked = false;
   data!: Snapshot;

@@ -81,6 +81,10 @@ export class Voice {
         this.actions.update();
       },
       devices: (list) => actions.devices(list),
+      micState: (starting) => {
+        m.micStarting = starting;
+        this.actions.update();
+      },
       isolate: () => {
         if (this.joining || this.claiming || (m.room && !this.lease?.held)) return false;
         if (m.room) {
@@ -121,8 +125,12 @@ export class Voice {
     // On another device: this one press brings the call here, with the microphone open.
     if (m.media === "other") return void this.adopt({ take: true, open: true });
     if (!can(m.me, "talk")) return notice("已禁言");
-    this.set({ mic: !m.controls.mic, snd: true }, true);
-    this.audio.cue(m.controls.mic ? "mic_on" : "mic_off");
+    const opening = !m.controls.mic;
+    const instant = this.audio.hasLiveMic;
+    this.set({ mic: opening, snd: true }, true);
+    // Cold captures play mic_on from openMic() the exact instant the track goes live.
+    if (!opening) this.audio.cue("mic_off");
+    else if (instant) this.audio.cue("mic_on");
   }
 
   sound() {
@@ -241,7 +249,7 @@ export class Voice {
     // Asked for by hand, the microphone may still need its permission: it is waited for.
     if (open) m.media = "connecting";
     if (before === m.controls) this.set({ mic, snd: open || me.snd, temp: false }, open);
-    if (open && mic) this.audio.cue("mic_on");
+    if (open && mic && this.audio.hasLiveMic) this.audio.cue("mic_on");
     this.drainJoin();
     if (!this.joining) this.reconnect();
   }

@@ -1834,6 +1834,43 @@ button.quote:hover {
 .talk.temp .i {
   color: var(--run);
 }
+.talk.starting .i,
+.key.starting .i {
+  color: var(--ink-2);
+}
+.talk.starting::after {
+  inset: -3px;
+  border: 2px solid color-mix(in oklch, var(--run) 20%, transparent);
+  border-top-color: var(--run);
+  box-shadow: none;
+  opacity: 1;
+  animation: mic-spin 0.72s linear infinite;
+}
+.key.starting {
+  position: relative;
+}
+.key.starting::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  border: 1.75px solid color-mix(in oklch, var(--run) 20%, transparent);
+  border-top-color: var(--run);
+  pointer-events: none;
+  animation: mic-spin 0.72s linear infinite;
+}
+@keyframes mic-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .talk.starting::after,
+  .key.starting::after {
+    animation: none;
+    border-color: var(--run);
+  }
+}
 
 /* What floats: Ir's solid surface, unfolding out of what opened it. A transition, so one shut as
    it opens turns back from where it is. */

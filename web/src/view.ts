@@ -19,8 +19,8 @@ const avatar = (p: Member, mark = false) => {
   const muted = mark && (!p.mic || !p.snd || p.gagged);
   return face(p, muted ? `<span class="bdg">${icon(p.snd ? "mic-off" : "headphone-off", 11)}</span>` : "");
 };
-const key = (action: string, text: string, i: Icon, off = false) =>
-  `<button class="key" data-do="${action}" aria-label="${text}" aria-pressed="${off}" title="${text}">${icon(i, 17)}</button>`;
+const key = (action: string, text: string, i: Icon, off = false, extra = "") =>
+  `<button class="key${extra ? " " + extra : ""}" data-do="${action}" aria-label="${text}" aria-pressed="${off}"${extra === "starting" ? ' aria-busy="true"' : ""} title="${text}">${icon(i, 17)}</button>`;
 
 const callAction = (action: string, i: Icon, label: string, hint: string) =>
   `<button class="call-action" data-do="${action}" title="${hint}" aria-label="${label}，${hint}">${icon(i, 14)}<span>${label}</span></button>`;
@@ -245,7 +245,13 @@ export class View {
       `<button class="self" id="self" data-do="${m.page ? "set" : "audio"}" aria-label="${m.page ? "返回" : esc(p.name)}">
       ${avatar(p)}<span class="t"><span class="cut">${esc(p.name)}</span>${m.room ? `<span class="xs cut">${esc(m.room.name)}</span>` : ""}</span></button>` +
         (m.room && m.media !== "other"
-          ? key("mic", p.mic ? "静音" : "开麦", p.mic ? "mic" : "mic-off", !p.mic) + this.held(p)
+          ? key(
+              "mic",
+              m.micStarting ? "麦克风启动中" : p.mic ? "静音" : "开麦",
+              p.mic ? "mic" : "mic-off",
+              !p.mic,
+              m.micStarting ? "starting" : "",
+            ) + this.held(p)
           : "") +
         `<button class="key" id="gear" data-do="set" aria-label="${m.page ? "返回" : "设置"}" title="${m.page ? "返回" : "设置"}">${icon(m.page ? "chevron-left" : "settings", 17)}${waiting && !m.page && can(m.user, "admin") ? `<span id="request-count" class="num">${waiting}</span>` : ""}</button>`,
     );
@@ -492,15 +498,26 @@ export class View {
   private controls() {
     // What another device's microphone does is not this key's to show.
     const passive = this.m.media === "other",
-      p = passive ? { ...this.m.me, mic: false, temp: false } : this.m.me;
+      p = passive ? { ...this.m.me, mic: false, temp: false } : this.m.me,
+      starting = !passive && this.m.micStarting;
     const el = $("#talk");
     el.dataset.face = p.id;
     el.classList.toggle("temp", p.temp);
     el.classList.toggle("mute", !p.mic);
+    el.classList.toggle("starting", starting);
     el.setAttribute("aria-pressed", String(p.mic));
-    const label = p.temp ? "松开" : p.mic ? "静音" : "开麦";
+    el.setAttribute("aria-busy", String(starting));
+    const label = starting ? "开麦中" : p.temp ? "松开" : p.mic ? "静音" : "开麦";
     el.setAttribute("aria-label", label);
-    el.title = p.temp ? "松开静音" : p.mic ? "静音" : passive ? "通话在其他设备，点击转到这里并开麦" : "点击开麦，按住临时说话";
+    el.title = starting
+      ? "麦克风启动中，就绪后会提示"
+      : p.temp
+        ? "松开静音"
+        : p.mic
+          ? "静音"
+          : passive
+            ? "通话在其他设备，点击转到这里并开麦"
+            : "点击开麦，按住临时说话";
     html(el, icon(p.mic ? "mic" : "mic-off", 19));
     html($(".held"), this.held(p));
   }

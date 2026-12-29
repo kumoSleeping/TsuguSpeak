@@ -9,8 +9,8 @@ import type { Controls, Ticket } from "./api";
 import type { Expander, TxAudio, TxMeter } from "./tx-audio";
 export type { MicTestMode, MicTestState } from "./mic-test";
 
-// Shared buffer: RMS is read sequentially on the main thread, so avoid per-member allocations.
-const meterSamples = new Float32Array(256);
+// Shared 21.3 ms buffer: keeps low-voice peaks intact during 30 Hz / 10 Hz polls without per-member allocations.
+const meterSamples = new Float32Array(1024);
 
 class Meter {
   private analyser: AnalyserNode;
@@ -107,6 +107,7 @@ type Events = {
   network: (stats?: Network) => void;
   devices: (list: MediaDeviceInfo[]) => void;
   isolate: () => boolean;
+  micState: (starting: boolean) => void;
 };
 
 export class AudioEngine {
@@ -135,6 +136,7 @@ export class AudioEngine {
   private rateQueue = Promise.resolve();
   private stopMonitor?: () => void;
   private blocked = false;
+  private lastMicStarting = false;
   private devicesRevision = 0;
   private mic = false;
   private snd = true;
@@ -405,7 +407,9 @@ export class AudioEngine {
       if (!this.ctx) throw new Error("Web Audio unavailable");
       await closing;
       if (generation !== this.current) return;
-      const { CoreRoom, RoomEvent, Track, DisconnectReason } = await import("livekit-client/core");
+      const corePromise = import("livekit-client/core");
+      if (this.processing) void import("./tx-audio").catch(() => {});
+      const { CoreRoom, RoomEvent, Track, DisconnectReason } = await corePromise;
       if (generation !== this.current) return;
       this.kbps = ticket.effective_kbps || 48;
       const room = (this.room = new CoreRoom({
@@ -497,6 +501,7 @@ export class AudioEngine {
     this.playback(false);
     this.deferredMic = this.restartMic = this.loading = this.ready = false;
     this.release();
+    this.emitMicState();
     for (const id of this.remotes.keys()) this.remove(id);
     const room = this.room;
     this.room = undefined;
@@ -779,7 +784,19 @@ export class AudioEngine {
     this.events.devices(list);
   }
 
+  get hasLiveMic() {
+    return !!this.input?.local && this.input.raw.readyState === "live" && !this.deferredMic && !this.loading;
+  }
+
+  private emitMicState() {
+    const starting = this.mic && !this.testing && !this.hasLiveMic;
+    if (starting === this.lastMicStarting) return;
+    this.lastMicStarting = starting;
+    this.events.micState(starting);
+  }
+
   private syncMic() {
+    this.emitMicState();
     if (!this.ready) return;
     const allowed = this.room?.localParticipant.permissions?.canPublish !== false;
     if (this.input) {
@@ -922,6 +939,7 @@ export class AudioEngine {
       void this.replaceMic();
     } else if (!this.input && this.mic) this.syncMic();
     else if (updateEffects) void this.switchProcessing();
+    this.emitMicState();
   }
 
   private async openMic() {
@@ -929,9 +947,13 @@ export class AudioEngine {
       room = this.room!,
       device = this.device;
     this.loading = true;
+    this.emitMicState();
     let raw: MediaStreamTrack | undefined;
     const automatic = !this.prepared;
     try {
+      // Fetch processing and LiveKit Track helpers in parallel with microphone permission/capture.
+      const corePromise = import("livekit-client/core");
+      if (this.processing) void import("./tx-audio").catch(() => {});
       const prepared = this.prepared;
       this.prepared = undefined;
       const request = (this.acquiring = prepared ?? this.requestMic(true));
@@ -945,10 +967,9 @@ export class AudioEngine {
       raw.enabled = true;
       const input = this.makeInput(stream, device);
       this.adopt(input);
-      await this.attach(input);
+      const [, { Track }] = await Promise.all([this.attach(input), corePromise]);
       if (input !== this.input) return;
       this.syncMic();
-      const { Track } = await import("livekit-client/core");
       if (capture !== this.capture) return;
       const pub = await room.localParticipant.publishTrack(input.track, {
         source: Track.Source.Microphone,
@@ -958,6 +979,10 @@ export class AudioEngine {
       if (capture !== this.capture) return;
       input.local = pub.audioTrack;
       this.syncMic();
+      if (this.mic && this.input === input && input.local) {
+        this.emitMicState();
+        this.cue("mic_on");
+      }
     } catch (err) {
       raw?.stop();
       if (capture !== this.capture) return;
