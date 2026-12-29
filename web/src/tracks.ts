@@ -37,7 +37,7 @@ export const fader = (id: string, name: string, factor: number) => {
   const pct = Math.round(factor * 100),
     dim = factor < 0.995,
     text = pct ? pct + "%" : "静音";
-  return `<button class="hfader${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" data-duck="${id}" aria-label="${name}的音量" title="左右拖动或滚轮调节，继续右拉压低其他人，单击 15%，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><span class="hf-track" aria-hidden="true"><i class="hf-fill"></i><b class="hf-notch"></b></span></button>`;
+  return `<button class="hfader${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" draggable="false" data-duck="${id}" aria-label="${name}的音量" title="左右拖动或滚轮调节，继续右拉压低其他人，单击 15%，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><span class="hf-track" aria-hidden="true"><i class="hf-fill"></i><b class="hf-notch"></b></span></button>`;
 };
 
 type ScrubState = {
@@ -361,6 +361,15 @@ export class Tracks {
       true,
     );
 
+    // Suppress Safari/WKWebView text selection on the fader row and while dragging.
+    room.addEventListener("mousedown", (e) => {
+      if (!e.button && (e.target as Element).closest("[data-duck]")) e.preventDefault();
+    });
+    document.addEventListener("selectstart", (e) => {
+      if (this.scrub || (e.target as Element | null)?.closest?.("[data-duck],.who-head,#tracks .scale"))
+        e.preventDefault();
+    });
+
     // Horizontal hairline fader: drag left lowers target; pulling past 100% stretches
     // with rubber-band tension and clicks into focus mode, lowering everyone else.
     const rangePx = 92,
@@ -370,8 +379,12 @@ export class Tracks {
     room.addEventListener("pointerdown", (e) => {
       const el = (e.target as Element).closest<HTMLElement>("[data-duck]");
       if (!el || e.button || !e.isPrimary) return;
+      e.preventDefault();
+      getSelection()?.removeAllRanges();
       const peers = all<HTMLElement>("#tracks [data-duck]").map((b) => b.dataset.duck!);
-      el.setPointerCapture(e.pointerId);
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {}
       this.scrub = {
         id: el.dataset.duck!,
         el,
@@ -382,15 +395,17 @@ export class Tracks {
         snapped: false,
       };
     });
-    room.addEventListener("pointermove", (e) => {
+    window.addEventListener("pointermove", (e) => {
       const s = this.scrub;
       if (!s || s.pointer !== e.pointerId) return;
+      e.preventDefault();
       const dx = e.clientX - s.startX;
       if (!s.moved) {
         if (Math.abs(dx) < 3) return;
         s.moved = true;
         s.el.classList.add("dragging");
         $("#tracks")?.classList.add("scrubbing");
+        document.documentElement.classList.add("scrubbing");
       }
       const s0 = s.snap.start.get(s.id) ?? 1,
         needPx = (1 - s0) * rangePx,
@@ -440,14 +455,15 @@ export class Tracks {
       }
       this.syncKnobs(s.id);
     });
-    const finishScrub = (e: PointerEvent) => {
+    const finishScrub = (e?: PointerEvent) => {
       const s = this.scrub;
-      if (!s || s.pointer !== e.pointerId) return;
+      if (!s || (e && s.pointer !== e.pointerId)) return;
       this.scrub = undefined;
       s.el.style.setProperty("--pull", "0px");
       s.el.style.setProperty("--tension", "0");
       s.el.classList.remove("dragging", "tension", "snapped");
       $("#tracks")?.classList.remove("scrubbing");
+      document.documentElement.classList.remove("scrubbing");
       const row = s.el.closest<HTMLElement>(".tr");
       if (row) window.setTimeout(() => row.classList.remove("focus-snap"), 420);
       if (s.moved) {
@@ -455,9 +471,9 @@ export class Tracks {
         this.changed();
       }
     };
-    room.addEventListener("pointerup", finishScrub);
-    room.addEventListener("pointercancel", finishScrub);
-    room.addEventListener("lostpointercapture", finishScrub);
+    window.addEventListener("pointerup", finishScrub);
+    window.addEventListener("pointercancel", finishScrub);
+    window.addEventListener("blur", () => finishScrub());
 
     const on = (e: Event) => (e.target as Element).closest<HTMLElement>(".wave");
     const x = (e: MouseEvent) => {
