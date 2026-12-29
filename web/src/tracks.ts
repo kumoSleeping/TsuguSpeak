@@ -93,7 +93,6 @@ export class Tracks {
   private listening = false;
   private lastSample = 0;
   private lastFrame = 0;
-  private lastPaint = 0;
   private lastNeed = 0;
   private animation = 0;
   private idleTimer = 0;
@@ -328,7 +327,6 @@ export class Tracks {
       bar = point * 2 ** level;
     if (this.dirty || this.live || this.gliding) {
       this.dirty = false;
-      this.lastPaint = at;
       this.paint(level, bar);
       if (at - this.moved > 160 && at - this.lastNeed > 400) {
         this.lastNeed = at;
