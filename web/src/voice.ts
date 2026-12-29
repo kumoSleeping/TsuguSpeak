@@ -93,7 +93,7 @@ export class Voice {
     if (!m.room || m.controls.temp || this.audio.testing) return;
     if (!can(m.me, "talk")) return notice("已禁言");
     this.set({ mic: !m.controls.mic, snd: true }, true);
-    this.audio.cue(m.controls.mic ? "on" : "off");
+    this.audio.cue(m.controls.mic ? "mic_on" : "mic_off");
   }
 
   sound() {
@@ -103,7 +103,7 @@ export class Voice {
       this.restore = m.controls.mic;
       this.set({ snd: false, mic: false });
     } else this.set({ snd: true, mic: this.restore }, true);
-    this.audio.cue(m.controls.snd ? "on" : "off");
+    this.audio.cue(m.controls.snd ? "snd_on" : "snd_off");
   }
 
   temporary(on: boolean) {
@@ -112,9 +112,11 @@ export class Voice {
       if (this.audio.testing || !m.room || !this.lease.held || !can(m.me, "talk")) return;
       this.previous = m.controls;
       this.set({ temp: true, mic: true, snd: true }, true);
+      this.audio.cue("ptt_on");
     } else if (this.previous) {
       this.set({ ...this.previous, mic: false, temp: false });
       this.previous = undefined;
+      this.audio.cue("ptt_off");
     }
   }
 

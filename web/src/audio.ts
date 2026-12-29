@@ -1,3 +1,4 @@
+import { Cues, type Cue } from "./cues";
 import { Diagnostics } from "./diag";
 import { MicTest, type MicTestMode, type MicTestState } from "./mic-test";
 import { MemberMix } from "./mix";
@@ -36,7 +37,6 @@ type Remote = {
 
 type MicResult = { stream: MediaStream } | { error: unknown };
 export type MicRequest = { result: Promise<MicResult | undefined>; cancel: () => void };
-const cues = { in: [587, 880], out: [880, 587], on: [784], off: [523] };
 const opus = { dtx: true, red: true, forceStereo: false };
 
 function micError(error: unknown) {
@@ -110,6 +110,7 @@ export class AudioEngine {
   private acquiring?: MicRequest;
   private remotes = new Map<string, Remote>();
   private mix = new MemberMix();
+  private player = new Cues();
   private history = new Diagnostics();
   private test?: MicTest;
   private current = 0;
@@ -238,41 +239,35 @@ export class AudioEngine {
   }
 
   /** A soft sound of the page's own, through the chosen speaker: someone in or out, a key on or off. */
-  cue(kind: keyof typeof cues) {
+  cue(kind: Cue) {
+    if (!this.cues || this.ctx?.state !== "running" || (!this.snd && kind !== "snd_off")) return;
+    void this.sounded(kind).catch(() => {});
+  }
+
+  /** One heard when asked for, whatever is on or off. */
+  async tryCue(kind: Cue) {
+    this.unlock();
     const ctx = this.ctx;
-    if (!this.cues || ctx?.state !== "running" || (!this.snd && kind !== "off")) return;
-    const out = ctx.createGain();
-    out.gain.value = 0.06;
-    let at = ctx.currentTime + 0.02,
-      end = () => out.disconnect();
-    if (this.sink) {
-      const to = ctx.createMediaStreamDestination(),
-        element = new Audio();
-      element.srcObject = to.stream;
-      out.connect(to);
-      void element
-        .setSinkId(this.sink)
-        .then(() => element.play())
-        .catch(() => {});
-      at += 0.15;
-      end = () => {
-        out.disconnect();
-        element.srcObject = null;
-      };
-    } else out.connect(ctx.destination);
-    for (const note of cues[kind]) {
-      const tone = ctx.createOscillator(),
-        gain = ctx.createGain();
-      tone.frequency.value = note;
-      gain.gain.setValueAtTime(0, at);
-      gain.gain.linearRampToValueAtTime(1, at + 0.008);
-      gain.gain.exponentialRampToValueAtTime(0.001, at + 0.18);
-      tone.connect(gain).connect(out);
-      tone.start(at);
-      tone.stop(at + 0.2);
-      at += 0.09;
-    }
-    window.setTimeout(end, 1000);
+    if (!ctx) return;
+    await ctx.resume();
+    await this.sounded(kind);
+  }
+
+  private async sounded(kind: Cue) {
+    await this.player.play(this.ctx!, kind, this.sink);
+    if (!this.room) this.player.close();
+  }
+
+  /** The server's own sounds, in the place of those made here. */
+  set sounds(files: Record<string, string> | undefined) {
+    this.player.use(this.ctx, files);
+  }
+
+  get cueVolume() {
+    return this.player.volume;
+  }
+  set cueVolume(volume: number) {
+    this.player.volume = volume;
   }
 
   private playback(blocked: boolean) {
@@ -450,6 +445,7 @@ export class AudioEngine {
       await room.connect(ticket.livekit_url, ticket.token);
       if (this.room !== room) return;
       this.ready = true;
+      this.player.open(this.ctx, this.sink);
       this.markConnection("已连接");
       this.stopMonitor = monitor(room, (stats, tracks) => {
         this.history.sample(tracks, this.setup());
@@ -469,6 +465,7 @@ export class AudioEngine {
 
   stop() {
     this.stopTest();
+    this.player.close();
     this.current++;
     this.capture++;
     this.cancelMic();
@@ -975,6 +972,7 @@ export class AudioEngine {
       try {
         await Promise.all(players.map((p) => p.setOutput(id)));
         this.sink = id;
+        if (this.ready && this.ctx) this.player.open(this.ctx, id);
       } catch (error) {
         await Promise.allSettled(players.map((p) => p.setOutput(this.sink)));
         throw error;

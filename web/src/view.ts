@@ -58,11 +58,13 @@ export class View {
 
   draw() {
     const m = this.m;
-    if (!m.selected) m.view = m.room?.id ?? m.channels.find((c) => c.type === 3)?.id ?? "";
+    if (m.home) m.view = "";
+    else if (!m.selected) m.view = m.room?.id ?? m.channels.find((c) => c.type === 3)?.id ?? "";
     if (!can(m.user, "admin")) m.page = "";
     $("#add").hidden = !!m.page || !can(m.user, "member");
     this.head();
     this.self();
+    this.audio.sounds = m.settings.sounds;
     this.heed();
     if (m.page) {
       this.layout = this.lastTree = "";
@@ -92,9 +94,9 @@ export class View {
     const room = m.media === "other" ? "" : (m.room?.id ?? "");
     const ids = room ? m.participants(room).map((p) => p.id) : [];
     this.circle = { room, ids };
-    if (room !== was.room) this.audio.cue(room ? "in" : "out");
-    else if (ids.some((id) => !was.ids.includes(id))) this.audio.cue("in");
-    else if (was.ids.some((id) => !ids.includes(id))) this.audio.cue("out");
+    if (room !== was.room) this.audio.cue(room ? "self_join" : "self_leave");
+    else if (ids.some((id) => !was.ids.includes(id))) this.audio.cue("peer_join");
+    else if (was.ids.some((id) => !ids.includes(id))) this.audio.cue("peer_leave");
   }
 
   directory() {
@@ -333,8 +335,17 @@ export class View {
       c = m.selected,
       room = $("#room");
     if (!c) {
-      this.layout = "";
-      room.innerHTML = '<div class="strip" data-app-drag></div>';
+      if (this.layout !== "home") {
+        this.layout = "home";
+        room.innerHTML = `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>${callStatus}</div><div class="home"></div>`;
+      }
+      // Who is here, those in a call first.
+      const here = [...m.members].sort((a, b) => Number(!!b.channel_id) - Number(!!a.channel_id));
+      html(
+        $(".home"),
+        `${brand(m.settings.face, 72)}<b class="cut">${esc(m.settings.server_name || app)}</b>
+        <div class="here">${here.map((p) => `<button data-who="${esc(p.id)}" title="${esc(p.name)}" aria-label="${esc(p.name)}">${avatar(p)}</button>`).join("")}</div>`,
+      );
       return;
     }
     const ps = m.participants(c.id),

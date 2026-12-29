@@ -83,6 +83,9 @@ type Settings struct {
 	DefaultRoute      string  `json:"default_route_id"`
 	Routes            []Route `json:"routes"`
 	VoiceAgentEnabled bool    `json:"voice_agent_enabled"`
+	// The sound pack in use and the address of each of its sounds, by event.
+	SoundPack string            `json:"sound_pack,omitempty"`
+	Sounds    map[string]string `json:"sounds,omitempty"`
 }
 
 type Pass struct {

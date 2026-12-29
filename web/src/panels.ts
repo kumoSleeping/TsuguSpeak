@@ -53,7 +53,7 @@ type Actions = {
 };
 
 // What is kept on this device of the sound settings.
-const kept = ["device", "output", "ns", "echo", "cues"] as const;
+const kept = ["device", "output", "ns", "echo", "cues", "cueVolume"] as const;
 
 export class Panels {
   private redraw: (() => void)[] = [];
@@ -502,7 +502,7 @@ export class Panels {
         rule +
           line("麦克风", chooser("input", "麦克风"), "mic") +
           line("扬声器", chooser("output", "扬声器"), "speaker") +
-          line("提示音", toggle("cues", a.cues, "提示音"), "bell") +
+          line("提示音", slider("cue-volume", "提示音音量", a.cueVolume, 100) + toggle("cues", a.cues, "提示音"), "bell") +
           rule +
           line("回声消除", toggle("echo", a.echo, "回声消除"), "ear") +
           line("降噪", toggle("ns", a.ns, "降噪"), "audio-lines") +
@@ -559,8 +559,20 @@ export class Panels {
     cues.onclick = () => {
       a.cues = !a.cues;
       cues.setAttribute("aria-checked", String(a.cues));
-      a.cue("on");
+      volume.disabled = !a.cues;
+      a.cue("mic_on");
       this.keep();
+    };
+    const volume = $<HTMLInputElement>("#cue-volume", d);
+    volume.disabled = !a.cues;
+    volume.oninput = () => {
+      a.cueVolume = volume.valueAsNumber;
+      volume.style.setProperty("--p", a.cueVolume + "%");
+    };
+    // Let go of, it is heard as it now is.
+    volume.onchange = () => {
+      this.keep();
+      void a.tryCue("mic_on").catch(() => {});
     };
     this.segment($("[data-seg=ptt]", d), (i) => {
       this.actions.ptt(i === 1);

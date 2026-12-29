@@ -8,6 +8,7 @@ import {
   type UpdateState,
   type Account,
   type Requests,
+  type SoundPack,
 } from "./api";
 import type { Network } from "./network";
 
@@ -27,6 +28,8 @@ export class Model {
   update?: UpdateState;
   updatePending = false;
   updateError = "";
+  packs: SoundPack[] = [];
+  packing = false;
 
   get updateAction() {
     if (this.initialBuild && this.data?.build_id && this.data.build_id !== this.initialBuild) return "reload";
@@ -43,11 +46,11 @@ export class Model {
   // more than the tab itself had. Gone with the tab.
   inside = false;
   save(inside: boolean) {
-    const { data, view, page, route, ms, controls, queue, accounts, update } = this;
+    const { data, view, home, page, route, ms, controls, queue, accounts, update } = this;
     if (!data) return;
     const kept = {
       data: { ...data, logs: { [view]: this.logs } },
-      ...{ inside, view, page, route, ms, queue, accounts, update },
+      ...{ inside, view, home, page, route, ms, queue, accounts, update },
       controls: { ...controls, temp: false },
       folded: [...this.folded],
       opened: [...this.opened],
@@ -75,6 +78,8 @@ export class Model {
   }
 
   view = "";
+  // Nothing open: the server itself.
+  home = false;
   page = "";
   route = "";
   ms: number | null = null;
@@ -133,6 +138,17 @@ export class Model {
   }
   get logs() {
     return this.data.logs[this.view] ?? [];
+  }
+  /** Whether what was said names this one. */
+  named(item: Log) {
+    const { id, name } = this.user;
+    if (item.kind !== "chat" || item.user_id === id) return false;
+    // "@Rio" is no call to Ri: the first there that the words begin with is the one named, as drawn.
+    const all = this.members.map((p) => p.name).sort((a, b) => b.length - a.length);
+    return item.text
+      .split("@")
+      .slice(1)
+      .some((said) => all.find((n) => said.startsWith(n)) === name);
   }
   append(item: Log) {
     const list = (this.data.logs[item.channel_id] ??= []);

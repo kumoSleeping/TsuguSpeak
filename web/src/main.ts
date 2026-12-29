@@ -11,6 +11,7 @@ import { Voice } from "./voice";
 import { Panels } from "./panels";
 import { gestures } from "./gestures";
 import { view as enlarge } from "./picture";
+import { Sounds } from "./sounds";
 import { Updates } from "./updates";
 import { bitrates } from "./settings";
 import { icon } from "./icon";
@@ -63,6 +64,7 @@ const view = new View(m, voice.audio, compose);
 const login = new Login(api, () => void start());
 const directory = new Directory(m, api, () => view.directory(), fail);
 const updates = new Updates(m, api, () => view.updates(), fail);
+const sounds = new Sounds(m, api, voice.audio, () => view.draw(), fail);
 const panels = new Panels(m, view, voice.audio, api, {
   look,
   fail,
@@ -166,6 +168,7 @@ async function start() {
             break;
           }
           case "log.appended":
+            if ((document.hidden || !document.hasFocus()) && m.named(event.data)) voice.audio.cue("mention");
             return history.append(event.data);
           case "log.deleted":
             return history.remove(event.data.channel_id, event.data.id);
@@ -222,8 +225,17 @@ window.addEventListener("pageshow", (e) => {
 });
 $("#retry").onclick = () => void start();
 
+/** The server's name, as Ir's: whatever is open is put away, the call goes on. */
+function home() {
+  dismiss();
+  m.page = "";
+  m.home = true;
+  $("#app").classList.remove("in");
+  view.draw();
+}
 function look(id: string) {
   m.page = "";
+  m.home = false;
   m.view = id;
   if (phone.matches) $("#app").classList.add("in");
   view.draw();
@@ -251,6 +263,7 @@ function openPage(page: string) {
   dismiss();
   m.page = page;
   if (page === "members") void directory.refresh();
+  if (page === "server") sounds.load();
   if (phone.matches) $("#app").classList.add("in");
   view.draw();
 }
@@ -310,11 +323,13 @@ $("#app").onclick = (e) => {
       window.setTimeout(() => (b.innerHTML = icon("copy", 14)), 1500);
     });
   }
+  if (b.id === "home") return home();
   if (b.id === "server-face") return panels.server(b);
   if (b.id === "sig") return panels.routes(b);
   if (b.id === "facts") return panels.facts(b);
   if (b.id === "add") return panels.add(b);
   if (d.page) return openPage(d.page);
+  if (m.page === "server" && sounds.click(b)) return;
   if (m.page === "members") return void directory.click(b);
   if (m.page === "update") {
     if (d.update === "engine" && !sure(b, "通话会中断，确认重启")) return;

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -23,6 +24,7 @@ import (
 	"tsuguspeak/internal/auth"
 	"tsuguspeak/internal/hub"
 	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/sounds"
 	"tsuguspeak/internal/store"
 	"tsuguspeak/internal/update"
 )
@@ -56,7 +58,7 @@ func setupWithMedia(t *testing.T, b media.Backend) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := api.Server{Updates: updates, Auth: provider, Hub: h, Media: b, Agents: agent.NullProvider{}}
+	s := api.Server{Updates: updates, Auth: provider, Hub: h, Media: b, Agents: agent.NullProvider{}, Sounds: &sounds.Shelf{Dir: filepath.Join(dir, "sounds", "packs")}}
 	server := httptest.NewServer(s.Handler(fstest.MapFS{"index.html": {Data: []byte("TsuguSpeak")}}))
 	t.Cleanup(server.Close)
 	return fixture{server.URL, key, dir, t}

@@ -15,6 +15,7 @@ import (
 	"tsuguspeak/internal/fault"
 	"tsuguspeak/internal/hub"
 	"tsuguspeak/internal/media"
+	"tsuguspeak/internal/sounds"
 	"tsuguspeak/internal/store"
 	"tsuguspeak/internal/update"
 )
@@ -26,6 +27,7 @@ type Server struct {
 	Hub     *hub.Hub
 	Media   media.Backend
 	Agents  agent.Provider
+	Sounds  *sounds.Shelf
 }
 
 type handler func(http.ResponseWriter, *http.Request) (any, error)
@@ -94,6 +96,7 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_ir/health", reply(func(http.ResponseWriter, *http.Request) (any, error) { return nil, nil }))
 	s.images(mux)
+	s.sounds(mux)
 	mux.HandleFunc("GET /v1/internal/serverlinks", reply(func(http.ResponseWriter, *http.Request) (any, error) {
 		return []string{}, nil
 	}))

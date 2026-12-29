@@ -277,3 +277,27 @@
 2. **前端验收**：`pnpm build` 零错误产物嵌入 `tsuguspeak` 二进制；单二进制启动后，无头浏览器验证建会话、双击进房、房间聊天、可拖分栏、单击/长按开闭麦、声轨开关与日志、移动端通话/聊天切换，控制台零报错。
 3. **端到端联调**：真机两浏览器同时进同一频道，能真实听到彼此语音、声轨随真实说话跳动、逐人调音量/闭麦生效、拖拽换房平滑切换 LiveKit 房间。
 4. **香港部署验收**：单二进制部署到公网 VPS + Caddy HTTPS + `tc` 3M 语音优先 QoS，实测跨境多人真实通话。
+
+## 8. 音声包
+
+一个文件夹或 zip，格式参照 Ir 装扮包：一个 `pack.json`，加上按用途命名的声音。放几个就换几个，没放的用内置。
+
+```
+wood/
+  pack.json      { "name": "木鱼" }
+  mic_on.ogg
+  mention.mp3
+```
+
+- `name` 必填，最多 16 字。文件名就是用途，扩展名 `ogg`、`mp3`、`wav`、`webm`。
+- 用途：`mic_on` 开麦、`mic_off` 闭麦、`snd_on` 开听声、`snd_off` 关听声、`self_join` 进入、`self_leave` 离开、`peer_join` 成员进入、`peer_leave` 成员离开、`ptt_on` 按下说话、`ptt_off` 松开说话、`mention` 提及。
+- 位置：`<data-dir>/sounds/packs/<id>/`，`<id>` 为小写字母、数字、`-`，最多 32 位。直接放进去，打开设置的服务器页即出现。
+- 导入：设置的服务器页，由管理员导入 zip。浏览器先把每个声音去掉首尾静音、裁到 3 秒、压成 Opus，再上传。直接放进文件夹的不压缩。
+- 上限：整包 2 MB，单个 300 KB。文件名不对、过大或内容不符的只跳过那一个，并说明原因。
+
+| 接口 | |
+|---|---|
+| `GET /v1/internal/sounds` | 全部音声包，管理员 |
+| `PUT` / `DELETE /v1/internal/sounds/{id}` | 导入（正文是 zip）、删除，管理员 |
+| `POST /v1/internal/sounds.use {id}` | 选用，空为内置，管理员 |
+| `GET /v1/internal/sounds/{id}/{file}?v=` | 一个声音，登录即可，长期缓存 |

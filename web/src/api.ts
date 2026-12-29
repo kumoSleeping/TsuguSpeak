@@ -96,6 +96,15 @@ export interface Settings {
   voice_agent_enabled: boolean;
   server_name?: string;
   face?: string;
+  sound_pack?: string;
+  sounds?: Record<string, string>;
+}
+
+/** Sounds the server has for what the page says by ear; files: their addresses, by what they are for. */
+export interface SoundPack {
+  id: string;
+  name: string;
+  files: Record<string, string>;
 }
 
 export interface UpdateState {
@@ -222,6 +231,14 @@ export const api = {
   upload: (channel_id: string, image: Blob) =>
     picture<{ url: string }>("voice.upload?channel_id=" + encodeURIComponent(channel_id), image, "POST"),
   settings: () => voice<Settings>("settings.get"),
+  sounds: () => request<{ packs: SoundPack[]; dir: string }>("internal/sounds"),
+  useSounds: (id: string) => request<Settings>("internal/sounds.use", { id }),
+  putSounds: (id: string, body?: Blob) =>
+    call<{ pack: SoundPack; ignored: { file: string; reason: string }[] }>(
+      "internal/sounds/" + encodeURIComponent(id),
+      { method: body ? "PUT" : "DELETE", body, headers: body && { "Content-Type": "application/zip" } },
+      100_000,
+    ),
   configure: (settings: Partial<Settings>) => voice<Settings>("settings.update", settings),
 };
 
