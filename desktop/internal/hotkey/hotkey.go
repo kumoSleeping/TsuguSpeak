@@ -75,11 +75,20 @@ func isSoloMod(acc string) bool {
 	return acc == "Alt" || acc == "LAlt" || acc == "RAlt"
 }
 
+func hasAltChord(acc string) bool {
+	return strings.HasPrefix(acc, "Alt+") || strings.Contains(acc, "+Alt+")
+}
+
 func keysConflict(a, b string) bool {
 	if a == b {
 		return true
 	}
-	return (a == "Alt" && (b == "LAlt" || b == "RAlt")) || (b == "Alt" && (a == "LAlt" || a == "RAlt"))
+	if (a == "Alt" && (b == "LAlt" || b == "RAlt")) || (b == "Alt" && (a == "LAlt" || a == "RAlt")) {
+		return true
+	}
+	// A solo Alt/Option key fires before the second key of any Alt+* chord,
+	// so s.held swallows the chord (e.g. Hold=LAlt + Toggle=Alt+M).
+	return (isSoloMod(a) && hasAltChord(b)) || (isSoloMod(b) && hasAltChord(a))
 }
 
 // Acquire the replacement before dropping the old registration. A failed

@@ -81,10 +81,6 @@ func (l *launcher) Bind(ctx context.Context, kind, acc string) error {
 			err = errors.New("未知快捷键")
 			return
 		}
-		if acc != "" && next.Toggle == next.Hold {
-			err = errors.New("快捷键已绑定")
-			return
-		}
 		err = d.keys.Bind(action, acc, func() error {
 			if e := saveJSON(d.keyFile, next); e != nil {
 				log.Printf("save shortcuts: %v", e)

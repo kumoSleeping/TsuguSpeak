@@ -410,7 +410,7 @@ mygo.on("bookmarks", state => {
   }
 
   updateNetwork(state.Network);
-  if (targetChanged || (!preview.IPs && tunInput.value)) refreshNetwork();
+  if (view === "local" && (targetChanged || (!preview.IPs && tunInput.value))) refreshNetwork();
   shortcut($("#toggle"), state.Shortcuts?.Toggle, state.Toggle);
   shortcut($("#hold"), state.Shortcuts?.Hold, state.Hold);
 });

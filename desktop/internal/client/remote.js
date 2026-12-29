@@ -178,8 +178,9 @@
   }, {once:true});
 
   // Reuse the web client's mute and hold-to-talk paths, including its
-  // active-tab checks. Never synthesize a click on release.
-  let pressed = false;
+  // active-tab checks. When web PTT mode is off, hold-to-talk falls back to
+  // toggling mute on press and restoring it on release only if this press opened it.
+  let pressed = false, opened = false;
   function space(type) {
     return !document.body.dispatchEvent(new KeyboardEvent(type, {
       code: "Space", key: " ", bubbles: true, cancelable: true
@@ -188,12 +189,22 @@
   mygo.on("mic", action => {
     if (action === "up") {
       if (pressed) space("keyup");
-      pressed = false;
+      else if (opened) {
+        const {mic: key, muted} = controls();
+        if (key && !muted) key.click();
+      }
+      pressed = opened = false;
       return;
     }
     const {mic: key, muted} = controls();
     if (!key) return;
     if (action === "toggle" || (action === "mute" && !muted)) key.click();
-    if (action === "down" && !pressed) pressed = space("keydown");
+    if (action === "down" && !pressed && !opened) {
+      pressed = space("keydown");
+      if (!pressed && muted) {
+        opened = true;
+        key.click();
+      }
+    }
   });
 })();

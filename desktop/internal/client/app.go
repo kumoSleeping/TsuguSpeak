@@ -70,6 +70,8 @@ type desktop struct {
 	homeReady            bool
 	homeDark             bool
 	homeDarkSet          bool
+	themeDark            bool
+	themeSet             bool
 	lastInset            float32
 	pages                map[string]*mygo.WebView
 	bookmarks            bookmarks
@@ -217,8 +219,12 @@ func (d *desktop) reveal(focusContent bool) {
 	if d.win.IsMinimized() {
 		d.win.Restore()
 	}
-	d.win.Show()
-	d.win.Focus()
+	if !d.win.IsVisible() {
+		d.win.Show()
+	}
+	if !d.win.IsFocused() {
+		d.win.Focus()
+	}
 	if focusContent && d.shown != nil && d.pending == nil {
 		d.shown.Focus()
 	}
@@ -260,7 +266,12 @@ func (d *desktop) emitHome() {
 	}
 	p := d.home.Page()
 	d.syncPageFrame(p)
-	_ = preferenceTheme.EmitPage(p, d.currentDark())
+	dark := d.currentDark()
+	if !d.homeDarkSet || d.homeDark != dark {
+		d.homeDark = dark
+		d.homeDarkSet = true
+		_ = preferenceTheme.EmitPage(p, dark)
+	}
 	_ = homeState.EmitPage(p, d.status)
 	_ = updateState.EmitPage(p, d.update.view)
 }
@@ -371,6 +382,7 @@ func (d *desktop) selectPage(origin string, v *mygo.WebView) {
 	d.current = origin
 	d.rail.reveal = origin
 	d.pages[origin] = v
+	d.refreshNetMode(origin, true)
 	d.syncPreferenceTheme()
 	if first {
 		d.watch(origin, v)

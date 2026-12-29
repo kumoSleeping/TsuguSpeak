@@ -92,7 +92,7 @@ func TestSoloOptionHoldAndClear(t *testing.T) {
 			watch:    keyState,
 			run:      func(fn func()) { fn() },
 			solo: func(acc string) soloProbe {
-				if acc != "RAlt" {
+				if acc != "RAlt" && acc != "LAlt" {
 					t.Fatalf("unexpected solo key %q", acc)
 				}
 				return soloProbe{
@@ -107,6 +107,18 @@ func TestSoloOptionHoldAndClear(t *testing.T) {
 		}
 		if err := s.Bind(Toggle, "Alt", nil); err == nil {
 			t.Fatal("overlapping Alt and RAlt must conflict")
+		}
+		if err := s.Bind(Toggle, "Alt+M", nil); err == nil {
+			t.Fatal("overlapping Alt+M chord and solo RAlt must conflict")
+		}
+		if err := s.Bind(Toggle, "Ctrl+M", nil); err != nil {
+			t.Fatalf("Ctrl+M should not conflict with solo RAlt: %v", err)
+		}
+		if err := s.Bind(Toggle, "LAlt", nil); err != nil {
+			t.Fatalf("distinct LAlt and RAlt should not conflict: %v", err)
+		}
+		if err := s.Bind(Toggle, "", nil); err != nil {
+			t.Fatal(err)
 		}
 		held.Store(true)
 		time.Sleep(30 * time.Millisecond)

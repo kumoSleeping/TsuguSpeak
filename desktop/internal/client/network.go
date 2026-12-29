@@ -37,6 +37,10 @@ type network struct {
 	settings     string
 	routes       *direct.Manager
 	quitWhenIdle bool
+	mode         string
+	modeOrigin   string
+	modeAt       time.Time
+	modeBusy     bool
 }
 
 func (d *desktop) setupNetwork(dir string) {
@@ -78,6 +82,7 @@ func (d *desktop) restoreRoute() {
 				n.Problem = err.Error()
 			}
 			d.menus()
+			d.refreshNetMode(d.current, true)
 			d.syncFrame()
 			d.publish()
 		})
@@ -100,42 +105,77 @@ func (d *desktop) setDirect(value bool) {
 	n.Policy = webProxy(value, false)
 	n.Problem = ""
 	d.menus()
+	d.refreshNetMode(d.current, true)
 	d.syncFrame()
 	d.publish()
 }
 
-// netModeFor reports the active local proxy / TUN / TUN-bypass state for origin.
-// When neither a proxy nor a TUN tunnel is active, it returns "" so nothing is shown.
+// netModeFor returns the cached local proxy / TUN / TUN-bypass state for origin
+// without enumerating interfaces or querying system proxies on the UI thread.
 func (d *desktop) netModeFor(origin string) string {
 	if origin == "" {
 		return ""
 	}
-	tunOn := direct.HasActiveTUN()
-	bypassOn := d.status.Network.RouteIP != "" && d.status.Network.RouteOrigin == origin
-	sysProxy := false
-	if u, err := url.Parse(origin); err == nil && u.Host != "" {
-		if tr := netproxy.Transport(); tr != nil && tr.Proxy != nil {
-			p, err := tr.Proxy(&http.Request{URL: u})
-			sysProxy = err == nil && p != nil
-		}
+	if d.network.modeOrigin != origin || time.Since(d.network.modeAt) > 3*time.Second {
+		d.refreshNetMode(origin, false)
 	}
-	// On macOS, WKWebView always follows the system HTTP/HTTPS/SOCKS proxy while
-	// WebRTC UDP follows the kernel routing table (TUN or our /32 bypass route).
-	proxyUsed := sysProxy && (runtime.GOOS == "darwin" || !d.status.Network.Direct)
-	proxyBypassed := sysProxy && runtime.GOOS != "darwin" && d.status.Network.Direct
-
-	switch {
-	case tunOn && bypassOn:
-		return "已绕过 TUN"
-	case tunOn:
-		return "TUN 模式"
-	case proxyUsed:
-		return "系统代理"
-	case proxyBypassed:
-		return "已绕过代理"
-	default:
+	if d.network.modeOrigin != origin {
 		return ""
 	}
+	return d.network.mode
+}
+
+func (d *desktop) refreshNetMode(origin string, force bool) {
+	if origin == "" || d.quitting {
+		return
+	}
+	if d.network.modeBusy {
+		return
+	}
+	if !force && d.network.modeOrigin == origin && time.Since(d.network.modeAt) <= 3*time.Second {
+		return
+	}
+	d.network.modeBusy = true
+	directOn := d.status.Network.Direct
+	bypassOn := d.status.Network.RouteIP != "" && d.status.Network.RouteOrigin == origin
+	go func() {
+		tunOn := direct.HasActiveTUN()
+		sysProxy := false
+		if u, err := url.Parse(origin); err == nil && u.Host != "" {
+			if tr := netproxy.Transport(); tr != nil && tr.Proxy != nil {
+				p, err := tr.Proxy(&http.Request{URL: u})
+				sysProxy = err == nil && p != nil
+			}
+		}
+		// On macOS, WKWebView always follows the system HTTP/HTTPS/SOCKS proxy while
+		// WebRTC UDP follows the kernel routing table (TUN or our /32 bypass route).
+		proxyUsed := sysProxy && (runtime.GOOS == "darwin" || !directOn)
+		proxyBypassed := sysProxy && runtime.GOOS != "darwin" && directOn
+		mode := ""
+		switch {
+		case tunOn && bypassOn:
+			mode = "已绕过 TUN"
+		case tunOn:
+			mode = "TUN 模式"
+		case proxyUsed:
+			mode = "系统代理"
+		case proxyBypassed:
+			mode = "已绕过代理"
+		}
+		mygo.RunOnMain(func() {
+			d.network.modeBusy = false
+			if d.quitting {
+				return
+			}
+			changed := d.network.modeOrigin != origin || d.network.mode != mode
+			d.network.modeOrigin = origin
+			d.network.mode = mode
+			d.network.modeAt = time.Now()
+			if changed && d.current == origin {
+				d.syncFrame()
+			}
+		})
+	}()
 }
 
 func (d *desktop) networkMenu() *mygo.MenuItem {
@@ -266,6 +306,7 @@ func (d *desktop) route(origin, ip string, then func()) {
 				return
 			}
 			d.menus()
+			d.refreshNetMode(d.current, true)
 			d.syncFrame()
 			d.publish()
 			if then != nil {

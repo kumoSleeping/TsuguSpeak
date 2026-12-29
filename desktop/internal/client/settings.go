@@ -1,12 +1,6 @@
 package client
 
-import (
-	"context"
-	"fmt"
-	"time"
-
-	"github.com/egoist/mygo"
-)
+import "github.com/egoist/mygo"
 
 // Single-window inline views (matching Iridium's mainWin home pane): there is
 // no separate floating settings window any more.
@@ -25,35 +19,10 @@ func (d *desktop) showHome(view string) {
 	}
 	d.homeView = view
 	d.syncWindowTheme()
-	// Avoid focusing the outgoing WebView right before switching to home (IME reactivation churn).
+	// Avoid focusing the outgoing WebView or running EvalContext on a hidden/suspended
+	// WebView; display/emitHome updates theme and state once home becomes active.
 	d.reveal(d.shown == d.home)
-	dark := d.currentDark()
-	if d.shown != d.home && d.homeReady && (!d.homeDarkSet || d.homeDark != dark) {
-		d.homeDark = dark
-		d.homeDarkSet = true
-		p := d.home.Page()
-		_ = preferenceTheme.EmitPage(p, dark)
-		// Apply root dark attribute immediately without stalling on rAF inside a hidden WebView.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-			defer cancel()
-			_, _ = p.EvalContext(ctx, fmt.Sprintf(`(() => {
-				const dark = %t;
-				document.documentElement.dataset.dark = String(dark);
-				const meta = document.querySelector('meta[name="color-scheme"]');
-				if (meta) meta.content = dark ? "dark" : "light";
-			})()`, dark))
-			mygo.RunOnMain(func() {
-				if !d.quitting && d.home != nil && d.shown != d.home {
-					d.display(d.home)
-					d.publish()
-				}
-			})
-		}()
-		return
-	}
 	d.display(d.home)
-	d.publish()
 }
 
 func (d *desktop) openSettings() {
@@ -98,6 +67,11 @@ func (d *desktop) syncWindowTheme() {
 		return
 	}
 	dark := d.currentDark()
+	if d.themeSet && d.themeDark == dark {
+		return
+	}
+	d.themeSet = true
+	d.themeDark = dark
 	bg := "#fdfdfd"
 	theme := mygo.ThemeLight
 	if dark {
@@ -117,7 +91,7 @@ func (d *desktop) syncPreferenceTheme() {
 	}
 	d.syncWindowTheme()
 	dark := d.currentDark()
-	if d.home != nil && d.homeReady && (!d.homeDarkSet || d.homeDark != dark) {
+	if d.shown == d.home && d.home != nil && d.homeReady && (!d.homeDarkSet || d.homeDark != dark) {
 		d.homeDark = dark
 		d.homeDarkSet = true
 		_ = preferenceTheme.EmitPage(d.home.Page(), dark)
