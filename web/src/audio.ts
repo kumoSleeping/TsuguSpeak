@@ -44,7 +44,7 @@ type Remote = {
 };
 
 type MicResult = { stream: MediaStream } | { error: unknown };
-export type MicRequest = { result: Promise<MicResult | undefined>; cancel: () => void };
+export type MicRequest = { result: Promise<MicResult | undefined>; cancel: () => void; device?: string };
 // Keep both DTX (protects the 3 Mbps egress cap and SPEC §1) and RED.
 const opus = { dtx: true, red: true, forceStereo: false };
 // Destructure directly on the dynamic import so Vite/Rolldown keeps tree-shaking unused livekit exports.
@@ -140,6 +140,7 @@ export class AudioEngine {
   private restartMic = false;
   private deferredMic = false;
   private ready = false;
+  private roomName = "";
   private kbps = 48;
   private rateQueue = Promise.resolve();
   private stopMonitor?: () => void;
@@ -401,11 +402,10 @@ export class AudioEngine {
 
   async connect(ticket: Ticket, id: string) {
     // A manual unmute can precede the ticket response.
-    const prepared = this.prepared;
-    this.prepared = undefined;
-    const closing = this.stop();
-    if (this.mic) this.prepared = prepared;
-    else prepared?.cancel();
+    const closing = this.stop(true);
+    // Only a new session in the same room has to follow the end of the old one.
+    const again = this.roomName === ticket.room_name;
+    this.roomName = ticket.room_name;
     this.id = id;
     this.workletFailed = this.modelFailed = false;
 
@@ -413,7 +413,7 @@ export class AudioEngine {
     try {
       this.unlock();
       if (!this.ctx) throw new Error("Web Audio unavailable");
-      await closing;
+      if (again) await closing;
       if (generation !== this.current) return;
       const corePromise = loadLiveKit();
       if (this.processing) void import("./tx-audio").catch(() => {});
@@ -474,6 +474,9 @@ export class AudioEngine {
         this.stop();
         this.events.disconnected(duplicate);
       });
+      // A microphone kept from the last call goes into the join itself.
+      if (this.mic && this.prepared?.device !== undefined) await this.openMic(true);
+      if (this.room !== room) return;
       await room.connect(ticket.livekit_url, ticket.token);
       if (this.room !== room) return;
       this.ready = true;
@@ -496,12 +499,16 @@ export class AudioEngine {
     }
   }
 
-  stop() {
+  /** keepMic: another call follows, and takes over the open microphone. */
+  stop(keepMic = false) {
+    const kept = keepMic && this.mic ? (this.prepared ?? this.keepMic()) : undefined;
+    if (kept) this.prepared = undefined;
     this.stopTest();
     this.player.close();
     this.current++;
     this.capture++;
     this.cancelMic();
+    this.prepared = kept;
     this.devicesRevision++;
     this.stopMonitor?.();
     this.stopMonitor = undefined;
@@ -517,6 +524,24 @@ export class AudioEngine {
     // Keep the outstanding close even when a later stop finds no current room.
     if (room) this.closing = room.disconnect().catch(() => this.warn("语音连接未正常关闭"));
     return this.closing;
+  }
+
+  // Closing and reopening the device can take a second, and makes a Bluetooth
+  // headset change profiles twice. A clone holds it open, silent, in between.
+  private keepMic(): MicRequest | undefined {
+    const input = this.input;
+    if (!input?.local || this.loading || this.deferredMic || input.raw.readyState !== "live") return;
+    const raw = input.raw.clone();
+    raw.enabled = false;
+    const kept: MicRequest = {
+      result: Promise.resolve({ stream: new MediaStream([raw]) }),
+      cancel: () => raw.stop(),
+      device: input.device,
+    };
+    raw.onended = () => {
+      if (this.prepared === kept) this.prepared = undefined;
+    };
+    return kept;
   }
 
   private release() {
@@ -950,14 +975,28 @@ export class AudioEngine {
     this.emitMicState();
   }
 
-  private async openMic() {
+  /** early: before the room connects. Resolves once the track is handed over, not when it is published. */
+  private async openMic(early = false) {
     const capture = ++this.capture,
       room = this.room!,
-      device = this.device;
+      device = this.prepared?.device ?? this.device;
     this.loading = true;
     this.emitMicState();
     let raw: MediaStreamTrack | undefined;
     const automatic = !this.prepared;
+    const fail = (err: unknown) => {
+      raw?.stop();
+      if (capture !== this.capture) return;
+      this.release();
+      if (this.device && err instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(err.name)) {
+        this.activeDevice = "";
+        return void this.replaceMic();
+      }
+      this.failed();
+      // Automatic restore can time out waiting for a gesture. The mic key already offers to retry.
+      if (automatic && err instanceof DOMException && err.name === "TimeoutError") return;
+      this.warn(micError(err));
+    };
     try {
       // Fetch processing and LiveKit Track helpers in parallel with microphone permission/capture.
       const corePromise = loadLiveKit();
@@ -979,32 +1018,27 @@ export class AudioEngine {
       if (input !== this.input) return;
       this.syncMic();
       if (capture !== this.capture) return;
-      const pub = await room.localParticipant.publishTrack(input.track, {
-        source: Track.Source.Microphone,
-        ...opus,
-        audioPreset: { maxBitrate: this.kbps * 1000 },
-      });
-      if (capture !== this.capture) return;
-      input.local = pub.audioTrack;
-      this.syncMic();
-      if (this.mic && this.input === input && input.local) {
-        this.emitMicState();
-        this.cue("mic_on");
-      }
+      const publishing = room.localParticipant
+        .publishTrack(input.track, {
+          source: Track.Source.Microphone,
+          ...opus,
+          audioPreset: { maxBitrate: this.kbps * 1000 },
+        })
+        .then((pub) => {
+          if (capture !== this.capture) return;
+          input.local = pub.audioTrack;
+          this.syncMic();
+          if (this.mic && this.input === input && input.local) {
+            this.emitMicState();
+            this.cue("mic_on");
+          }
+        });
+      if (early) return void publishing.catch(fail).finally(() => this.finishMic(capture));
+      await publishing;
     } catch (err) {
-      raw?.stop();
-      if (capture !== this.capture) return;
-      this.release();
-      if (this.device && err instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(err.name)) {
-        this.activeDevice = "";
-        return void this.replaceMic();
-      }
-      this.failed();
-      // Automatic restore can time out waiting for a gesture. The mic key already offers to retry.
-      if (automatic && err instanceof DOMException && err.name === "TimeoutError") return;
-      this.warn(micError(err));
+      fail(err);
     } finally {
-      this.finishMic(capture);
+      if (!early || !this.input) this.finishMic(capture);
     }
   }
 

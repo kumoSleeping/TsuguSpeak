@@ -180,6 +180,8 @@ async function start() {
             break;
           case "presence.updated": {
             const data = event.data;
+            for (const p of Array.isArray(data) ? data : [data])
+              if (p.id === m.user.id) p.channel_id = voice.settle(p.channel_id);
             if (Array.isArray(data)) m.data.members = data;
             else {
               const current = m.member(data.id);

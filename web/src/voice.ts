@@ -26,6 +26,8 @@ export class Voice {
   private retry = 0;
   private retries = 0;
   private restore = false;
+  // Switches the event stream has not caught up with, oldest first.
+  private moving: string[] = [];
   private joining = false;
   private queued?: [string, string, string, boolean];
   private claiming = false;
@@ -162,12 +164,12 @@ export class Voice {
     this.set({ mic: !enabled && this.m.controls.snd, temp: false });
   }
 
-  private resetMedia() {
+  private resetMedia(keepMic = false) {
     this.revision++;
     this.joining = false;
     this.claiming = this.takingOver = false;
     clearTimeout(this.retry);
-    this.audio.stop();
+    this.audio.stop(keepMic);
     if (this.m.controls.temp) this.m.controls = { mic: false, snd: this.previous?.snd ?? true, temp: false };
     this.previous = undefined;
     this.retries = 0;
@@ -175,6 +177,7 @@ export class Voice {
 
   stop() {
     this.queued = undefined;
+    this.moving = [];
     this.resetMedia();
     this.slot = "";
     this.lease?.release();
@@ -188,10 +191,20 @@ export class Voice {
     this.status(this.m.room ? "other" : "idle");
   }
 
+  /**
+   * Where the server says this member is. Events come in order, but apart from the replies to
+   * requests: whatever precedes the word on a switch was sent before it, and is out of date.
+   */
+  settle(at: string) {
+    if (at === this.moving[0]) this.moving.shift();
+    return this.moving.at(-1) ?? at;
+  }
+
   // A membership update does not imply this tab has a media connection.
   sync(snapshot = false) {
     const m = this.m,
       me = m.member(m.user.id);
+    if (snapshot) this.moving = [];
     const restoring = snapshot && !!this.restoredSlot && this.restoredSlot === me?.channel_id;
     // Just opened, and the call is on no other device: it goes on here. Later snapshots only follow a
     // lost connection, when the device that has the call may be on its way back too.
@@ -207,7 +220,7 @@ export class Voice {
       return;
     }
     if (this.slot !== me.channel_id) {
-      if (this.slot) this.resetMedia();
+      if (this.slot) this.resetMedia(true);
       this.slot = me.channel_id;
       // Presence is account-wide, but Web Locks only coordinate pages in
       // the same browser profile. An idle page must not issue a second ticket.
@@ -330,26 +343,36 @@ export class Voice {
     this.joining = true;
     const revision = ++this.revision;
     const line = route || m.routeFor(c)?.id || "";
+    const from = this.slot;
+    const place = (at: string) => {
+      const me = m.member(m.user.id);
+      if (me) me.channel_id = at;
+      this.actions.look(at);
+    };
     let closed = false;
     try {
       const held = await this.lease.claim();
       if (revision !== this.revision) return;
       if (!held) return this.passive();
-      // Transfer revokes the old media grant. Leave it cleanly first, unless
-      // admission still needs a password or the destination appears full.
+      // Transfer revokes the old media grant. Leave it first, and show the new
+      // place at once, unless admission still needs a password or it appears
+      // full. Neither the request nor the next call waits for the old one to close.
       if (
         this.slot &&
         (this.slot === id || ((!c.locked || can(m.user, "admin")) && m.participants(id).length < c.max_users))
       ) {
         clearTimeout(this.retry);
         closed = true;
-        await this.audio.stop();
-        if (revision !== this.revision) return;
+        void this.audio.stop(true);
+        this.status("connecting");
+        if (from !== id) this.moving.push(id);
+        place(id);
       }
       const ticket = await this.api.join(id, password, line);
       if (revision !== this.revision) return;
       dismiss();
-      this.resetMedia();
+      this.resetMedia(true);
+      if (m.me.channel_id !== id) this.moving.push(id);
       this.slot = id;
       if (route) m.route = route;
       let member = m.member(m.user.id);
@@ -360,10 +383,14 @@ export class Voice {
       member.channel_id = id;
       member.route_id = line;
       this.set({ mic: m.controls.mic && !m.ptt && !c.afk, temp: false });
-      this.actions.look(id);
+      if (!closed) this.actions.look(id);
       this.start(ticket);
     } catch (e) {
       if (revision !== this.revision) return;
+      if (closed) {
+        this.moving = this.moving.filter((at) => at !== id);
+        if (m.me.channel_id === id) place(from);
+      }
       if (!this.slot) this.lease.release();
       else if (!closed && (m.media === "recovering" || m.media === "connecting")) this.recover();
       if (e instanceof Fault && e.code === "wrong_password") {
