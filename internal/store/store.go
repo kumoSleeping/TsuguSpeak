@@ -1,6 +1,10 @@
 package store
 
-import "slices"
+import (
+	"slices"
+
+	"tsuguspeak/internal/timeline"
+)
 
 const (
 	Category          = 2
@@ -77,12 +81,13 @@ type Route struct {
 }
 
 type Settings struct {
-	ServerName        string  `json:"server_name"`
-	Face              string  `json:"face"`
-	BitrateCap        int     `json:"bitrate_cap_kbps"`
-	DefaultRoute      string  `json:"default_route_id"`
-	Routes            []Route `json:"routes"`
-	VoiceAgentEnabled bool    `json:"voice_agent_enabled"`
+	TimelineRetentionHours int     `json:"timeline_retention_hours"`
+	ServerName             string  `json:"server_name"`
+	Face                   string  `json:"face"`
+	BitrateCap             int     `json:"bitrate_cap_kbps"`
+	DefaultRoute           string  `json:"default_route_id"`
+	Routes                 []Route `json:"routes"`
+	VoiceAgentEnabled      bool    `json:"voice_agent_enabled"`
 	// The sound pack in use and the address of each of its sounds, by event.
 	SoundPack string            `json:"sound_pack,omitempty"`
 	Sounds    map[string]string `json:"sounds,omitempty"`
@@ -95,16 +100,19 @@ type Pass struct {
 
 // A change and its audit records commit together. Apply assigns log IDs in order.
 type Change struct {
-	Avatar   *Avatar
-	Pass     *Pass
-	Gag      *User
-	Channels []Channel
-	DeleteID string
-	Settings *Settings
-	Logs     []RoomLog
+	ClearTimeline      *TrailScope
+	TrimTimelineBefore int64
+	Avatar             *Avatar
+	Pass               *Pass
+	Gag                *User
+	Channels           []Channel
+	DeleteID           string
+	Settings           *Settings
+	Logs               []RoomLog
 }
 
 type Store interface {
+	Timeline
 	Images
 	RemoveChat(channelID string, id int64, actor string, admin bool) error
 	MasterID() (string, error)
@@ -116,7 +124,7 @@ type Store interface {
 }
 
 func seed() Change {
-	settings := Settings{ServerName: DefaultServerName, BitrateCap: DefaultBitrate, DefaultRoute: "hk", Routes: []Route{
+	settings := Settings{TimelineRetentionHours: timeline.DefaultHours, ServerName: DefaultServerName, BitrateCap: DefaultBitrate, DefaultRoute: "hk", Routes: []Route{
 		{"hk", "香港直连", "", true}, {"sf", "经 starfx 中继", "", false},
 	}}
 	channels := []Channel{

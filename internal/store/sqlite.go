@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	_ "modernc.org/sqlite"
+	"tsuguspeak/internal/timeline"
 )
 
 type SQLiteStore struct{ db *sql.DB }
@@ -105,11 +106,14 @@ func (s *SQLiteStore) migrate() error {
 	default:
 		return fmt.Errorf("unsupported database version %d", version)
 	}
+	if _, err = tx.Exec(timelineSchema); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 func (s *SQLiteStore) Load() ([]Channel, Settings, error) {
-	var cfg Settings
+	cfg := Settings{TimelineRetentionHours: timeline.DefaultHours}
 	var data []byte
 	if err := s.db.QueryRow("SELECT data FROM settings WHERE id=1").Scan(&data); err != nil {
 		return nil, cfg, err
@@ -178,6 +182,16 @@ func (s *SQLiteStore) Apply(c Change) error {
 }
 
 func apply(tx *sql.Tx, c Change) error {
+	if c.ClearTimeline != nil {
+		if err := clearTimeline(tx, *c.ClearTimeline); err != nil {
+			return err
+		}
+	}
+	if c.TrimTimelineBefore != 0 {
+		if err := trimTimeline(tx, c.TrimTimelineBefore); err != nil {
+			return err
+		}
+	}
 	if c.Avatar != nil {
 		if err := saveAvatar(tx, c.Avatar); err != nil {
 			return err

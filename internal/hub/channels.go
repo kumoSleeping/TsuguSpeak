@@ -3,6 +3,7 @@ package hub
 import (
 	"crypto/rand"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -10,6 +11,7 @@ import (
 	"tsuguspeak/internal/fault"
 	"tsuguspeak/internal/media"
 	"tsuguspeak/internal/store"
+	"tsuguspeak/internal/timeline"
 )
 
 type Edit struct {
@@ -111,17 +113,21 @@ func (h *Hub) Edit(u store.User, id string, q Edit) (store.Channel, error) {
 		e.Meta["action"] = "password"
 		logs = []store.RoomLog{e}
 	}
-	return h.saveChannel(c, logs, nil)
+	return h.saveChannel(c, store.Change{Logs: logs})
 }
 
-func (h *Hub) saveChannel(c store.Channel, logs []store.RoomLog, face *store.Avatar) (store.Channel, error) {
-	err := h.db.Apply(store.Change{Channels: []store.Channel{c}, Logs: logs, Avatar: face})
+func (h *Hub) saveChannel(c store.Channel, change store.Change) (store.Channel, error) {
+	change.Channels = []store.Channel{c}
+	err := h.db.Apply(change)
 	if err != nil {
 		return store.Channel{}, err
 	}
 	h.channels[c.ID] = c
 	h.broadcast("channels.updated", h.tree())
-	h.logEvents(logs)
+	if change.ClearTimeline != nil {
+		h.timelineRevision++
+	}
+	h.logEvents(change.Logs)
 	return c, nil
 }
 
@@ -170,12 +176,13 @@ func (h *Hub) Delete(u store.User, id string) error {
 }
 
 type SettingsPatch struct {
-	ServerName        *string        `json:"server_name"`
-	Face              *string        `json:"face"`
-	BitrateCap        *int           `json:"bitrate_cap_kbps"`
-	DefaultRoute      *string        `json:"default_route_id"`
-	Routes            *[]store.Route `json:"routes"`
-	VoiceAgentEnabled *bool          `json:"voice_agent_enabled"`
+	TimelineRetentionHours *int           `json:"timeline_retention_hours"`
+	ServerName             *string        `json:"server_name"`
+	Face                   *string        `json:"face"`
+	BitrateCap             *int           `json:"bitrate_cap_kbps"`
+	DefaultRoute           *string        `json:"default_route_id"`
+	Routes                 *[]store.Route `json:"routes"`
+	VoiceAgentEnabled      *bool          `json:"voice_agent_enabled"`
 }
 
 func bitrateOK(kbps int) bool { return kbps >= 6 && kbps <= 510 }
@@ -202,6 +209,10 @@ func (h *Hub) Configure(u store.User, q SettingsPatch) (store.Settings, error) {
 		}
 		cfg.ServerName = name
 	}
+	set(&cfg.TimelineRetentionHours, q.TimelineRetentionHours)
+	if !timeline.ValidHours(cfg.TimelineRetentionHours) {
+		return store.Settings{}, fault.BadInput
+	}
 	set(&cfg.BitrateCap, q.BitrateCap)
 	set(&cfg.DefaultRoute, q.DefaultRoute)
 	set(&cfg.Routes, q.Routes)
@@ -224,8 +235,22 @@ func (h *Hub) Configure(u store.User, q SettingsPatch) (store.Settings, error) {
 }
 
 func (h *Hub) saveSettings(cfg store.Settings, face *store.Avatar) (store.Settings, error) {
-	if err := h.db.Apply(store.Change{Settings: &cfg, Avatar: face}); err != nil {
+	change := store.Change{Settings: &cfg, Avatar: face}
+	if cfg.TimelineRetentionHours != h.settings.TimelineRetentionHours {
+		// Apply the stricter cutoff even on expansion. Expired blocks may
+		// still be awaiting the next sweep.
+		hours := min(cfg.TimelineRetentionHours, h.settings.TimelineRetentionHours)
+		if hours == 0 {
+			change.ClearTimeline = &store.TrailScope{}
+		} else {
+			change.TrimTimelineBefore = timeline.Cutoff(time.Now(), hours)
+		}
+	}
+	if err := h.db.Apply(change); err != nil {
 		return store.Settings{}, err
+	}
+	if cfg.TimelineRetentionHours != h.settings.TimelineRetentionHours {
+		h.timelineRevision++
 	}
 	h.settings = cfg
 	h.broadcast("settings.updated", cfg)

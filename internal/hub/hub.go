@@ -48,24 +48,26 @@ type Peer struct {
 type member struct {
 	owner string
 	Presence
-	peers   map[*Peer]bool
-	timer   *time.Timer
-	lastRTT time.Time
-	expires time.Time
+	peers        map[*Peer]bool
+	timer        *time.Timer
+	lastRTT      time.Time
+	lastTimeline time.Time
+	expires      time.Time
 }
 
 // The mutex orders commits, membership changes, snapshots and event delivery.
 // A slow connection must never block other members.
 type Hub struct {
-	mu       sync.Mutex
-	db       store.Store
-	backend  media.Backend
-	ctx      context.Context
-	cancel   context.CancelFunc
-	members  map[string]*member
-	channels map[string]store.Channel
-	settings store.Settings
-	limiter  access.Limiter
+	mu               sync.Mutex
+	db               store.Store
+	backend          media.Backend
+	ctx              context.Context
+	cancel           context.CancelFunc
+	members          map[string]*member
+	channels         map[string]store.Channel
+	settings         store.Settings
+	limiter          access.Limiter
+	timelineRevision uint64
 }
 
 func New(parent context.Context, db store.Store, backend media.Backend) (*Hub, error) {
@@ -79,6 +81,7 @@ func New(parent context.Context, db store.Store, backend media.Backend) (*Hub, e
 		h.channels[c.ID] = c
 	}
 	go h.reconcile()
+	go h.expireTimeline()
 	return h, nil
 }
 

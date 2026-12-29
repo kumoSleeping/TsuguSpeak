@@ -42,7 +42,7 @@ func (h *Hub) SetChannelFace(u store.User, id string, img store.Image) (store.Ch
 		return store.Channel{}, fault.NotFound
 	}
 	c.Avatar = store.AvatarURL(a.Owner, a.Version)
-	return h.saveChannel(c, nil, a)
+	return h.saveChannel(c, store.Change{Avatar: a})
 }
 
 func (h *Hub) CanEdit(u store.User, id string) error {

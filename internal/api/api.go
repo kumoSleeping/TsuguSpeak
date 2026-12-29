@@ -163,6 +163,7 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		return nil, s.Hub.Delete(u, q.ID)
 	}))
 	s.voice(mux)
+	s.timeline(mux)
 	s.updates(mux)
 	mux.Handle("GET /livekit", s.Media)
 	mux.Handle("GET /livekit/", s.Media)
