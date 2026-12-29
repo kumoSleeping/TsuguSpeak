@@ -2694,10 +2694,23 @@ a.act {
 .ln .val#gate-db {
   width: auto;
 }
-.ln .val#mic-gain-db {
-  width: auto;
-  font-size: 11px;
+.ln .val#mic-gain-db,
+.ln .val.manual-db {
+  width: 44px;
+  min-width: 44px;
+  flex: none;
+  font-size: 12px;
+  text-align: right;
   white-space: nowrap;
+}
+.ln .val.auto-db {
+  width: 72px;
+  min-width: 72px;
+  flex: none;
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--ink-3);
 }
 .meter-note {
   position: absolute;

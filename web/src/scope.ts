@@ -19,7 +19,8 @@ const modes = ["自动", "手动", "关"];
 export const scope = (a: AudioEngine) =>
   `${line("门限", `<span class="val num" id="gate-db"></span>${segments("gate", "门限", mode(a), modes)}`, "gauge")}
   <div class="scope" id="scope" role="slider" tabindex="0" aria-label="门限与电平" aria-orientation="vertical" aria-valuemin="${low}" aria-valuemax="${top}"><canvas></canvas><span class="meter-note" id="meter-note" aria-live="polite"></span><i></i></div>
-  ${line("增益", `<span class="val num" id="mic-gain-db"></span>${slider("mic-gain", "麦克风增益", a.micGain.manualDb + 12, 30)}${toggle("auto-gain", a.micGain.auto, "自动增益")}`, "volume-2")}`;
+  ${line("自动补音", `<span class="val num auto-db" id="auto-gain-db"></span>${toggle("auto-gain", a.micGain.auto, "自动补音")}`, "audio-lines")}
+  ${line("手动增益", `${slider("mic-gain", "手动增益", a.micGain.manualDb + 12, 30)}<span class="val num manual-db" id="mic-gain-db"></span>`, "volume-2")}`;
 const mode = (a: AudioEngine) => (!a.expander.enabled ? 2 : a.expander.auto ? 0 : 1);
 
 /** Runs while its panel is open. */
@@ -32,6 +33,7 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     keys = $("[data-seg=gate]", panel),
     gainSlider = $<HTMLInputElement>("#mic-gain", panel),
     gainText = $("#mic-gain-db", panel),
+    autoText = $("#auto-gain-db", panel),
     autoBtn = $<HTMLButtonElement>("[data-sw=auto-gain]", panel),
     g = canvas.getContext("2d")!;
   const bars: [raw: number, out: number, peak: number][] = [];
@@ -66,9 +68,17 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     const manual = a.micGain.manualDb;
     if (gainSlider.valueAsNumber !== manual + 12) gainSlider.value = String(manual + 12);
     gainSlider.style.setProperty("--p", `${((manual + 12) / 30) * 100}%`);
+    const manualLabel = fmtDb(manual);
+    if (gainText.textContent !== manualLabel) gainText.textContent = manualLabel;
     const roundedAuto = Math.round(autoApplied);
-    const label = a.micGain.auto ? `${fmtDb(manual)} 自动${fmtDb(roundedAuto).replace(" dB", "")}` : fmtDb(manual);
-    if (gainText.textContent !== label) gainText.textContent = label;
+    const autoLabel = !a.micGain.auto
+      ? "已关"
+      : roundedAuto > 0
+        ? `已补 ${fmtDb(roundedAuto)}`
+        : roundedAuto < 0
+          ? `已压 ${fmtDb(roundedAuto)}`
+          : "0 dB";
+    if (autoText.textContent !== autoLabel) autoText.textContent = autoLabel;
     autoBtn.setAttribute("aria-checked", String(a.micGain.auto));
   };
   gainSlider.oninput = () => {
