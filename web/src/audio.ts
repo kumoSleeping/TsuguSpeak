@@ -47,6 +47,14 @@ type MicResult = { stream: MediaStream } | { error: unknown };
 export type MicRequest = { result: Promise<MicResult | undefined>; cancel: () => void };
 // Keep both DTX (protects the 3 Mbps egress cap and SPEC §1) and RED.
 const opus = { dtx: true, red: true, forceStereo: false };
+// Destructure directly on the dynamic import so Vite/Rolldown keeps tree-shaking unused livekit exports.
+const loadLiveKit = () =>
+  import("livekit-client/core").then(({ CoreRoom, RoomEvent, Track, DisconnectReason }) => ({
+    CoreRoom,
+    RoomEvent,
+    Track,
+    DisconnectReason,
+  }));
 
 function micError(error: unknown) {
   if (!isSecureContext) return "使用麦克风需要 HTTPS";
@@ -407,7 +415,7 @@ export class AudioEngine {
       if (!this.ctx) throw new Error("Web Audio unavailable");
       await closing;
       if (generation !== this.current) return;
-      const corePromise = import("livekit-client/core");
+      const corePromise = loadLiveKit();
       if (this.processing) void import("./tx-audio").catch(() => {});
       const { CoreRoom, RoomEvent, Track, DisconnectReason } = await corePromise;
       if (generation !== this.current) return;
@@ -952,7 +960,7 @@ export class AudioEngine {
     const automatic = !this.prepared;
     try {
       // Fetch processing and LiveKit Track helpers in parallel with microphone permission/capture.
-      const corePromise = import("livekit-client/core");
+      const corePromise = loadLiveKit();
       if (this.processing) void import("./tx-audio").catch(() => {});
       const prepared = this.prepared;
       this.prepared = undefined;
