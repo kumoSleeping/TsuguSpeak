@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>桌面设置</title>
+<link rel="stylesheet" href="home.css">
+<script defer src="settings.js"></script>
+</head>
+<body id="settings">
+<div id="panel">
+  <div class="ln">
+    <span class="nm">客户端 <span class="val" id="version"></span></span>
+    <button id="update" type="button" disabled>检查更新</button>
+  </div>
+  <p id="update-state" role="status"></p>
+  <hr>
+  <div class="ln">
+    <span class="nm">系统代理</span>
+    <div class="seg" role="radiogroup" aria-label="系统代理">
+      <button id="system" type="button" role="radio" aria-checked="true">跟随</button>
+      <button id="direct" type="button" role="radio" aria-checked="false">直连</button>
+    </div>
+  </div>
+  <p id="policy"></p>
+  <label class="ln target"><span class="nm">服务器</span><input id="address" autocomplete="off" placeholder="服务器地址" spellcheck="false"></label>
+  <div class="ln">
+    <span class="nm">绕过 TUN</span>
+    <span id="route" class="val"></span>
+    <button type="button" class="sw" id="force" role="switch" aria-checked="false" aria-label="绕过 TUN" title="需要系统授权，对所有应用生效" disabled></button>
+  </div>
+  <div id="choices" class="seg" role="radiogroup" aria-label="目标 IPv4"></div>
+  <p id="problem" role="alert"></p>
+  <hr>
+  <h2>复制 Clash 规则</h2>
+  <div class="keys">
+    <button type="button" data-copy="Process">进程</button>
+    <button type="button" data-copy="Rules" disabled>域名和 IP</button>
+    <button type="button" data-copy="Script" disabled title="Clash Verge、FlClash">脚本</button>
+  </div>
+  <div id="shortcuts">
+    <hr>
+    <h2>全局快捷键</h2>
+    <div class="ln" id="toggle">
+      <span class="nm">开闭麦</span>
+      <button type="button" class="record" aria-label="录入开闭麦快捷键">点击录入快捷键</button>
+      <button type="button" class="clear" aria-label="清除开闭麦快捷键" disabled>清除</button>
+    </div>
+    <div class="ln" id="hold" title="需在声音设置中选「按住空格」">
+      <span class="nm">按住说话</span>
+      <button type="button" class="record" aria-label="录入按住说话快捷键">点击录入快捷键</button>
+      <button type="button" class="clear" aria-label="清除按住说话快捷键" disabled>清除</button>
+    </div>
+    <p id="key-error" role="alert"></p>
+  </div>
+</div>
+</body>
+</html>

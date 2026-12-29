@@ -64,7 +64,7 @@ func (l *launcher) Bind(ctx context.Context, kind, acc string) error {
 	d := l.d
 	var err error
 	mygo.RunOnMain(func() {
-		if d.home == nil || d.shown != d.home || mygo.CallerPage(ctx) != d.home.Page() || d.quitting {
+		if !d.settingsPage(mygo.CallerPage(ctx)) {
 			err = errors.New("invalid launcher")
 			return
 		}

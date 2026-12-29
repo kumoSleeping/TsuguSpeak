@@ -2,9 +2,9 @@ package client
 
 import (
 	_ "embed"
+	"fmt"
 	"log"
 	"runtime"
-	"slices"
 
 	"github.com/egoist/mygo"
 )
@@ -43,12 +43,7 @@ func (d *desktop) setupMenu() {
 }
 
 func (d *desktop) menus() {
-	servers := slices.Clone(d.bookmarks.list)
-	for origin := range d.pages {
-		if !slices.Contains(servers, origin) {
-			servers = append(servers, origin)
-		}
-	}
+	servers := d.rail.order
 	entries := func(tray bool) []*mygo.MenuItem {
 		var items []*mygo.MenuItem
 		if tray {
@@ -62,19 +57,26 @@ func (d *desktop) menus() {
 			if d.shown != nil && !d.shown.IsDestroyed() {
 				d.shown.Page().Reload()
 			}
-		}), d.networkMenu(), d.updateMenu())
+		}), item("桌面设置", "CmdOrCtrl+,", d.openSettings), d.networkMenu(), d.updateMenu())
+		if !tray {
+			items = append(items, item("下一个服务器", "Ctrl+Tab", func() { d.step(1) }), item("上一个服务器", "Ctrl+Shift+Tab", func() { d.step(-1) }))
+		}
 		if d.current != "" {
 			items = append(items, item("在浏览器中打开", "", func() { openLink(d.current) }))
 		}
 		if len(servers) > 0 {
 			items = append(items, mygo.Separator())
 		}
-		for _, origin := range servers {
+		for index, origin := range servers {
 			title := origin
 			if d.pages[origin] != nil {
 				title = "●  " + title
 			}
-			items = append(items, item(title, "", func() {
+			acc := ""
+			if !tray && index < 9 {
+				acc = fmt.Sprintf("CmdOrCtrl+%d", index+1)
+			}
+			items = append(items, item(title, acc, func() {
 				d.open(origin)
 				d.show()
 			}))

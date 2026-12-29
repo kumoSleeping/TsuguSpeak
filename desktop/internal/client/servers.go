@@ -18,8 +18,6 @@ import (
 	"github.com/egoist/mygo/netproxy"
 )
 
-const recentLimit = 8
-
 var errAddress = errors.New("地址无效")
 
 // A bookmark names the origin used by the web client for all of its API calls.
@@ -115,9 +113,6 @@ func openBookmarks(dir string) (bookmarks, error) {
 	for _, raw := range saved {
 		if origin, err := address(raw); err == nil && !slices.Contains(b.list, origin) {
 			b.list = append(b.list, origin)
-			if len(b.list) == recentLimit {
-				break
-			}
 		}
 	}
 	return b, nil
@@ -127,7 +122,6 @@ func (b *bookmarks) update(origin string, keep bool) error {
 	next := slices.DeleteFunc(slices.Clone(b.list), func(s string) bool { return s == origin })
 	if keep {
 		next = append([]string{origin}, next...)
-		next = next[:min(len(next), recentLimit)]
 	}
 	if slices.Equal(b.list, next) {
 		return nil

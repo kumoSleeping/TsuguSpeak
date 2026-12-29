@@ -58,6 +58,70 @@
     }, {once:true});
   }
 
+// The server remains untrusted. Go waits for changes from this particular
+  // view, and never exposes the local launcher's bindings to server pages.
+  function controls() {
+    const mic = document.querySelector("#me [data-do=mic]:enabled");
+    if (!mic || !document.querySelector("#me [data-do=leave]:enabled") ||
+        document.querySelector("#me [data-do=take], #call-status:not([hidden]) [data-do=reconnect]")) return {};
+    // The footer button's pressed state means muted. The talk button's
+    // pressed state has the opposite meaning.
+    const muted = mic.hasAttribute("aria-pressed")
+      ? mic.getAttribute("aria-pressed") === "true"
+      : document.querySelector("#talk")?.getAttribute("aria-pressed") !== "true";
+    return { mic, muted };
+  }
+
+  let last = "", deliver, change, step = 0;
+  function report() {
+    const {mic, muted} = controls();
+    const state = JSON.stringify({
+      name: document.querySelector("#server")?.textContent.trim().slice(0, 64) || "",
+      face: document.querySelector("#brand img")?.getAttribute("src")?.slice(0, 256) || "",
+      theme: document.documentElement.dataset.theme || "",
+      call: mic ? (muted ? "muted" : "open") : ""
+    });
+    if (state === last && !step) return;
+    last = change = state;
+    if (deliver) deliver();
+  }
+  // GTK consumes Ctrl+Tab before menu accelerators. Only a physical
+  // keystroke in the focused page may ask the shell to advance.
+  addEventListener("keydown", event => {
+    if (!event.isTrusted || (event.key !== "Tab" && event.code !== "Tab") || !event.ctrlKey || event.altKey || event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    step = event.shiftKey ? -1 : 1;
+    report();
+  }, true);
+  Object.defineProperty(window, "tsuguNext", {value: () => new Promise(resolve => {
+    deliver = () => {
+      deliver = undefined;
+      resolve(step ? JSON.stringify({...JSON.parse(change), step}) : change);
+      step = 0;
+      change = undefined;
+    };
+    if (change) deliver();
+  })});
+  document.addEventListener("DOMContentLoaded", () => {
+    const observer = new MutationObserver(report);
+    for (const id of ["me", "brand", "server"]) {
+      const el = document.getElementById(id);
+      if (el) observer.observe(el, { childList: true, subtree: true, characterData: true, attributeFilter: ["aria-pressed", "disabled", "src"] });
+    }
+    observer.observe(document.documentElement, { attributeFilter: ["data-theme"] });
+    const room = document.querySelector("#room");
+    if (room) {
+      const status = new MutationObserver(() => {
+        const bar = document.querySelector("#call-status");
+        if (bar) observer.observe(bar, {childList:true, attributeFilter:["hidden"]});
+        report();
+      });
+      status.observe(room, {childList:true});
+    }
+    report();
+  }, {once:true});
+
   // Reuse the web client's mute and hold-to-talk paths, including its
   // active-tab checks. Never synthesize a click on release.
   let pressed = false;
@@ -72,9 +136,9 @@
       pressed = false;
       return;
     }
-    const key = document.querySelector("#me [data-do=mic]:enabled");
+    const {mic: key, muted} = controls();
     if (!key) return;
-    if (action === "toggle") key.click();
+    if (action === "toggle" || (action === "mute" && !muted)) key.click();
     if (action === "down" && !pressed) pressed = space("keydown");
   });
 })();

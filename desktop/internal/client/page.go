@@ -58,6 +58,9 @@ func (d *desktop) load(ctx context.Context, r *request) {
 	})
 	p.OnDOMReady(func() {
 		if d.pending != r {
+			if d.pages[r.origin] == v {
+				d.watch(r.origin, v)
+			}
 			return
 		}
 		go func() {
@@ -100,6 +103,7 @@ func (d *desktop) load(ctx context.Context, r *request) {
 			if d.pages[r.origin] != v {
 				return
 			}
+			d.rail.cards[r.origin].stopWatch()
 			delete(d.pages, r.origin)
 			if d.current == r.origin {
 				d.current = ""

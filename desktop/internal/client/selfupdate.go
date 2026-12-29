@@ -29,12 +29,11 @@ type updater struct {
 }
 
 var updateState = mygo.NewEvent[updateView]("desktop-update")
-var expandUpdate = mygo.NewEvent[bool]("update-open")
 
 func (d *desktop) showUpdate(action, button, message string) {
 	d.update.view = updateView{Version, action, button, message}
-	if !d.quitting {
-		_ = updateState.EmitPage(d.home.Page(), d.update.view)
+	if !d.quitting && d.prefs != nil {
+		_ = updateState.EmitPage(d.prefs.Page(), d.update.view)
 	}
 }
 
@@ -44,9 +43,7 @@ func (d *desktop) updateMenu() *mygo.MenuItem {
 		label = "客户端更新…"
 	}
 	return item(label, "", func() {
-		d.chooser("")
-		d.show()
-		_ = expandUpdate.EmitPage(d.home.Page(), true)
+		d.openSettings()
 		if d.update.view.Action == "check" {
 			d.runUpdate("check")
 		}
@@ -57,7 +54,7 @@ func (d *desktop) updateMenu() *mygo.MenuItem {
 // a download address, filename or install target.
 func (d *desktop) runUpdate(action string) {
 	u := &d.update
-	if d.shown != d.home || action == "" || u.view.Action != action || d.status.Network.Busy || d.quitting {
+	if d.prefs == nil || action == "" || u.view.Action != action || d.status.Network.Busy || d.quitting {
 		return
 	}
 	offer, ready := u.offer, u.ready

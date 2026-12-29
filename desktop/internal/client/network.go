@@ -56,7 +56,8 @@ func (d *desktop) setDirect(value bool) {
 	if err := saveJSON(d.network.settings, value); err != nil {
 		n.Problem = "无法保存代理偏好"
 		log.Print(err)
-		d.chooser("")
+		d.openSettings()
+		d.publish()
 		return
 	}
 	n.Direct = value
@@ -78,15 +79,9 @@ func (d *desktop) networkMenu() *mygo.MenuItem {
 	if n.Policy != "" {
 		items = append(items, &mygo.MenuItem{Label: n.Policy, Disabled: true})
 	}
-	items = append(items, mygo.Separator(), item("直连规则与 TUN…", "", func() {
-		d.chooser("")
-		d.show()
-		_ = expandNetwork.EmitPage(d.home.Page(), true)
-	}))
+	items = append(items, mygo.Separator(), item("直连规则与 TUN…", "", d.openSettings))
 	return &mygo.MenuItem{Label: "代理直连", Submenu: items}
 }
-
-var expandNetwork = mygo.NewEvent[bool]("network-open")
 
 type preview struct {
 	Rules, Script, Problem string
@@ -107,7 +102,7 @@ func (l *launcher) local(ctx context.Context) bool {
 	ok := false
 	mygo.RunOnMain(func() {
 		d := l.d
-		ok = d.home != nil && mygo.CallerPage(ctx) == d.home.Page() && d.shown == d.home && !d.quitting
+		ok = d.settingsPage(mygo.CallerPage(ctx))
 	})
 	return ok
 }
@@ -132,7 +127,10 @@ func (l *launcher) Preview(ctx context.Context, raw string) (preview, error) {
 	if err != nil {
 		p.Problem = err.Error()
 	} else if len(t.IPs) == 0 {
-		p.Problem = "没有可用的公网 IPv4。请检查 DNS 或 Fake IP 模式。"
+		u, _ := url.Parse(origin)
+		if ip, parseErr := netip.ParseAddr(u.Hostname()); parseErr != nil || !ip.IsLoopback() && !ip.IsPrivate() {
+			p.Problem = "未解析到公网 IPv4"
+		}
 	}
 	return p, nil
 }
@@ -185,7 +183,8 @@ func (d *desktop) route(origin, ip string, then func()) {
 			}
 			if err != nil {
 				n.Problem = err.Error()
-				d.chooser("")
+				d.openSettings()
+				d.publish()
 				return
 			}
 			d.publish()
@@ -222,7 +221,7 @@ func (l *launcher) Route(ctx context.Context, raw, ip string) error {
 	var err error
 	mygo.RunOnMain(func() {
 		d := l.d
-		if d.pending != nil || d.quitting || d.status.Network.Busy || d.shown != d.home {
+		if d.pending != nil || d.quitting || d.status.Network.Busy || !d.settingsPage(mygo.CallerPage(ctx)) {
 			err = errors.New("请稍后重试")
 			return
 		}

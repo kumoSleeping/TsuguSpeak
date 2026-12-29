@@ -30,6 +30,7 @@ const (
 // The launcher is the only page with native bindings. Each server runs in
 // its own untrusted view and receives only the selected microphone actions.
 var homeState = mygo.NewEvent[status]("bookmarks")
+var addServer = mygo.NewEvent[bool]("add-server")
 var mic = mygo.NewEvent[hotkey.Action]("mic")
 
 type status struct {
@@ -57,7 +58,8 @@ type desktop struct {
 	recording            bool
 	network              network
 	update               updater
-	win                  *mygo.Window
+	win, prefs           *mygo.Window
+	rail                 serverRail
 	tray                 *mygo.Tray
 	home, shown, holding *mygo.WebView
 	pages                map[string]*mygo.WebView
@@ -85,6 +87,7 @@ func Run(args []string, keys hotkey.Service) error {
 	}
 	d := &desktop{bookmarks: book, pages: make(map[string]*mygo.WebView)}
 	d.setupNetwork(dir)
+	d.initRail(dir)
 	front, err := fs.Sub(assets, "home")
 	if err != nil {
 		return err
@@ -122,6 +125,7 @@ func Run(args []string, keys hotkey.Service) error {
 	})
 	app.OnQuitCanceled(func() { d.quitting = false })
 	app.OnWillQuit(func(*mygo.QuitEvent) {
+		d.closeRail()
 		if d.pending != nil {
 			d.pending.cancel()
 		}
@@ -158,13 +162,9 @@ func Run(args []string, keys hotkey.Service) error {
 
 func (d *desktop) start() {
 	d.win = mygo.NewWindow(mygo.WindowOptions{
-		Title: name, Width: 1030, Height: 710, MinWidth: 405, MinHeight: 440,
+		Title: name, Width: 1090, Height: 710, MinWidth: 465, MinHeight: 440,
 		StateKey: "main", BackgroundColor: paper, AutoHideMenuBar: true,
-		Content: ui.View(func(c *ui.Context) {
-			if d.shown != nil {
-				ui.WebView(c, d.shown).Fill()
-			}
-		}),
+		Content: ui.View(d.draw),
 	})
 	d.win.OnClose(func(e *mygo.CloseEvent) {
 		if d.quitting || d.tray == nil {
@@ -187,15 +187,13 @@ func (d *desktop) start() {
 		}
 	})
 	d.update.view = updateView{Version, "check", "检查更新", ""}
-	p.OnDOMReady(func() {
-		d.publish()
-		_ = updateState.EmitPage(p, d.update.view)
-	})
+	p.OnDOMReady(d.publish)
 	if err = p.LoadURL("/"); err != nil {
 		log.Fatal(err)
 	}
 	d.display(home)
 	d.setupMenu()
+	d.startRail()
 }
 
 func (d *desktop) show() {
@@ -211,15 +209,11 @@ func (d *desktop) show() {
 
 func (d *desktop) display(v *mygo.WebView) {
 	d.shown = v
-	if v != d.home {
-		d.recording = false
+	if d.prefs != nil {
+		d.syncPreferenceTheme(d.currentTheme())
 	}
 	d.win.Invalidate()
-	if v == d.home {
-		d.win.SetTitle(name)
-	} else {
-		d.win.SetTitle(d.current + " — " + name)
-	}
+	d.title()
 	d.win.Update(func() {
 		if d.shown == v {
 			v.Focus()
@@ -239,6 +233,10 @@ func (d *desktop) publish() {
 		d.status.Pending = d.pending.origin
 	}
 	_ = homeState.EmitPage(d.home.Page(), d.status)
+	if d.prefs != nil {
+		_ = homeState.EmitPage(d.prefs.Page(), d.status)
+	}
+	d.win.Invalidate()
 }
 
 func (d *desktop) cancel() {
@@ -309,8 +307,21 @@ func (d *desktop) open(raw string) {
 
 func (d *desktop) selectPage(origin string, v *mygo.WebView) {
 	old := d.current
+	first := d.pages[origin] != v
+	card := d.rail.cards[origin]
+	if card == nil {
+		card = &serverCard{}
+		d.rail.cards[origin] = card
+		d.rail.order = append(d.rail.order, origin)
+		d.saveRail()
+		d.fetchFace(origin, card)
+	}
 	d.current = origin
+	d.rail.reveal = origin
 	d.pages[origin] = v
+	if first {
+		d.watch(origin, v)
+	}
 	d.display(v)
 	d.status.Error = ""
 	d.remember(origin, true)
@@ -337,7 +348,8 @@ func (d *desktop) retireIdle(origin string) {
 		if err == nil && idle == true {
 			mygo.RunOnMain(func() {
 				if d.pages[origin] == v && d.current != origin && !d.quitting && d.holding != v &&
-					!v.Page().IsAudible() && v.Page().CaptureState(mygo.CaptureMicrophone) == mygo.CaptureNone {
+					d.rail.cards[origin].page.Call == "" && !v.Page().IsAudible() && v.Page().CaptureState(mygo.CaptureMicrophone) == mygo.CaptureNone {
+					d.rail.cards[origin].stopWatch()
 					delete(d.pages, origin)
 					v.Destroy()
 					d.menus()
@@ -357,13 +369,13 @@ func (d *desktop) remember(origin string, keep bool) {
 }
 
 func (d *desktop) shortcut(action hotkey.Action) {
-	if d.recording && d.shown == d.home && action != hotkey.Up {
+	if d.recording && d.prefs != nil && action != hotkey.Up {
 		// A previously registered combination goes to MyGo before the
 		// focused input. Echo it to the picker instead of opening the mic.
-		_ = recorded.EmitPage(d.home.Page(), d.status.Shortcuts.key(action))
+		_ = recorded.EmitPage(d.prefs.Page(), d.status.Shortcuts.key(action))
 		return
 	}
-	v := d.pages[d.current]
+	v := d.pages[d.rail.target(d.current)]
 	switch action {
 	case hotkey.Down:
 		d.holding = v
@@ -377,20 +389,32 @@ func (d *desktop) shortcut(action hotkey.Action) {
 
 type launcher struct{ d *desktop }
 
-// Action is available only to the packaged server picker.
+// Each packaged page exposes only the actions of that screen.
 func (l *launcher) Action(ctx context.Context, action, raw string) error {
 	d := l.d
 	var err error
 	mygo.RunOnMain(func() {
-		if d.home == nil || mygo.CallerPage(ctx) != d.home.Page() || d.quitting {
+		page := mygo.CallerPage(ctx)
+		picker := action == "open" || action == "cancel" || action == "forget" || action == "step"
+		if d.quitting || (picker && (d.home == nil || page != d.home.Page())) || (!picker && !d.settingsPage(page)) {
 			err = errors.New("invalid launcher")
 			return
 		}
 		switch action {
+		case "step":
+			if d.shown == d.home {
+				if raw == "prev" {
+					d.step(-1)
+				} else {
+					d.step(1)
+				}
+			}
+		case "close-settings":
+			d.prefs.Close()
 		case "update":
 			d.runUpdate(raw)
 		case "record":
-			d.recording = raw == "on" && d.shown == d.home
+			d.recording = raw == "on"
 		case "open":
 			d.open(raw)
 		case "cancel":
@@ -399,7 +423,7 @@ func (l *launcher) Action(ctx context.Context, action, raw string) error {
 			d.setDirect(action == "direct")
 		case "forget":
 			if slices.Contains(d.bookmarks.list, raw) {
-				d.remember(raw, false)
+				d.removeServer(raw)
 			}
 		default:
 			err = errors.New("unknown action")
