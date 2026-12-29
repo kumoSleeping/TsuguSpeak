@@ -108,14 +108,24 @@ func TestSoloOptionHoldAndClear(t *testing.T) {
 		if err := s.Bind(Toggle, "Alt", nil); err == nil {
 			t.Fatal("overlapping Alt and RAlt must conflict")
 		}
-		if err := s.Bind(Toggle, "Alt+M", nil); err == nil {
-			t.Fatal("overlapping Alt+M chord and solo RAlt must conflict")
+		if err := s.Bind(Toggle, "Alt+M", nil); err != nil {
+			t.Fatalf("Alt+M should coexist with RAlt: %v", err)
 		}
-		if err := s.Bind(Toggle, "Ctrl+M", nil); err != nil {
-			t.Fatalf("Ctrl+M should not conflict with solo RAlt: %v", err)
+		if err := s.Bind(Toggle, "Ctrl+Alt+K", nil); err != nil {
+			t.Fatalf("Ctrl+Alt+K should coexist with RAlt: %v", err)
+		}
+		if err := s.Bind(Toggle, "Alt+M", nil); err != nil {
+			t.Fatal(err)
 		}
 		if err := s.Bind(Toggle, "LAlt", nil); err != nil {
-			t.Fatalf("distinct LAlt and RAlt should not conflict: %v", err)
+			t.Fatalf("replacing Toggle Alt+M with LAlt must not self-conflict: %v", err)
+		}
+		if err := s.Bind(Toggle, "Alt+M", nil); err != nil {
+			t.Fatalf("replacing Toggle LAlt with Alt+M must not self-conflict: %v", err)
+		}
+		// Existing saved config {Toggle: Alt+M, Hold: LAlt} must restore both keys.
+		if err := s.Bind(Down, "LAlt", nil); err != nil {
+			t.Fatalf("existing Hold=LAlt with Toggle=Alt+M must bind: %v", err)
 		}
 		if err := s.Bind(Toggle, "", nil); err != nil {
 			t.Fatal(err)
