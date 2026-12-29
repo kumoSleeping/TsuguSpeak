@@ -36,7 +36,7 @@ export class Compose {
   ) {
     const room = $("#room");
     room.addEventListener("dragover", (e) => {
-      if (!m.joined || m.page || !e.dataTransfer?.types.includes("Files")) return;
+      if (!m.selected || (m.selected.locked && !m.joined) || m.page || !e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault();
       $("#say").classList.add("over");
     });
@@ -44,7 +44,14 @@ export class Compose {
       room.addEventListener(name, (e) => {
         if (name === "dragleave" && room.contains(e.relatedTarget as Node)) return;
         $("#say")?.classList.remove("over");
-        if (name === "dragleave" || !m.joined || m.page || !e.dataTransfer?.files.length) return;
+        if (
+          name === "dragleave" ||
+          !m.selected ||
+          (m.selected.locked && !m.joined) ||
+          m.page ||
+          !e.dataTransfer?.files.length
+        )
+          return;
         e.preventDefault();
         void this.attach([...e.dataTransfer.files]);
       });

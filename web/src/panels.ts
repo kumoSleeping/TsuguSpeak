@@ -110,7 +110,7 @@ export class Panels {
   }
 
   password(c: Channel, wrong: boolean) {
-    const at = $("#enter button");
+    const at = $("#enter button, #join-here");
     if (!at) return;
     if (!$("#pw")) {
       dismiss();
@@ -497,7 +497,7 @@ export class Panels {
     const mine = item.user_id === m.user.id || can(m.user, "admin");
     const menu = pop(
       at,
-      (m.joined ? row("quote", "reply", "引用") : "") +
+      (!m.selected?.locked || m.joined ? row("quote", "reply", "引用") : "") +
         (item.text ? row("copy", "copy", "复制") : "") +
         (mine ? row("withdraw", "undo-2", "撤回") : ""),
       "menu",

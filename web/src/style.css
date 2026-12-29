@@ -1771,12 +1771,45 @@ button.quote:hover {
   background: var(--picked);
   box-shadow: var(--picked-in);
 }
+#enter {
+  justify-content: flex-end;
+}
 #enter .solid {
   display: block;
   height: 44px;
   min-width: 148px;
   margin: 0 auto;
   border-radius: 22px;
+}
+.join-key {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  align-self: flex-end;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--picked);
+  box-shadow: var(--shadow-rest);
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    background var(--fade),
+    color var(--fade),
+    transform var(--dur-1) var(--ease-out);
+}
+@media (hover: hover) {
+  .join-key:not(:disabled):hover {
+    color: var(--run);
+  }
+}
+.join-key:not(:disabled):active {
+  transform: scale(0.94);
+}
+.join-key:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 .shut {
   margin: auto;
@@ -3760,7 +3793,8 @@ code.ver {
   .box {
     border-radius: 26px;
   }
-  .talk {
+  .talk,
+  .join-key {
     width: 52px;
     height: 52px;
     border-radius: 50%;

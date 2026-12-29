@@ -439,25 +439,37 @@ export class View {
         <div id="tracks" class="nobar"><div class="col"></div></div>
         <div id="split" role="separator" aria-orientation="horizontal" aria-label="声轨与聊天的分界" tabindex="0"></div>
         <div id="log" class="nobar"><div class="col">${shut ? `<span class="shut">${icon("lock", 22)}</span>` : ""}</div></div>` +
-        (m.joined
-          ? `<div class="compose col row">${composer}<button id="talk" class="talk" type="button"></button></div>`
-          : '<form id="enter" class="compose col"></form>');
+        (shut
+          ? '<form id="enter" class="compose col row"></form>'
+          : `<div class="compose col row">${composer}${m.joined ? '<button id="talk" class="talk" type="button"></button>' : '<button id="join-here" class="join-key" data-do="join-here" type="button"></button>'}</div>`);
     }
     html($("#facts"), `${channelTile(c)}<b class="cut">${esc(c.name)}</b>`);
     if (!m.joined) {
-      // Looked at from a call elsewhere, or not let in yet: who is there, what is said, the way in.
+      // Looked at from a call elsewhere, or not let in yet: who is there, what is said, and the right-side join button.
       const full = ps.length >= c.max_users;
       html($("#tracks .col"), this.rows(c, ps, true));
       $("#tracks").hidden = $("#split").hidden = !ps.length;
-      html(
-        $("#enter"),
-        `<button class="solid"${full ? " disabled" : ""}>${full ? "已满" : m.room && m.media !== "other" ? "移到这里" : "加入"}</button>`,
-      );
+      if (shut) {
+        html(
+          $("#enter"),
+          `<button class="join-key" type="submit" aria-label="输入密码加入" title="输入密码加入"${full ? " disabled" : ""}>${icon("lock", 19)}</button>`,
+        );
+      } else {
+        const joinBtn = $<HTMLButtonElement>("#join-here");
+        const label = full ? "已满" : m.room && m.media !== "other" ? "移到这里" : "加入";
+        joinBtn.disabled = full;
+        joinBtn.setAttribute("aria-label", label);
+        joinBtn.title = label;
+        html(joinBtn, icon("headphones", 21));
+        $<HTMLTextAreaElement>("#txt").placeholder = "发到 " + c.name;
+      }
       if (changed) {
         setSplit();
+        if (!shut) this.compose.bind();
         this.resized.disconnect();
         this.resized.observe($("#log"));
       }
+      if (!shut) this.compose.draw();
       this.messages(changed);
       return;
     }

@@ -354,6 +354,26 @@ func (h *Hub) speaker(u store.User, id string) (store.User, error) {
 	return m.User, nil
 }
 
+// writer checks who may post chat messages or upload images in a channel.
+// Unlocked channels accept posts even while the caller is talking elsewhere (or idle).
+func (h *Hub) writer(u store.User, id string) (store.User, error) {
+	m := h.members[u.ID]
+	if m == nil || id == "" {
+		return store.User{}, fault.NotJoined
+	}
+	c, ok := h.channels[id]
+	if !ok || c.Type != store.Voice {
+		return store.User{}, fault.NotFound
+	}
+	if c.PasswordHash != "" && m.ChannelID != id {
+		return store.User{}, fault.NotJoined
+	}
+	if err := access.Check(m.User, access.Speak, id); err != nil {
+		return store.User{}, err
+	}
+	return m.User, nil
+}
+
 type Message struct {
 	ChannelID string `json:"channel_id"`
 	Text      string `json:"text"`
@@ -364,7 +384,7 @@ type Message struct {
 func (h *Hub) Chat(u store.User, msg Message) (store.RoomLog, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	author, err := h.speaker(u, msg.ChannelID)
+	author, err := h.writer(u, msg.ChannelID)
 	if err != nil {
 		return store.RoomLog{}, err
 	}

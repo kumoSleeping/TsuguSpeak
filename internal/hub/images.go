@@ -52,7 +52,7 @@ func (h *Hub) CanEdit(u store.User, id string) error {
 func (h *Hub) CanUpload(u store.User, id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	_, err := h.speaker(u, id)
+	_, err := h.writer(u, id)
 	return err
 }
 

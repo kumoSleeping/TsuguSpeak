@@ -311,6 +311,8 @@ function action(key: string, b: HTMLElement) {
     case "even":
       voice.audio.even();
       return view.draw();
+    case "join-here":
+      return void voice.join(m.view);
     case "reconnect":
       return voice.reconnect();
     case "resume":
