@@ -9,19 +9,21 @@ import type { Controls, Ticket } from "./api";
 import type { Expander, TxAudio, TxMeter } from "./tx-audio";
 export type { MicTestMode, MicTestState } from "./mic-test";
 
+// Shared buffer: RMS is read sequentially on the main thread, so avoid per-member allocations.
+const meterSamples = new Float32Array(256);
+
 class Meter {
-  private samples = new Float32Array(1024);
   private analyser: AnalyserNode;
   constructor(from: AudioNode) {
     this.analyser = from.context.createAnalyser();
-    this.analyser.fftSize = this.samples.length;
+    this.analyser.fftSize = meterSamples.length;
     from.connect(this.analyser);
   }
   rms() {
-    this.analyser.getFloatTimeDomainData(this.samples);
+    this.analyser.getFloatTimeDomainData(meterSamples);
     let e = 0;
-    for (const v of this.samples) e += v * v;
-    return Math.sqrt(e / this.samples.length);
+    for (let i = 0; i < meterSamples.length; i++) e += meterSamples[i] * meterSamples[i];
+    return Math.sqrt(e / meterSamples.length);
   }
   level() {
     return Math.min(1, this.rms() * 8);

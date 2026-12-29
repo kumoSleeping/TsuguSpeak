@@ -64,6 +64,26 @@ type ScrubState = {
   snapped: boolean;
 };
 
+type TrackCache = {
+  canvas: HTMLCanvasElement;
+  w: number;
+  h: number;
+  level: number;
+  bar: number;
+  end: number;
+  span: number;
+  lastBar: number;
+  lastVal: number;
+  lit: number;
+  silent: boolean;
+  mic: boolean;
+  themeKey: string;
+  step: number;
+  hover: number;
+  px: number;
+  clipped: boolean;
+};
+
 export class Tracks {
   private line: Timeline;
   /** How far each track is lit: one held down fades and sinks proportionally. */
@@ -76,6 +96,8 @@ export class Tracks {
   private lastPaint = 0;
   private lastNeed = 0;
   private animation = 0;
+  private idleTimer = 0;
+  private hasRoom = false;
   private labels: HTMLElement[] = [];
   private canvases: HTMLCanvasElement[] = [];
   private levels = new Map<string, number>();
@@ -99,6 +121,17 @@ export class Tracks {
   private moved = 0;
   private hover = -1;
   private dirty = true;
+  private fullRedraw = true;
+  private caches = new Map<string, TrackCache>();
+  private scratch = document.createElement("canvas");
+  private lastScaleEnd = 0;
+  private lastScaleSpan = 0;
+  private lastScaleHover = -2;
+  private lastScaleWidth = 0;
+  private lastScaleLogs = -1;
+  private lastScaleLive = false;
+  private lastScalePills = -1;
+  private lastScaleTheme = "";
 
   constructor(
     private audio: AudioEngine,
@@ -123,15 +156,38 @@ export class Tracks {
     this.recorded = new Set(room ? this.members.filter((p) => records(room, p.id)).map((p) => p.id) : []);
     this.line.only(this.recorded);
     for (const id of this.levels.keys()) if (!this.members.some((p) => p.id === id)) this.levels.delete(id);
-    if (room && !this.animation) this.animation = requestAnimationFrame(this.frame);
-    if (!room) {
-      cancelAnimationFrame(this.animation);
-      this.animation = 0;
+    for (const id of this.caches.keys()) if (!this.members.some((p) => p.id === id)) this.caches.delete(id);
+    this.hasRoom = !!room;
+    if (room) {
+      this.kick();
+    } else {
+      this.halt();
       this.live = true;
       this.lag = 0;
+      this.caches.clear();
     }
     this.wake();
     this.bind();
+  }
+
+  private halt() {
+    if (this.animation) {
+      cancelAnimationFrame(this.animation);
+      this.animation = 0;
+    }
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = 0;
+    }
+  }
+
+  private kick() {
+    if (!this.hasRoom || document.hidden) return;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = 0;
+    }
+    if (!this.animation) this.animation = requestAnimationFrame(this.frame);
   }
 
   bind() {
@@ -163,7 +219,9 @@ export class Tracks {
       if (c.height !== height) c.height = height;
     }
     this.dirty = true;
+    this.fullRedraw = true;
     this.say();
+    this.kick();
   }
 
   // What the keys over the tracks say.
@@ -188,6 +246,8 @@ export class Tracks {
 
   private wake() {
     const need = document.hidden && this.listening;
+    if (document.hidden) this.halt();
+    else if (this.hasRoom) this.kick();
     if (need && !this.worker) {
       const url = URL.createObjectURL(new Blob(["setInterval(()=>postMessage(0),100)"]));
       this.worker = new Worker(url);
@@ -210,47 +270,77 @@ export class Tracks {
     if (this.listening && this.recorded.has(this.m.user.id)) this.line.report(this.m.user.id, now);
   }
 
+  private syncLabels() {
+    const me = this.m.user?.id ?? "";
+    for (const e of this.labels) {
+      const id = e.dataset.face!,
+        own = id === me || e.classList.contains("talk"),
+        arc = own ? 1 : this.audio.get(id).hush ? 0 : Math.min(1, this.audio.factor(id), this.audio.loud(id) / 100),
+        level = arc > 0.005 ? (this.levels.get(id) ?? 0) : 0,
+        on = level > 0.06;
+      e.classList.toggle("on", on);
+      e.classList.toggle("arc", on && arc < 0.995);
+      if (on) {
+        // Quantize to 0.05 steps to avoid re-rasterizing conic/mask rings on every 1% wobble.
+        const lv = (Math.round(level * 20) / 20).toFixed(2);
+        if (e.style.getPropertyValue("--lv") !== lv) e.style.setProperty("--lv", lv);
+        if (arc < 0.995) {
+          const a = (Math.round(arc * 50) / 50).toFixed(2);
+          if (e.style.getPropertyValue("--arc") !== a) e.style.setProperty("--arc", a);
+        } else if (e.style.getPropertyValue("--arc")) e.style.removeProperty("--arc");
+      }
+    }
+  }
+
+  private scheduleNext(at: number, bar: number) {
+    if (!this.hasRoom || document.hidden) return;
+    // Stay on 60/120 Hz rAF only while actively gliding/interacting; otherwise sleep on a calm timer.
+    if (this.gliding || this.dirty) {
+      this.animation = requestAnimationFrame(this.frame);
+      return;
+    }
+    const anyoneSpeaking = [...this.levels.values()].some((v) => v > 0.05);
+    const delay = anyoneSpeaking ? 50 : this.live ? clip(bar / 2, 100, 500) : 250;
+    this.idleTimer = window.setTimeout(() => {
+      this.idleTimer = 0;
+      if (this.hasRoom && !document.hidden && !this.animation) {
+        this.animation = requestAnimationFrame(this.frame);
+      }
+    }, Math.max(50, delay - (performance.now() - at)));
+  }
+
   private frame = (at: number) => {
-    this.animation = requestAnimationFrame(this.frame);
+    this.animation = 0;
+    if (!this.hasRoom || document.hidden) return;
     const sinceSample = at - this.lastSample;
-    if (sinceSample < 33 && !this.gliding && !this.dirty) return;
-    if (sinceSample >= 33) {
+    if (sinceSample >= 45 || this.lastSample === 0) {
       this.lastSample = at;
       this.sample();
-      const me = this.m.user?.id ?? "";
-      for (const e of this.labels) {
-        const id = e.dataset.face!,
-          own = id === me || e.classList.contains("talk"),
-          arc = own ? 1 : this.audio.get(id).hush ? 0 : Math.min(1, this.audio.factor(id), this.audio.loud(id) / 100),
-          level = arc > 0.005 ? (this.levels.get(id) ?? 0) : 0,
-          on = level > 0.06;
-        e.classList.toggle("on", on);
-        e.classList.toggle("arc", on && arc < 0.995);
-        if (on) {
-          const lv = level.toFixed(2);
-          if (e.style.getPropertyValue("--lv") !== lv) e.style.setProperty("--lv", lv);
-          if (arc < 0.995) {
-            const a = arc.toFixed(3);
-            if (e.style.getPropertyValue("--arc") !== a) e.style.setProperty("--arc", a);
-          } else if (e.style.getPropertyValue("--arc")) e.style.removeProperty("--arc");
-        }
-      }
+      this.syncLabels();
     }
     const passed = this.lastFrame ? at - this.lastFrame : 16;
     this.lastFrame = at;
-    if (!this.width) return;
+    if (!this.width) {
+      this.scheduleNext(at, 200);
+      return;
+    }
     this.glide(Math.min(passed, 50));
     const level = this.level,
       bar = point * 2 ** level;
-    // Live scroll shifts by <1 px between ticks; keep dragging/zooming/hover instant via dirty.
-    if (!this.dirty && !(this.live && at - this.lastPaint > clip(bar / 3, 66, 500))) return;
-    this.dirty = false;
-    this.lastPaint = at;
-    this.paint(level, bar);
-    if (at - this.moved > 160 && at - this.lastNeed > 400) {
-      this.lastNeed = at;
-      this.line.need(Math.floor((this.end - this.span) / bar), Math.floor(this.end / bar), level, () => (this.dirty = true));
+    if (this.dirty || (this.live && at - this.lastPaint > clip(bar / 2, 95, 500))) {
+      this.dirty = false;
+      this.lastPaint = at;
+      this.paint(level, bar);
+      if (at - this.moved > 160 && at - this.lastNeed > 400) {
+        this.lastNeed = at;
+        this.line.need(Math.floor((this.end - this.span) / bar), Math.floor(this.end / bar), level, () => {
+          this.dirty = true;
+          this.fullRedraw = true;
+          this.kick();
+        });
+      }
     }
+    this.scheduleNext(at, bar);
   };
 
   /** Bars twice as wide wherever they would stand too close. */
@@ -290,12 +380,15 @@ export class Tracks {
     this.lag = 0;
     this.held = undefined;
     this.dirty = true;
+    this.fullRedraw = true;
     this.say();
+    this.kick();
   }
 
   private touch() {
     this.dirty = true;
     this.moved = performance.now();
+    this.kick();
   }
   private pan(px: number) {
     this.held = undefined;
@@ -358,6 +451,7 @@ export class Tracks {
     }
     this.say();
     this.dirty = true;
+    this.kick();
   }
 
   private hands(room: HTMLElement) {
@@ -553,8 +647,11 @@ export class Tracks {
       const was = down.get(e.pointerId);
       if (was === undefined) {
         const next = e.pointerType !== "touch" && on(e) && !(e.target as Element).closest("button") ? x(e) : -1;
-        if (next !== this.hover) this.dirty = true;
-        this.hover = next;
+        if (next !== this.hover) {
+          this.hover = next;
+          this.dirty = true;
+          this.kick();
+        }
         return;
       }
       if (!pulled && Math.abs(e.clientX - start) < 5) return;
@@ -580,8 +677,11 @@ export class Tracks {
     room.addEventListener("pointerup", up);
     room.addEventListener("pointercancel", up);
     room.addEventListener("pointerleave", () => {
-      this.hover = -1;
-      this.dirty = true;
+      if (this.hover !== -1) {
+        this.hover = -1;
+        this.dirty = true;
+        this.kick();
+      }
     });
 
     const stepZoom = (dir: "in" | "out") => {
@@ -651,50 +751,80 @@ export class Tracks {
   }
 
   private paint(level: number, bar: number) {
-    const from = this.end - this.span,
-      r = devicePixelRatio,
-      px = (this.width * r) / this.span;
-    const at = (t: number) => (t - from) * px;
-    // Marks stand on whole minutes and hours of the clock on the wall.
-    const zone = new Date(this.end).getTimezoneOffset() * minute,
+    const r = devicePixelRatio,
+      px = (this.width * r) / this.span,
       step = steps.find((s) => s * px >= 74 * r) ?? day,
+      themeKey = `${this.colors.run}|${this.colors.ink}|${this.colors.dot}|${this.colors.edge}|${this.colors.text}|${this.colors.paper}|${r}`;
+    const force = this.fullRedraw;
+    this.fullRedraw = false;
+    const from = this.end - this.span,
+      zone = new Date(this.end).getTimezoneOffset() * minute,
       marks: number[] = [];
     for (let t = Math.ceil((from - zone) / step) * step + zone; t <= this.end; t += step) marks.push(t);
-    for (const c of this.canvases) this.track(c, c.dataset.cv!, level, bar, at, marks);
-    this.scale(at, marks, step);
+    const at = (t: number) => (t - from) * px;
+    for (const c of this.canvases) this.track(c, c.dataset.cv!, level, bar, px, step, themeKey, force);
+    const logCount = this.m.logs.length;
+    const scaleMoved =
+      force ||
+      this.hover !== this.lastScaleHover ||
+      this.width !== this.lastScaleWidth ||
+      this.span !== this.lastScaleSpan ||
+      this.live !== this.lastScaleLive ||
+      this.pills !== this.lastScalePills ||
+      logCount !== this.lastScaleLogs ||
+      themeKey !== this.lastScaleTheme ||
+      Math.abs((this.end - this.lastScaleEnd) * px) >= 1;
+    if (scaleMoved) {
+      this.lastScaleEnd = this.end;
+      this.lastScaleSpan = this.span;
+      this.lastScaleHover = this.hover;
+      this.lastScaleWidth = this.width;
+      this.lastScaleLogs = logCount;
+      this.lastScaleLive = this.live;
+      this.lastScalePills = this.pills;
+      this.lastScaleTheme = themeKey;
+      this.scale(at, marks, step);
+    }
   }
 
-  private track(
-    c: HTMLCanvasElement,
+  private drawStrip(
+    g: CanvasRenderingContext2D,
     id: string,
+    w: number,
+    h: number,
+    stripLeft: number,
     level: number,
     bar: number,
-    at: (t: number) => number,
-    marks: number[],
+    px: number,
+    end: number,
+    step: number,
+    lit: number,
+    silent: boolean,
+    mic: boolean,
   ) {
-    const g = c.getContext("2d")!,
-      r = devicePixelRatio,
-      h = c.height,
-      hair = Math.max(1, Math.round(r / 2));
-    const pitch = at(bar) - at(0),
+    const r = devicePixelRatio,
+      hair = Math.max(1, Math.round(r / 2)),
+      from = end - this.span,
+      at = (t: number) => (t - from) * px,
+      pitch = bar * px,
       thick = Math.min(4 * r, Math.max(1, pitch * 0.62)),
-      first = Math.floor(Math.max(this.end - this.span, this.line.first) / bar),
-      last = Math.floor(this.end / bar);
-    const hush = this.audio.get(id).hush,
-      f = this.audio.factor(id),
-      silent = hush || !f,
-      want = hush ? 1 : f < 1 ? 0.24 + 0.76 * f : 1,
-      had = this.lit.get(id) ?? want,
-      lit = reduced() || Math.abs(want - had) < 0.01 ? want : had + (want - had) * 0.28;
-    this.lit.set(id, lit);
-    if (lit !== want) this.dirty = true;
-    g.clearRect(0, 0, c.width, h);
+      zone = new Date(end).getTimezoneOffset() * minute;
+    g.save();
+    g.beginPath();
+    g.rect(stripLeft, 0, w - stripLeft, h);
+    g.clip();
+    g.clearRect(stripLeft, 0, w - stripLeft, h);
     g.fillStyle = this.colors.edge;
-    for (const t of marks) g.fillRect(Math.round(at(t)), 0, hair, h);
-    // Avoid building Path2D roundRect bezier paths for every silence dot on every frame;
-    // fillRect bypasses GPU path tessellation while matching tiny Retina dots visually.
+    const markFrom = from + (stripLeft - hair) / px;
+    for (let t = Math.ceil((markFrom - zone) / step) * step + zone; t <= end; t += step) {
+      g.fillRect(Math.round(at(t)), 0, hair, h);
+    }
+    const barFrom = Math.max(from + (stripLeft - pitch) / px, this.line.first),
+      first = Math.floor(barFrom / bar),
+      last = Math.floor(end / bar);
+    // Use fillRect for silence dots to skip GPU path tessellation; Path2D roundRect only for speech bars.
     g.fillStyle = this.colors.dot;
-    g.globalAlpha = this.members.find((p) => p.id === id)?.mic ? 0.8 : 0.45;
+    g.globalAlpha = mic ? 0.8 : 0.45;
     const dotY = Math.round(h - thick),
       dotSize = Math.max(1, Math.round(thick)),
       dotOff = (pitch - thick) / 2;
@@ -717,10 +847,148 @@ export class Tracks {
       g.fill(said);
       g.setTransform(1, 0, 0, 1, 0, 0);
     }
-    g.globalAlpha = 1;
+    g.restore();
+  }
+
+  private track(
+    c: HTMLCanvasElement,
+    id: string,
+    level: number,
+    bar: number,
+    px: number,
+    step: number,
+    themeKey: string,
+    force: boolean,
+  ) {
+    const w = c.width,
+      h = c.height;
+    if (!w || !h) return;
+    const r = devicePixelRatio,
+      hair = Math.max(1, Math.round(r / 2)),
+      hush = this.audio.get(id).hush,
+      f = this.audio.factor(id),
+      silent = hush || !f,
+      mic = !!this.members.find((p) => p.id === id)?.mic,
+      want = hush ? 1 : f < 1 ? 0.24 + 0.76 * f : 1,
+      had = this.lit.get(id) ?? want,
+      lit = reduced() || Math.abs(want - had) < 0.01 ? want : had + (want - had) * 0.28;
+    this.lit.set(id, lit);
+    if (lit !== want) this.dirty = true;
+
+    let cache = this.caches.get(id);
+    const clipped = this.line.first > this.end - this.span;
+    const matches =
+      !force &&
+      cache &&
+      cache.w === w &&
+      cache.h === h &&
+      cache.level === level &&
+      cache.bar === bar &&
+      cache.span === this.span &&
+      cache.lit === lit &&
+      cache.silent === silent &&
+      cache.mic === mic &&
+      cache.step === step &&
+      cache.themeKey === themeKey &&
+      !clipped &&
+      !cache.clipped &&
+      Math.abs(cache.px - px) < 1e-6;
+
+    const lastBar = Math.floor(this.end / bar),
+      lastVal = this.line.at(id, lastBar, level),
+      ctx = c.getContext("2d")!;
+
+    if (matches && cache) {
+      const shiftPx = Math.floor((this.end - cache.end) * px);
+      if (shiftPx === 0 && lastBar === cache.lastBar && lastVal === cache.lastVal && this.hover === cache.hover) {
+        return;
+      }
+      if (shiftPx >= 0 && shiftPx < w) {
+        const alignedEnd = cache.end + shiftPx / px;
+        const alignedLast = Math.floor(alignedEnd / bar);
+        const alignedVal = this.line.at(id, alignedLast, level);
+        const pitch = bar * px;
+        const prevBarX = (cache.lastBar * bar - (alignedEnd - this.span)) * px;
+        const stripLeft = Math.max(0, Math.floor(Math.min(w - shiftPx, prevBarX) - Math.max(2, pitch * 0.5)));
+        if (shiftPx > 0) {
+          if (this.scratch.width !== w) this.scratch.width = w;
+          if (this.scratch.height !== h) this.scratch.height = h;
+          const sg = this.scratch.getContext("2d")!;
+          sg.globalCompositeOperation = "copy";
+          sg.drawImage(cache.canvas, shiftPx, 0, w - shiftPx, h, 0, 0, w - shiftPx, h);
+          sg.globalCompositeOperation = "source-over";
+          this.drawStrip(sg, id, w, h, stripLeft, level, bar, px, alignedEnd, step, lit, silent, mic);
+          // Ping-pong swap avoids self-overlapping drawImage calls on WebKit.
+          const old = cache.canvas;
+          cache.canvas = this.scratch;
+          this.scratch = old;
+        } else if (alignedLast !== cache.lastBar || alignedVal !== cache.lastVal) {
+          const cg = cache.canvas.getContext("2d")!;
+          this.drawStrip(cg, id, w, h, stripLeft, level, bar, px, alignedEnd, step, lit, silent, mic);
+        }
+        cache.end = alignedEnd;
+        cache.lastBar = alignedLast;
+        cache.lastVal = alignedVal;
+        cache.hover = this.hover;
+        ctx.globalCompositeOperation = "copy";
+        ctx.drawImage(cache.canvas, 0, 0);
+        ctx.globalCompositeOperation = "source-over";
+        if (this.hover >= 0) {
+          ctx.fillStyle = this.colors.ink;
+          ctx.fillRect(this.hover * w - hair / 2, 0, hair, h);
+        }
+        return;
+      }
+    }
+
+    if (!cache) {
+      cache = {
+        canvas: document.createElement("canvas"),
+        w: 0,
+        h: 0,
+        level: 0,
+        bar: 0,
+        end: 0,
+        span: 0,
+        lastBar: 0,
+        lastVal: 0,
+        lit: 1,
+        silent: false,
+        mic: false,
+        themeKey: "",
+        step: 0,
+        hover: -1,
+        px: 0,
+        clipped: false,
+      };
+      this.caches.set(id, cache);
+    }
+    if (cache.canvas.width !== w) cache.canvas.width = w;
+    if (cache.canvas.height !== h) cache.canvas.height = h;
+    const cg = cache.canvas.getContext("2d")!;
+    this.drawStrip(cg, id, w, h, 0, level, bar, px, this.end, step, lit, silent, mic);
+    cache.w = w;
+    cache.h = h;
+    cache.level = level;
+    cache.bar = bar;
+    cache.end = this.end;
+    cache.span = this.span;
+    cache.lastBar = lastBar;
+    cache.lastVal = lastVal;
+    cache.lit = lit;
+    cache.silent = silent;
+    cache.mic = mic;
+    cache.themeKey = themeKey;
+    cache.step = step;
+    cache.hover = this.hover;
+    cache.px = px;
+    cache.clipped = clipped;
+    ctx.globalCompositeOperation = "copy";
+    ctx.drawImage(cache.canvas, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
     if (this.hover >= 0) {
-      g.fillStyle = this.colors.ink;
-      g.fillRect(this.hover * c.width - hair / 2, 0, hair, h);
+      ctx.fillStyle = this.colors.ink;
+      ctx.fillRect(this.hover * w - hair / 2, 0, hair, h);
     }
   }
 
