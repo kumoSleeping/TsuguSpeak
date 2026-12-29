@@ -4,26 +4,130 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<script>
+(() => {
+  const dark = typeof window._wails?.dark === "boolean"
+    ? window._wails.dark
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.dark = String(dark);
+  document.querySelector('meta[name="color-scheme"]').content = dark ? "dark" : "light";
+})();
+</script>
 <title>TsuguSpeak</title>
 <link rel="stylesheet" href="home.css">
 <script defer src="home.js"></script>
 </head>
 <body>
 <header class="titlebar" data-app-drag>
-<div class="brand">
-  <img src="brand.png" width="28" height="28" alt="">
-  TsuguSpeak
-</div>
-<span data-win-keys="app"></span>
+  <div class="bar-lead">
+    <button id="back" class="bar-btn" type="button" aria-label="返回" hidden>
+      <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      <span>返回</span>
+    </button>
+    <strong id="page-title">添加服务器</strong>
+  </div>
+  <div class="bar-tail">
+    <button id="open-local" class="bar-pill" type="button" hidden>本机设置</button>
+    <button id="add-update" class="bar-pill" type="button" hidden>检查更新</button>
+    <span data-win-keys="app"></span>
+  </div>
 </header>
-<main>
-  <h1>服务器</h1>
-  <form class="ask">
-    <input id="address" aria-label="服务器地址" autofocus spellcheck="false" autocapitalize="none" autocomplete="off" placeholder="voice.example.com">
-    <button id="submit">连接</button>
+
+<main id="view-add" class="stage-add">
+  <div class="hero-brand">
+    <img src="brand.png" width="56" height="56" alt="">
+    <h1>TsuguSpeak</h1>
+  </div>
+  <form id="connect-form" class="ir-field">
+    <span class="field-icon" aria-hidden="true">
+      <svg class="i" width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+    </span>
+    <input id="address" name="address" type="text" aria-label="服务器地址" spellcheck="false" autocorrect="off" autocapitalize="none" autocomplete="url" enterkeyhint="go" placeholder="服务器地址">
+    <button id="submit" class="go-key" type="submit" aria-label="连接" disabled>
+      <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+    </button>
   </form>
-  <p id="status" role="status"></p>
-  <div id="list" role="list" aria-label="最近连接"></div>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div id="list" role="list" aria-label="已保存的服务器"></div>
+</main>
+
+<main id="view-local" class="stage-local" hidden>
+  <header class="local-head">
+    <img class="local-mark" src="brand.png" width="44" height="44" alt="">
+    <div class="local-id">
+      <div class="local-name-row">
+        <h1>TsuguSpeak</h1>
+        <code id="version" class="ver num"></code>
+      </div>
+      <span id="update-state" class="local-sub" role="status" aria-live="polite"></span>
+    </div>
+    <button id="update" class="act-key" type="button" hidden>检查更新</button>
+  </header>
+
+  <section class="sec" aria-labelledby="sec-net">
+    <h2 id="sec-net" class="sec-title">网络与代理</h2>
+
+    <div class="srow">
+      <div class="srow-main">
+        <span class="srow-title">系统代理</span>
+        <span id="policy" class="srow-sub"></span>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="系统代理">
+        <button id="system" type="button" role="radio" aria-checked="true">跟随</button>
+        <button id="direct" type="button" role="radio" aria-checked="false">直连</button>
+      </div>
+    </div>
+
+    <div class="srow">
+      <div class="srow-main">
+        <span class="srow-title">绕过 TUN 直连语音</span>
+        <button id="route-meta" class="srow-sub link-sub" type="button"></button>
+      </div>
+      <button type="button" class="sw" id="force" role="switch" aria-checked="false" aria-label="绕过 TUN 直连语音" disabled></button>
+    </div>
+
+    <div class="srow" id="tun-target-row" hidden>
+      <label class="srow-title" for="tun-address">直连服务器</label>
+      <input id="tun-address" class="inline-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="服务器地址">
+    </div>
+    <p id="problem" class="err-line" role="alert"></p>
+
+    <div class="srow srow-wrap">
+      <div class="srow-main">
+        <span class="srow-title">Clash 直连规则</span>
+      </div>
+      <div class="chips">
+        <button type="button" class="chip" data-copy="Process">进程</button>
+        <button type="button" class="chip" data-copy="Rules" disabled>域名和 IP</button>
+        <button type="button" class="chip" data-copy="Script" disabled>脚本</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" aria-labelledby="sec-keys">
+    <h2 id="sec-keys" class="sec-title">全局快捷键</h2>
+
+    <div class="srow" id="toggle">
+      <div class="srow-main">
+        <span class="srow-title">开闭麦快捷键</span>
+      </div>
+      <div class="key-actions">
+        <button type="button" class="clear" aria-label="清除开闭麦快捷键" hidden>清除</button>
+        <button type="button" class="record" aria-label="录入开闭麦快捷键">点击录入</button>
+      </div>
+    </div>
+
+    <div class="srow" id="hold">
+      <div class="srow-main">
+        <span class="srow-title">按住说话快捷键</span>
+      </div>
+      <div class="key-actions">
+        <button type="button" class="clear" aria-label="清除按住说话快捷键" hidden>清除</button>
+        <button type="button" class="record" aria-label="录入按住说话快捷键">点击录入</button>
+      </div>
+    </div>
+    <p id="key-error" class="err-line" role="alert"></p>
+  </section>
 </main>
 </body>
 </html>

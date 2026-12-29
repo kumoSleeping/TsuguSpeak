@@ -164,3 +164,27 @@ func TestRouteOwnershipAcrossRestarts(t *testing.T) {
 		t.Fatal("replacement changed", err)
 	}
 }
+
+func TestRestoreAcrossAppRestartAndReboot(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	table := &fakeRoutes{current: missing}
+	restart := func() *Manager { m := New(dir); m.system = table; return m }
+	ip := netip.MustParseAddr("1.1.1.1")
+	m := restart()
+	if _, err := m.Enable(ctx, "https://ts.example", Target{IPs: []netip.Addr{ip}}, ip); err != nil {
+		t.Fatal(err)
+	}
+	// Normal app restart: kernel route is still matching, zero change calls needed.
+	table.changes = nil
+	r, err := restart().Restore(ctx)
+	if err != nil || r.IP != ip || len(table.changes) != 0 || !restart().Pending() {
+		t.Fatalf("app restart lost active route: r=%+v err=%v changes=%v", r, err, table.changes)
+	}
+	// OS reboot: kernel route was flushed (missing), Restore re-applies saved preference.
+	table.current = missing
+	r, err = restart().Restore(ctx)
+	if err != nil || r.IP != ip || len(table.changes) != 1 || !table.changes[0] || table.current != matching {
+		t.Fatalf("os reboot failed to re-apply route: r=%+v err=%v changes=%v", r, err, table.changes)
+	}
+}

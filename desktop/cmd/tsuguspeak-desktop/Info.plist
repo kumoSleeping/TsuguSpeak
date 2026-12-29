@@ -4,12 +4,16 @@
 <dict>
     <key>CFBundleIdentifier</key><string>app.tsuguspeak.desktop</string>
     <key>CFBundleName</key><string>TsuguSpeak</string>
+    <key>CFBundleDisplayName</key><string>TsuguSpeak</string>
     <key>CFBundleExecutable</key><string>TsuguSpeak</string>
     <key>CFBundleIconFile</key><string>icon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>@VERSION@</string>
     <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>UIDesignRequiresCompatibility</key><true/>
+    <key>LSEnvironment</key><dict><key>__XPC_JSC_forceRAMSize</key><string>8589934592</string></dict>
     <key>NSMicrophoneUsageDescription</key><string>TsuguSpeak 使用麦克风在语音频道中发言。</string>
 </dict>
 </plist>

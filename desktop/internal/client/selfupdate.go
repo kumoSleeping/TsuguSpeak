@@ -32,8 +32,8 @@ var updateState = mygo.NewEvent[updateView]("desktop-update")
 
 func (d *desktop) showUpdate(action, button, message string) {
 	d.update.view = updateView{Version, action, button, message}
-	if !d.quitting && d.prefs != nil {
-		_ = updateState.EmitPage(d.prefs.Page(), d.update.view)
+	if !d.quitting && d.home != nil && d.homeReady && d.shown == d.home {
+		_ = updateState.EmitPage(d.home.Page(), d.update.view)
 	}
 }
 
@@ -50,11 +50,9 @@ func (d *desktop) updateMenu() *mygo.MenuItem {
 	})
 }
 
-// The local launcher can request the next displayed action. It never supplies
-// a download address, filename or install target.
 func (d *desktop) runUpdate(action string) {
 	u := &d.update
-	if d.prefs == nil || action == "" || u.view.Action != action || d.status.Network.Busy || d.quitting {
+	if d.home == nil || action == "" || u.view.Action != action || d.status.Network.Busy || d.quitting {
 		return
 	}
 	offer, ready := u.offer, u.ready

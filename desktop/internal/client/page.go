@@ -27,7 +27,7 @@ func (d *desktop) load(ctx context.Context, r *request) {
 		BackgroundColor: paper,
 		Page: mygo.PageOptions{
 			Untrusted:            true,
-			PreloadScript:        preload(d.win, true),
+			PreloadScript:        d.preload(d.win, true),
 			Autoplay:             mygo.AutoplayAllow,
 			BackgroundThrottling: mygo.ThrottlingOff,
 		},
@@ -57,16 +57,15 @@ func (d *desktop) load(ctx context.Context, r *request) {
 		return nil
 	})
 	p.OnDOMReady(func() {
-		syncFrame(d.win, p)
 		if d.pending != r {
 			if d.pages[r.origin] == v {
+				d.syncPageFrame(p)
 				d.watch(r.origin, v)
 			}
 			return
 		}
 		go func() {
-			// Give the page time to paint. Older servers may omit the signal.
-			wait, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+			wait, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 			defer cancel()
 			_, _ = p.EvalContext(wait, "window.tsuguPainted")
 			mygo.RunOnMain(func() {
@@ -77,9 +76,8 @@ func (d *desktop) load(ctx context.Context, r *request) {
 					d.chooser("服务器地址已更改")
 					return
 				}
-				d.pending = nil
-				r.cancel()
-				d.selectPage(r.origin, v)
+				r.painted = true
+				d.finishOpen(r)
 			})
 		}()
 	})
@@ -114,7 +112,7 @@ func (d *desktop) load(ctx context.Context, r *request) {
 			d.menus()
 		})
 	})
-	if err := p.LoadURL(r.origin + "/"); err != nil {
+	if err := p.LoadURL(entry(r.origin, r.login)); err != nil {
 		d.chooser("无法打开服务器地址")
 	}
 }

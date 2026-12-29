@@ -47,8 +47,11 @@ func (d *desktop) watch(origin string, v *mygo.WebView) {
 					card.label = next.Name
 					d.saveRail()
 				}
-				if card.page.Theme != next.Theme && d.current == origin && d.prefs != nil {
-					d.syncPreferenceTheme(next.Theme)
+				if card.page.Theme != next.Theme {
+					card.page.Theme = next.Theme
+					if d.current == origin {
+						d.syncPreferenceTheme()
+					}
 				}
 				if next.Face != card.page.Face && (card.page.Name != "" || next.Face != "") {
 					d.fetchFace(origin, card)

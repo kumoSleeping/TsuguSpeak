@@ -117,6 +117,48 @@
     if (change) deliver();
   })});
   document.addEventListener("DOMContentLoaded", () => {
+    const netStyle = document.createElement("style");
+    netStyle.textContent = `
+      .network-panel .net-mode {
+        display:flex; align-items:center; justify-content:space-between; gap:14px;
+        min-height:28px; margin-top:4px; padding:5px 10px 2px;
+        border-top:1px solid var(--edge,rgba(128,128,128,.14));
+        font-size:12px; line-height:16px; white-space:nowrap;
+      }
+      .network-panel .net-mode-k { color:var(--ink-3,inherit) }
+      .network-panel .net-mode-v { color:var(--ink-2,inherit); font-weight:500 }
+    `;
+    (document.head || document.documentElement).append(netStyle);
+
+    function syncNetPanel() {
+      const pop = document.querySelector("#pop.network-panel");
+      if (!pop) return;
+      const mode = window._wails?.netMode || "";
+      let row = pop.querySelector("[data-net-mode]");
+      if (!mode) {
+        row?.remove();
+        return;
+      }
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "net-mode";
+        row.dataset.netMode = "";
+        const k = document.createElement("span");
+        k.className = "net-mode-k";
+        k.textContent = "本机连接";
+        const v = document.createElement("span");
+        v.className = "net-mode-v";
+        row.append(k, v);
+        const media = pop.querySelector(".media-network");
+        if (media) pop.insertBefore(row, media);
+        else pop.append(row);
+      }
+      const val = row.querySelector(".net-mode-v");
+      if (val && val.textContent !== mode) val.textContent = mode;
+    }
+    new MutationObserver(syncNetPanel).observe(document.body, { childList: true });
+    addEventListener("ir-app", syncNetPanel);
+
     const observer = new MutationObserver(report);
     for (const id of ["me", "brand", "server"]) {
       const el = document.getElementById(id);

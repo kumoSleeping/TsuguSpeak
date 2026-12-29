@@ -142,6 +142,24 @@ func (m *Manager) clear() error {
 	return nil
 }
 
+func (m *Manager) writeRecord(r Record, exclusive bool) error {
+	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if exclusive {
+		flags = os.O_CREATE | os.O_EXCL | os.O_WRONLY
+	}
+	f, err := os.OpenFile(m.file, flags, 0600)
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(f).Encode(r); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
 // Enable takes an address from the actual preview, never a raw route
 // supplied by the page. Only one server IP is pinned at a time.
 func (m *Manager) Enable(ctx context.Context, origin string, t Target, ip netip.Addr) (Record, error) {
@@ -176,17 +194,7 @@ func (m *Manager) Enable(ctx context.Context, origin string, t Target, ip netip.
 	}
 	// Journal before requesting elevation, so even a process termination
 	// between the OS change and verification leaves a recovery record.
-	f, err := os.OpenFile(m.file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return Record{}, err
-	}
-	if err = json.NewEncoder(f).Encode(r); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
+	if err = m.writeRecord(r, true); err != nil {
 		return Record{}, errors.Join(err, m.clear())
 	}
 	if err = m.system.change(ctx, r, true); err != nil {
@@ -233,9 +241,112 @@ func (m *Manager) Disable(ctx context.Context) (Record, error) {
 	return Record{}, m.clear()
 }
 
+// Restore syncs a previously enabled host route on launch. When the kernel
+// route is still present (normal app restart or self-update), it returns
+// immediately without prompting for elevation. When the OS rebooted or the
+// physical gateway changed while TUN bypass was left enabled, it re-applies
+// the saved route onto the current physical gateway.
+func (m *Manager) Restore(ctx context.Context) (Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.read()
+	if err != nil {
+		_ = m.clear()
+		return Record{}, nil
+	}
+	if r.Origin == "" {
+		return Record{}, nil
+	}
+	current, err := m.system.inspect(ctx, r)
+	if err != nil {
+		return Record{}, err
+	}
+	if current == matching {
+		return r, nil
+	}
+	if current == different {
+		return Record{}, m.clear()
+	}
+	g, err := m.system.gateway(ctx)
+	if err != nil {
+		// Keep the saved preference if offline right after boot.
+		return Record{}, err
+	}
+	next := Record{Origin: r.Origin, IP: r.IP, Via: g.Via, Index: g.Index, Name: g.Name}
+	if m.os == "windows" {
+		next.Name = ""
+	}
+	if !next.valid(m.os) {
+		return Record{}, errRoute
+	}
+	stateNext, err := m.system.inspect(ctx, next)
+	if err != nil {
+		return Record{}, err
+	}
+	if stateNext == matching {
+		_ = m.writeRecord(next, false)
+		return next, nil
+	}
+	if stateNext == different {
+		return Record{}, m.clear()
+	}
+	if err = m.writeRecord(next, false); err != nil {
+		return Record{}, err
+	}
+	if err = m.system.change(ctx, next, true); err != nil {
+		if ctx.Err() != nil {
+			return Record{}, err
+		}
+		return Record{}, errors.Join(err, m.clear())
+	}
+	after, err := m.system.inspect(ctx, next)
+	if err != nil {
+		return next, err
+	}
+	if after != matching {
+		return Record{}, errors.Join(errCheck, m.clear())
+	}
+	return next, nil
+}
+
 func isEthernet(name string) bool {
 	s, ok := strings.CutPrefix(name, "en")
 	return ok && len(s) > 0 && len(s) <= 5 && strings.Trim(s, "0123456789") == ""
+}
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// HasActiveTUN reports whether an active proxy TUN interface (such as Clash,
+// Mihomo, Surge or Sing-box utun/tun/wintun) currently carries an IPv4 address.
+// Tailscale/CGNAT mesh interfaces (100.64.0.0/10) and IPv6-only macOS system
+// utun devices are ignored.
+func HasActiveTUN() bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || !tunnel.MatchString(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip netip.Addr
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				ip = p.Addr()
+			} else if parsed, err := netip.ParseAddr(a.String()); err == nil {
+				ip = parsed
+			}
+			if !ip.Is4() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || cgnatPrefix.Contains(ip) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func New(dir string) *Manager {

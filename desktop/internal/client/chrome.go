@@ -10,29 +10,36 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Keep a titled NSWindow for native full screen and edge snapping. On the
-// other platforms MyGo handles the resize border of a frameless window.
+// Keep a titled NSWindow on macOS with native traffic lights in their standard
+// title-bar geometry (matching Iridium's lit window). On Windows and Linux,
+// MyGo handles the resize border of a frameless window.
 func bare(o mygo.WindowOptions) mygo.WindowOptions {
-	o.AutoHideMenuBar = true
 	if runtime.GOOS == "darwin" {
 		o.TitleBarStyle = mygo.TitleBarHidden
-		o.HideWindowButtons = true
+		o.HideWindowButtons = false
 	} else {
+		o.AutoHideMenuBar = true
 		o.Frameless = true
 	}
 	return o
 }
 
 type frameState struct {
-	Mac bool `json:"mac"`
-	Max bool `json:"max"`
+	Mac     bool    `json:"mac"`
+	Lights  bool    `json:"lights"`
+	Max     bool    `json:"max"`
+	Inset   float32 `json:"inset"`
+	Dark    bool    `json:"dark"`
+	NetMode string  `json:"netMode"`
 }
 
-func stateOf(w *mygo.Window) frameState {
+func (d *desktop) stateOf(w *mygo.Window) frameState {
+	dark := d.currentDark()
+	mode := d.netModeFor(d.current)
 	if runtime.GOOS == "darwin" {
-		return frameState{Mac: true, Max: w.IsFullScreen()}
+		return frameState{Mac: true, Lights: true, Max: w.IsFullScreen(), Inset: d.lastInset, Dark: dark, NetMode: mode}
 	}
-	return frameState{Max: w.IsMaximized()}
+	return frameState{Max: w.IsMaximized(), Dark: dark, NetMode: mode}
 }
 
 var frameChange = mygo.NewEvent[frameState]("window-frame")
@@ -40,23 +47,29 @@ var frameChange = mygo.NewEvent[frameState]("window-frame")
 //go:embed chrome.js
 var frameJS string
 
-func preload(w *mygo.Window, remote bool) string {
+func (d *desktop) preload(w *mygo.Window, remote bool) string {
 	var state frameState
 	if w != nil {
-		state = stateOf(w)
+		state = d.stateOf(w)
 	} else {
-		state.Mac = runtime.GOOS == "darwin"
+		state.Dark = d.currentDark()
+		state.NetMode = d.netModeFor(d.current)
+		if runtime.GOOS == "darwin" {
+			state.Mac = true
+			state.Lights = true
+		}
 	}
 	script := "installFrame(key => mygo.call('Launcher.WindowKey',key));"
 	if remote {
 		script = remoteScript
 	}
-	return fmt.Sprintf("((mac, max) => {\n%s\n%s\n})(%t, %t);", frameJS, script, state.Mac, state.Max)
+	return fmt.Sprintf("((mac, max, lights, inset, dark, netMode) => {\n%s\n%s\n})(%t, %t, %t, %g, %t, %q);",
+		frameJS, script, state.Mac, state.Max, state.Lights, state.Inset, state.Dark, state.NetMode)
 }
 
-func syncFrame(w *mygo.Window, p *mygo.Page) {
-	if p != nil && !w.IsDestroyed() {
-		_ = frameChange.EmitPage(p, stateOf(w))
+func (d *desktop) syncPageFrame(p *mygo.Page) {
+	if p != nil && d.win != nil && !d.win.IsDestroyed() {
+		_ = frameChange.EmitPage(p, d.stateOf(d.win))
 	}
 }
 
@@ -77,13 +90,14 @@ func followMax(w *mygo.Window, tell func()) {
 	w.OnLeaveFullScreen(changed)
 }
 
+// Only notify the visible WebView; waking a suspended hidden WebView on macOS
+// blocks the main thread on RunningBoardServices process assertions.
 func (d *desktop) syncFrame() {
-	if d.quitting {
+	if d.quitting || d.win == nil {
 		return
 	}
-	syncFrame(d.win, d.home.Page())
-	for _, v := range d.pages {
-		syncFrame(d.win, v.Page())
+	if d.shown != nil && !d.shown.IsDestroyed() {
+		d.syncPageFrame(d.shown.Page())
 	}
 	d.win.Invalidate()
 }
@@ -113,10 +127,7 @@ func (l *launcher) WindowKey(ctx context.Context, key string) {
 		if d.quitting {
 			return
 		}
-		switch {
-		case d.settingsPage(p):
-			windowKey(d.prefs, key)
-		case d.shown == d.home && p == d.home.Page():
+		if d.shown == d.home && d.home != nil && p == d.home.Page() {
 			windowKey(d.win, key)
 		}
 	})
@@ -131,9 +142,6 @@ type dragArea struct {
 // native hit regions over the measured gaps, with the OS still responsible
 // for the drag threshold, snapping, DPI changes and title bar double clicks.
 func (d *desktop) dragRegions(c *ui.Context) {
-	// A nested GTK WebView receives its own mouse events. A native hit
-	// strip returns the outer 5 DIPs to MyGo's resize handler (including
-	// its corner cursors), without moving or covering the page visually.
 	if runtime.GOOS == "linux" && !d.win.IsMaximized() && !d.win.IsFullScreen() {
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(5).Cursor(ui.CursorResizeNS).Hovered()
 		ui.Box(c).Absolute().Bottom(0).Left(0).Right(0).Height(5).Cursor(ui.CursorResizeNS).Hovered()
@@ -151,7 +159,9 @@ func (d *desktop) dragRegions(c *ui.Context) {
 	}
 	area := card.page.Drag
 	width, _ := c.Size()
-	width -= railWidth
+	if d.railShown() {
+		width -= railW() + 1
+	}
 	if area.Width <= 0 || width <= 0 || len(area.Rects) > 32 {
 		return
 	}

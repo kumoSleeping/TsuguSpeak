@@ -34,8 +34,6 @@ func (d *desktop) setupMenu() {
 		}
 		icon = trayTemplate
 	} else if runtime.GOOS != "windows" {
-		// On Windows let MyGo use the multi-size icon group from the EXE.
-		// SetIcon would resample one photo for both large and small icons.
 		if err := d.win.SetIcon(windowIcon); err != nil {
 			log.Printf("window icon: %v", err)
 		}
@@ -56,15 +54,14 @@ func (d *desktop) menus() {
 		if tray {
 			items = append(items, item("显示窗口", "", d.show))
 		}
-		items = append(items, item("服务器列表", "CmdOrCtrl+L", func() {
-			d.chooser("")
-			d.show()
+		items = append(items, item("添加服务器", "CmdOrCtrl+N", func() {
+			d.showHome("add")
 		}))
-		items = append(items, item("刷新页面", "", func() {
+		items = append(items, item("刷新页面", "CmdOrCtrl+R", func() {
 			if d.shown != nil && !d.shown.IsDestroyed() {
 				d.shown.Page().Reload()
 			}
-		}), item("桌面设置", "CmdOrCtrl+,", d.openSettings), d.networkMenu(), d.updateMenu())
+		}), item("本机设置", "CmdOrCtrl+,", d.toggleLocal), d.networkMenu(), d.updateMenu())
 		if !tray {
 			items = append(items, item("下一个服务器", "Ctrl+Tab", func() { d.step(1) }), item("上一个服务器", "Ctrl+Shift+Tab", func() { d.step(-1) }))
 		}
@@ -75,15 +72,18 @@ func (d *desktop) menus() {
 			items = append(items, mygo.Separator())
 		}
 		for index, origin := range servers {
-			title := origin
+			label := origin
+			if c := d.rail.cards[origin]; c != nil {
+				label = c.displayName(origin)
+			}
 			if d.pages[origin] != nil {
-				title = "●  " + title
+				label = "●  " + label
 			}
 			acc := ""
 			if !tray && index < 9 {
 				acc = fmt.Sprintf("CmdOrCtrl+%d", index+1)
 			}
-			items = append(items, item(title, acc, func() {
+			items = append(items, item(label, acc, func() {
 				d.open(origin)
 				d.show()
 			}))

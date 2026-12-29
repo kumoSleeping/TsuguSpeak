@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -74,5 +75,20 @@ func TestRecentServersSurviveRestart(t *testing.T) {
 	got, err := openBookmarks(dir)
 	if err != nil || !slices.Equal(got.list, []string{"https://a.test", "https://b.test"}) {
 		t.Fatal(got.list, err)
+	}
+}
+
+func TestLoginLink(t *testing.T) {
+	token := strings.Repeat("a", 43)
+	server, got := loginLink(" https://ts.example.com/#login=" + token + " ")
+	origin, err := address(server)
+	if err != nil || got != token || origin != "https://ts.example.com" || entry(origin, got) != origin+"/#login="+token {
+		t.Fatal(server, got, err)
+	}
+	for _, raw := range []string{"https://ts.example.com/#login=short", "https://ts.example.com/#claim=" + token} {
+		server, got = loginLink(raw)
+		if _, err = address(server); err == nil || got != "" {
+			t.Fatal("accepted", raw)
+		}
 	}
 }

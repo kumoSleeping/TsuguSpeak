@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,25 @@ import (
 )
 
 var errAddress = errors.New("地址无效")
+
+var loginToken = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+// A pasted login link is its server's address with a one-time token behind it.
+func loginLink(raw string) (server, token string) {
+	server, token, ok := strings.Cut(strings.TrimSpace(raw), "#login=")
+	if !ok || !loginToken.MatchString(token) {
+		return raw, ""
+	}
+	return server, token
+}
+
+// The token stays in the fragment, which no request carries; bookmarks keep the origin alone.
+func entry(origin, token string) string {
+	if token == "" {
+		return origin + "/"
+	}
+	return origin + "/#login=" + token
+}
 
 // A bookmark names the origin used by the web client for all of its API calls.
 func address(raw string) (string, error) {

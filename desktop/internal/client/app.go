@@ -34,21 +34,25 @@ var addServer = mygo.NewEvent[bool]("add-server")
 var mic = mygo.NewEvent[hotkey.Action]("mic")
 
 type status struct {
-	Shortcuts bindings
-	Network   networkState
-	Home      bool
-	Current   string
-	Servers   []string
-	Pending   string
-	Error     string
-	Toggle    string
-	Hold      string
+	Shortcuts   bindings
+	Network     networkState
+	View        string
+	Home        bool
+	Rail        bool
+	Current     string
+	Servers     []string
+	ServerItems []serverItem
+	Pending     string
+	Error       string
+	Toggle      string
+	Hold        string
 }
 
 type request struct {
-	origin string
-	cancel context.CancelFunc
-	view   *mygo.WebView
+	origin, login    string
+	cancel           context.CancelFunc
+	view             *mygo.WebView
+	checked, painted bool
 }
 
 // All desktop state belongs to the application thread.
@@ -58,10 +62,15 @@ type desktop struct {
 	recording            bool
 	network              network
 	update               updater
-	win, prefs           *mygo.Window
+	win                  *mygo.Window
 	rail                 serverRail
 	tray                 *mygo.Tray
 	home, shown, holding *mygo.WebView
+	homeView             string
+	homeReady            bool
+	homeDark             bool
+	homeDarkSet          bool
+	lastInset            float32
 	pages                map[string]*mygo.WebView
 	bookmarks            bookmarks
 	current              string
@@ -85,7 +94,7 @@ func Run(args []string, keys hotkey.Service) error {
 	if err != nil {
 		log.Printf("read bookmarks: %v", err)
 	}
-	d := &desktop{bookmarks: book, pages: make(map[string]*mygo.WebView)}
+	d := &desktop{bookmarks: book, homeView: "add", pages: make(map[string]*mygo.WebView)}
 	d.setupNetwork(dir)
 	d.initRail(dir)
 	front, err := fs.Sub(assets, "home")
@@ -115,7 +124,6 @@ func Run(args []string, keys hotkey.Service) error {
 			e.PreventDefault()
 			return
 		}
-		// Do not race exit cleanup against a pending DNS lookup or OS prompt.
 		if d.status.Network.Busy && !e.SessionEnding {
 			e.PreventDefault()
 			d.network.quitWhenIdle = true
@@ -135,7 +143,6 @@ func Run(args []string, keys hotkey.Service) error {
 		if d.update.ready != nil && !d.update.installing {
 			d.update.ready.Close()
 		}
-		d.clearOnQuit()
 		keys.Close()
 		if d.tray != nil {
 			d.tray.Destroy()
@@ -144,17 +151,11 @@ func Run(args []string, keys hotkey.Service) error {
 	app.WhenReady(func() {
 		d.start()
 		d.setupShortcuts(dir, keys)
-		connect := func() {
-			if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-				d.open(args[0])
-			} else if len(book.list) > 0 {
-				d.open(book.list[0])
-			}
-		}
-		if d.network.routes.Pending() {
-			d.route("", "", connect)
-		} else {
-			connect()
+		d.restoreRoute()
+		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+			d.open(args[0])
+		} else if len(book.list) > 0 {
+			d.open(book.list[0])
 		}
 	})
 	return app.Run()
@@ -162,7 +163,7 @@ func Run(args []string, keys hotkey.Service) error {
 
 func (d *desktop) start() {
 	d.win = mygo.NewWindow(bare(mygo.WindowOptions{
-		Title: name, Width: 1090, Height: 710, MinWidth: 465, MinHeight: 440,
+		Title: name, Width: 1120, Height: 720, MinWidth: 465, MinHeight: 440,
 		StateKey: "main", BackgroundColor: paper,
 		Content: ui.View(d.draw),
 	}))
@@ -173,7 +174,10 @@ func (d *desktop) start() {
 		e.PreventDefault()
 		d.win.Hide()
 	})
-	home, err := d.win.NewWebView(mygo.WebViewOptions{BackgroundColor: paper, Page: mygo.PageOptions{PreloadScript: preload(d.win, false)}})
+	home, err := d.win.NewWebView(mygo.WebViewOptions{
+		BackgroundColor: paper,
+		Page:            mygo.PageOptions{PreloadScript: d.preload(d.win, false)},
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -188,7 +192,15 @@ func (d *desktop) start() {
 	})
 	d.update.view = updateView{Version, "check", "检查更新", ""}
 	followMax(d.win, d.syncFrame)
-	p.OnDOMReady(func() { d.publish(); syncFrame(d.win, p) })
+	d.win.OnFocus(d.syncFrame)
+	d.syncWindowTheme()
+	p.OnDOMReady(func() {
+		d.homeReady = true
+		d.syncPreferenceTheme()
+		if d.shown == d.home {
+			d.emitHome()
+		}
+	})
 	if err = p.LoadURL("/"); err != nil {
 		log.Fatal(err)
 	}
@@ -203,40 +215,60 @@ func (d *desktop) show() {
 	}
 	d.win.Show()
 	d.win.Focus()
-	if d.shown != nil {
+	if d.shown != nil && d.pending == nil {
 		d.shown.Focus()
 	}
 }
 
 func (d *desktop) display(v *mygo.WebView) {
+	if d.shown == d.home && v != d.home {
+		d.recording = false
+	}
 	d.shown = v
-	syncFrame(d.win, v.Page())
-	if d.prefs != nil {
-		d.syncPreferenceTheme(d.currentTheme())
+	if v != nil && !v.IsDestroyed() {
+		d.syncPageFrame(v.Page())
+	}
+	if v == d.home && d.homeReady {
+		d.emitHome()
 	}
 	d.win.Invalidate()
 	d.title()
 	d.win.Update(func() {
-		if d.shown == v {
+		if d.shown == v && d.pending == nil && v != nil && !v.IsDestroyed() {
 			v.Focus()
 		}
 	})
 }
 
-func (d *desktop) publish() {
-	if d.home == nil || d.quitting {
+func (d *desktop) emitHome() {
+	if d.home == nil || !d.homeReady || d.quitting || d.shown != d.home {
 		return
 	}
-	d.status.Home = d.shown == d.home
+	d.status.View = d.homeView
+	d.status.Home = true
+	d.status.Rail = d.railShown()
 	d.status.Current = d.current
 	d.status.Servers = d.bookmarks.list
+	d.status.ServerItems = d.serverItems()
 	d.status.Pending = ""
 	if d.pending != nil {
 		d.status.Pending = d.pending.origin
 	}
-	_ = homeState.EmitPage(d.home.Page(), d.status)
-	if d.prefs != nil {
-		_ = homeState.EmitPage(d.prefs.Page(), d.status)
+	p := d.home.Page()
+	d.syncPageFrame(p)
+	_ = preferenceTheme.EmitPage(p, d.currentDark())
+	_ = homeState.EmitPage(p, d.status)
+	_ = updateState.EmitPage(p, d.update.view)
+}
+
+// publish updates desktop state and only emits IPC to d.home while d.home is
+// visible, avoiding synchronous main-thread wakeups of a suspended WebView.
+func (d *desktop) publish() {
+	if d.home == nil || d.quitting {
+		return
+	}
+	if d.shown == d.home && d.pending == nil {
+		d.emitHome()
 	}
 	d.win.Invalidate()
 }
@@ -247,6 +279,7 @@ func (d *desktop) cancel() {
 		r.cancel()
 		if r.view != nil {
 			r.view.Destroy()
+			r.view = nil
 		}
 	}
 }
@@ -254,34 +287,34 @@ func (d *desktop) cancel() {
 func (d *desktop) chooser(msg string) {
 	d.cancel()
 	d.status.Error = msg
+	d.homeView = "add"
 	d.display(d.home)
 	d.publish()
 }
 
 func (d *desktop) open(raw string) {
-	if d.status.Network.Busy {
-		return
-	}
 	d.cancel()
+	raw, token := loginLink(raw)
 	origin, err := address(raw)
 	if err != nil {
 		d.chooser(err.Error())
 		return
 	}
-	if pinned := d.status.Network.RouteOrigin; pinned != "" && pinned != origin {
-		d.route("", "", func() { d.open(origin) })
-		return
-	}
 	if view := d.pages[origin]; view != nil {
 		d.selectPage(origin, view)
+		if token != "" {
+			if err := view.Page().LoadURL(entry(origin, token)); err != nil {
+				d.chooser("无法打开服务器地址")
+			}
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
-	r := &request{origin: origin, cancel: cancel}
+	r := &request{origin: origin, login: token, cancel: cancel}
 	d.pending = r
 	d.status.Error = ""
-	d.display(d.home)
-	d.publish()
+	d.win.Invalidate()
+	d.title()
 	context.AfterFunc(ctx, func() {
 		if ctx.Err() == context.DeadlineExceeded {
 			mygo.RunOnMain(func() {
@@ -291,6 +324,7 @@ func (d *desktop) open(raw string) {
 			})
 		}
 	})
+	d.load(ctx, r)
 	direct := d.status.Network.Direct
 	go func() {
 		err := check(ctx, origin, direct)
@@ -302,9 +336,21 @@ func (d *desktop) open(raw string) {
 				d.chooser(err.Error())
 				return
 			}
-			d.load(ctx, r)
+			r.checked = true
+			d.finishOpen(r)
 		})
 	}()
+}
+
+func (d *desktop) finishOpen(r *request) {
+	if d.pending != r || !r.checked || !r.painted || r.view == nil {
+		return
+	}
+	v := r.view
+	r.view = nil
+	d.pending = nil
+	r.cancel()
+	d.selectPage(r.origin, v)
 }
 
 func (d *desktop) selectPage(origin string, v *mygo.WebView) {
@@ -321,6 +367,7 @@ func (d *desktop) selectPage(origin string, v *mygo.WebView) {
 	d.current = origin
 	d.rail.reveal = origin
 	d.pages[origin] = v
+	d.syncPreferenceTheme()
 	if first {
 		d.watch(origin, v)
 	}
@@ -342,8 +389,6 @@ func (d *desktop) retireIdle(origin string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		// The footer action changes in settings. A call owned by a
-		// different tab shows the handoff action instead of Leave.
 		idle, err := v.Page().EvalContext(ctx, `
 			!!document.querySelector("#me > [data-do=audio], #me > #self[data-do=set], #welcome:not([hidden]) #session:not([hidden])")
 			&& !document.querySelector("#me [data-do=leave], #me [data-do=take]")`)
@@ -371,10 +416,8 @@ func (d *desktop) remember(origin string, keep bool) {
 }
 
 func (d *desktop) shortcut(action hotkey.Action) {
-	if d.recording && d.prefs != nil && action != hotkey.Up {
-		// A previously registered combination goes to MyGo before the
-		// focused input. Echo it to the picker instead of opening the mic.
-		_ = recorded.EmitPage(d.prefs.Page(), d.status.Shortcuts.key(action))
+	if d.recording && d.shown == d.home && d.homeView == "local" && action != hotkey.Up {
+		_ = recorded.EmitPage(d.home.Page(), d.status.Shortcuts.key(action))
 		return
 	}
 	v := d.pages[d.rail.target(d.current)]
@@ -391,18 +434,22 @@ func (d *desktop) shortcut(action hotkey.Action) {
 
 type launcher struct{ d *desktop }
 
-// Each packaged page exposes only the actions of that screen.
 func (l *launcher) Action(ctx context.Context, action, raw string) error {
 	d := l.d
 	var err error
 	mygo.RunOnMain(func() {
 		page := mygo.CallerPage(ctx)
-		picker := action == "open" || action == "cancel" || action == "forget" || action == "step"
-		if d.quitting || (picker && (d.home == nil || page != d.home.Page())) || (!picker && !d.settingsPage(page)) {
+		if d.quitting || d.home == nil || page != d.home.Page() {
 			err = errors.New("invalid launcher")
 			return
 		}
 		switch action {
+		case "view":
+			if raw == "local" || raw == "add" {
+				d.showHome(raw)
+			}
+		case "back", "close-settings":
+			d.returnToServer()
 		case "step":
 			if d.shown == d.home {
 				if raw == "prev" {
@@ -411,8 +458,6 @@ func (l *launcher) Action(ctx context.Context, action, raw string) error {
 					d.step(1)
 				}
 			}
-		case "close-settings":
-			d.prefs.Close()
 		case "update":
 			d.runUpdate(raw)
 		case "record":

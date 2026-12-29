@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/transfer"
 
 	"tsuguspeak/desktop/internal/direct"
@@ -26,6 +28,7 @@ type networkState struct {
 	Process     string
 	RouteIP     string
 	RouteOrigin string
+	RouteDevice string
 	Busy        bool
 	Problem     string
 }
@@ -48,6 +51,39 @@ func (d *desktop) setupNetwork(dir string) {
 	webProxy(n.Direct, true)
 }
 
+// restoreRoute syncs the UI state with an already-active host route on launch
+// (zero elevation prompt when the kernel route is still present, or re-applies
+// it if the OS rebooted while TUN bypass was left enabled).
+func (d *desktop) restoreRoute() {
+	if !d.network.routes.Pending() {
+		return
+	}
+	n := &d.status.Network
+	n.Busy = true
+	d.publish()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		r, err := d.network.routes.Restore(ctx)
+		mygo.RunOnMain(func() {
+			if d.quitting {
+				return
+			}
+			n.Busy = false
+			n.RouteOrigin, n.RouteIP, n.RouteDevice = r.Origin, "", r.Name
+			if r.IP.IsValid() {
+				n.RouteIP = r.IP.String()
+			}
+			if err != nil {
+				n.Problem = err.Error()
+			}
+			d.menus()
+			d.syncFrame()
+			d.publish()
+		})
+	}()
+}
+
 func (d *desktop) setDirect(value bool) {
 	n := &d.status.Network
 	if n.Direct == value {
@@ -64,7 +100,42 @@ func (d *desktop) setDirect(value bool) {
 	n.Policy = webProxy(value, false)
 	n.Problem = ""
 	d.menus()
+	d.syncFrame()
 	d.publish()
+}
+
+// netModeFor reports the active local proxy / TUN / TUN-bypass state for origin.
+// When neither a proxy nor a TUN tunnel is active, it returns "" so nothing is shown.
+func (d *desktop) netModeFor(origin string) string {
+	if origin == "" {
+		return ""
+	}
+	tunOn := direct.HasActiveTUN()
+	bypassOn := d.status.Network.RouteIP != "" && d.status.Network.RouteOrigin == origin
+	sysProxy := false
+	if u, err := url.Parse(origin); err == nil && u.Host != "" {
+		if tr := netproxy.Transport(); tr != nil && tr.Proxy != nil {
+			p, err := tr.Proxy(&http.Request{URL: u})
+			sysProxy = err == nil && p != nil
+		}
+	}
+	// On macOS, WKWebView always follows the system HTTP/HTTPS/SOCKS proxy while
+	// WebRTC UDP follows the kernel routing table (TUN or our /32 bypass route).
+	proxyUsed := sysProxy && (runtime.GOOS == "darwin" || !d.status.Network.Direct)
+	proxyBypassed := sysProxy && runtime.GOOS != "darwin" && d.status.Network.Direct
+
+	switch {
+	case tunOn && bypassOn:
+		return "已绕过 TUN"
+	case tunOn:
+		return "TUN 模式"
+	case proxyUsed:
+		return "系统代理"
+	case proxyBypassed:
+		return "已绕过代理"
+	default:
+		return ""
+	}
 }
 
 func (d *desktop) networkMenu() *mygo.MenuItem {
@@ -142,8 +213,8 @@ func (l *launcher) Copy(ctx context.Context, text string) error {
 	return mygo.Clipboard.Write(transfer.TextData(text))
 }
 
-// An empty origin requests cleanup. The native operation runs off the UI
-// thread. A new server can only take over after the old route is gone.
+// An empty origin requests cleanup. If switching TUN bypass directly from one
+// server to another, remove the previous host route first.
 func (d *desktop) route(origin, ip string, then func()) {
 	n := &d.status.Network
 	if n.Busy || d.update.installing {
@@ -152,6 +223,7 @@ func (d *desktop) route(origin, ip string, then func()) {
 	n.Busy = true
 	n.Problem = ""
 	d.publish()
+	replacing := origin != "" && d.network.routes.Pending()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
@@ -160,6 +232,11 @@ func (d *desktop) route(origin, ip string, then func()) {
 		if origin == "" {
 			r, err = d.network.routes.Disable(ctx)
 		} else {
+			if replacing {
+				if r, err = d.network.routes.Disable(ctx); err != nil {
+					goto done
+				}
+			}
 			var target direct.Target
 			target, err = resolve(ctx, origin)
 			if err == nil {
@@ -167,6 +244,7 @@ func (d *desktop) route(origin, ip string, then func()) {
 				r, err = d.network.routes.Enable(ctx, origin, target, addr)
 			}
 		}
+	done:
 		mygo.RunOnMain(func() {
 			if d.quitting {
 				return
@@ -177,7 +255,7 @@ func (d *desktop) route(origin, ip string, then func()) {
 				mygo.App.Quit()
 				return
 			}
-			n.RouteOrigin, n.RouteIP = r.Origin, ""
+			n.RouteOrigin, n.RouteIP, n.RouteDevice = r.Origin, "", r.Name
 			if r.IP.IsValid() {
 				n.RouteIP = r.IP.String()
 			}
@@ -187,23 +265,14 @@ func (d *desktop) route(origin, ip string, then func()) {
 				d.publish()
 				return
 			}
+			d.menus()
+			d.syncFrame()
 			d.publish()
 			if then != nil {
 				then()
 			}
 		})
 	}()
-}
-
-func (d *desktop) clearOnQuit() {
-	if !d.network.routes.Pending() && !d.status.Network.Busy {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	if _, err := d.network.routes.Disable(ctx); err != nil {
-		log.Printf("route cleanup pending: %v", err)
-	}
 }
 
 func (l *launcher) Route(ctx context.Context, raw, ip string) error {

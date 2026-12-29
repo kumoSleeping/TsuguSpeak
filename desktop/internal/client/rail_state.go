@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -37,6 +38,7 @@ type serverRail struct {
 type serverCard struct {
 	label             string
 	face              ui.ImageSource
+	faceURL           string
 	page              pageState
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -48,12 +50,23 @@ type savedCard struct {
 	Name   string `json:"name,omitempty"`
 }
 
+type serverItem struct {
+	Origin string `json:"origin"`
+	Name   string `json:"name"`
+	Host   string `json:"host"`
+	Face   string `json:"face,omitempty"`
+	Call   string `json:"call,omitempty"`
+}
+
 func (s *serverCard) displayName(origin string) string {
-	if s.label != "" {
+	if s != nil && s.label != "" {
 		return s.label
 	}
 	u, _ := url.Parse(origin)
-	return u.Host
+	if u != nil && u.Host != "" {
+		return u.Host
+	}
+	return origin
 }
 
 func (r *serverRail) iconFile(origin string) string {
@@ -83,33 +96,18 @@ func (d *desktop) initRail(dir string) {
 	}
 }
 
+// Static soft-pastel rail: no background 1-second timer waking the UI thread.
 func (d *desktop) startRail() {
 	r := &d.rail
 	r.dark = mygo.Theme.IsDark()
 	mygo.Theme.OnUpdated(func() {
 		r.dark = mygo.Theme.IsDark()
-		d.syncPreferenceTheme(d.currentTheme())
+		d.syncPreferenceTheme()
 		d.win.Invalidate()
 	})
 	for _, origin := range r.order {
 		d.fetchFace(origin, r.cards[origin])
 	}
-	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-r.quit:
-				return
-			case <-t.C:
-				mygo.RunOnMain(func() {
-					if !d.quitting && d.win.IsVisible() && !d.win.IsMinimized() {
-						d.win.Invalidate()
-					}
-				})
-			}
-		}
-	}()
 }
 
 func (d *desktop) closeRail() {
@@ -129,6 +127,31 @@ func (d *desktop) saveRail() {
 	}
 }
 
+func (d *desktop) serverItems() []serverItem {
+	items := make([]serverItem, 0, len(d.rail.order))
+	for _, origin := range d.rail.order {
+		c := d.rail.cards[origin]
+		u, _ := url.Parse(origin)
+		host := origin
+		if u != nil && u.Host != "" {
+			host = u.Host
+		}
+		var face, call string
+		if c != nil {
+			face = c.faceURL
+			call = c.page.Call
+		}
+		items = append(items, serverItem{
+			Origin: origin,
+			Name:   c.displayName(origin),
+			Host:   host,
+			Face:   face,
+			Call:   call,
+		})
+	}
+	return items
+}
+
 func (d *desktop) reorder(from, to string) {
 	list := d.rail.order
 	i, j := slices.Index(list, from), slices.Index(list, to)
@@ -138,7 +161,7 @@ func (d *desktop) reorder(from, to string) {
 	d.rail.order = slices.Insert(slices.Delete(list, i, i+1), j, from)
 	d.saveRail()
 	d.menus()
-	d.win.Invalidate()
+	d.publish()
 }
 
 func (d *desktop) removeServer(origin string) {
@@ -167,7 +190,7 @@ func (d *desktop) removeServer(origin string) {
 		d.current = ""
 	}
 	if v != nil && d.shown == v {
-		d.display(d.home)
+		d.showHome("add")
 	}
 	if v != nil {
 		v.Destroy()
@@ -204,6 +227,9 @@ const faceLimit = 2 << 20
 // The public face endpoint returns image bytes. The server name comes from
 // the authenticated web header, never from the image URL or a redirect.
 func (d *desktop) fetchFace(origin string, c *serverCard) {
+	if c == nil {
+		return
+	}
 	if c.fetching {
 		c.refresh = true
 		return
@@ -212,10 +238,11 @@ func (d *desktop) fetchFace(origin string, c *serverCard) {
 	direct, load := d.status.Network.Direct, c.face == nil
 	file := d.rail.iconFile(origin)
 	go func() {
-		apply := func(b []byte, save bool) {
+		apply := func(b []byte, mime string, save bool) {
 			var img ui.ImageSource
+			var dataURL string
 			if len(b) > 0 {
-				cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+				cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
 				if err != nil || cfg.Width > 4096 || cfg.Height > 4096 {
 					return
 				}
@@ -224,12 +251,19 @@ func (d *desktop) fetchFace(origin string, c *serverCard) {
 					return
 				}
 				img = decoded
+				if len(b) <= 256<<10 {
+					if mime == "" {
+						mime = "image/" + format
+					}
+					dataURL = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(b)
+				}
 			}
 			mygo.RunOnMain(func() {
 				if d.quitting || d.rail.cards[origin] != c {
 					return
 				}
 				c.face = img
+				c.faceURL = dataURL
 				if save {
 					if img == nil {
 						_ = os.Remove(file)
@@ -237,7 +271,7 @@ func (d *desktop) fetchFace(origin string, c *serverCard) {
 						_ = os.WriteFile(file, b, 0600)
 					}
 				}
-				d.win.Invalidate()
+				d.publish()
 			})
 		}
 		defer mygo.RunOnMain(func() {
@@ -255,7 +289,7 @@ func (d *desktop) fetchFace(origin string, c *serverCard) {
 		}
 		if load {
 			if b, err := os.ReadFile(file); err == nil && len(b) <= faceLimit {
-				apply(b, false)
+				apply(b, "", false)
 			}
 		}
 		client := http.Client{Transport: transportFor(direct), Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -263,17 +297,25 @@ func (d *desktop) fetchFace(origin string, c *serverCard) {
 		if err != nil {
 			return
 		}
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			resp, err = client.Get(origin + "/tsuguspeak-144.png")
+			if err != nil {
+				return
+			}
+		}
 		defer resp.Body.Close()
 		if resp.StatusCode == http.StatusNotFound {
-			apply(nil, true)
+			apply(nil, "", true)
 			return
 		}
-		if resp.StatusCode != http.StatusOK || resp.ContentLength > faceLimit || !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/") {
+		ct := resp.Header.Get("Content-Type")
+		if resp.StatusCode != http.StatusOK || resp.ContentLength > faceLimit || !strings.HasPrefix(ct, "image/") {
 			return
 		}
 		b, err := io.ReadAll(io.LimitReader(resp.Body, faceLimit+1))
 		if err == nil && len(b) > 0 && len(b) <= faceLimit {
-			apply(b, true)
+			apply(b, strings.TrimSpace(strings.Split(ct, ";")[0]), true)
 		}
 	}()
 }

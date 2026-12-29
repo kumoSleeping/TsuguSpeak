@@ -1,82 +1,124 @@
 package client
 
 import (
-	"log"
-	"strings"
+	"context"
+	"fmt"
+	"time"
 
 	"github.com/egoist/mygo"
 )
 
-// Only the packaged child window owns settings. Opening or closing it never
-// changes the server selected in the main window or its WebView hierarchy.
-func (d *desktop) openSettings() {
-	if d.quitting {
+// Single-window inline views (matching Iridium's mainWin home pane): there is
+// no separate floating settings window any more.
+var preferenceTheme = mygo.NewEvent[bool]("appearance")
+
+func (d *desktop) showHome(view string) {
+	if d.quitting || d.home == nil {
 		return
 	}
-	if w := d.prefs; w != nil {
-		if w.IsMinimized() {
-			w.Restore()
-		}
-		w.Show()
-		w.Focus()
-		return
+	d.cancel()
+	if view != "local" {
+		view = "add"
+		d.recording = false
+	} else {
+		d.status.Error = ""
 	}
+	d.homeView = view
+	d.syncWindowTheme()
 	d.show()
-	w := mygo.NewWindow(bare(mygo.WindowOptions{
-		Title: "桌面设置", Parent: d.win, Width: 380, Height: 454, MinWidth: 344, MinHeight: 320,
-		UseContentSize: true, Hidden: true, BackgroundColor: paper, SkipTaskbar: true,
-		Page: mygo.PageOptions{PreloadScript: preload(nil, false)},
-	}))
-	d.prefs = w
-	p := w.Page()
-	followMax(w, func() { syncFrame(w, p) })
-	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
-	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
-		if !strings.HasPrefix(e.URL, "mygo://localhost/") {
-			e.PreventDefault()
-		}
-	})
-	w.OnClosed(func() {
-		if d.prefs == w {
-			d.prefs = nil
-			d.recording = false
-			if !d.quitting {
-				d.win.Invalidate()
-			}
-		}
-	})
-	p.OnDOMReady(func() {
-		if d.prefs != w || d.quitting {
-			return
-		}
-		syncFrame(w, p)
-		d.publish()
-		d.syncPreferenceTheme(d.currentTheme())
-		_ = updateState.EmitPage(p, d.update.view)
-		w.Show()
-		w.Focus()
-		d.win.Invalidate()
-	})
-	if err := p.LoadURL("/settings.html"); err != nil {
-		log.Printf("open settings: %v", err)
-		w.Destroy()
+	dark := d.currentDark()
+	if d.shown != d.home && d.homeReady && (!d.homeDarkSet || d.homeDark != dark) {
+		d.homeDark = dark
+		d.homeDarkSet = true
+		p := d.home.Page()
+		_ = preferenceTheme.EmitPage(p, dark)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+			defer cancel()
+			_, _ = p.EvalContext(ctx, fmt.Sprintf(`(() => {
+				const dark = %t;
+				document.documentElement.dataset.dark = String(dark);
+				const meta = document.querySelector('meta[name="color-scheme"]');
+				if (meta) meta.content = dark ? "dark" : "light";
+				return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+			})()`, dark))
+			mygo.RunOnMain(func() {
+				if !d.quitting && d.home != nil {
+					d.display(d.home)
+					d.publish()
+				}
+			})
+		}()
+		return
 	}
+	d.display(d.home)
+	d.publish()
+}
+
+func (d *desktop) openSettings() {
+	d.showHome("local")
+}
+
+func (d *desktop) toggleLocal() {
+	if d.shown == d.home && d.homeView == "local" && d.pending == nil && d.returnToServer() {
+		return
+	}
+	d.showHome("local")
+}
+
+func (d *desktop) returnToServer() bool {
+	if d.current != "" {
+		if v := d.pages[d.current]; v != nil && !v.IsDestroyed() {
+			d.recording = false
+			d.display(v)
+			return true
+		}
+	}
+	if d.homeView == "local" && len(d.rail.order) == 0 {
+		d.showHome("add")
+		return true
+	}
+	return false
 }
 
 func (d *desktop) settingsPage(page *mygo.Page) bool {
-	return !d.quitting && d.prefs != nil && d.prefs.Page() == page
+	return !d.quitting && d.home != nil && d.home.Page() == page
 }
 
-var preferenceTheme = mygo.NewEvent[bool]("appearance")
-
-func (d *desktop) currentTheme() string {
-	if card := d.rail.cards[d.current]; card != nil && d.shown != d.home {
-		return card.page.Theme
+func (d *desktop) currentDark() bool {
+	if card := d.rail.cards[d.current]; card != nil && card.page.Theme != "" {
+		return card.page.Theme == "dark"
 	}
-	return ""
+	return d.rail.dark
 }
-func (d *desktop) syncPreferenceTheme(theme string) {
-	if d.prefs != nil {
-		_ = preferenceTheme.EmitPage(d.prefs.Page(), theme == "dark" || theme == "" && d.rail.dark)
+
+func (d *desktop) syncWindowTheme() {
+	if d.win == nil || d.quitting {
+		return
+	}
+	dark := d.currentDark()
+	bg := "#fdfdfd"
+	theme := mygo.ThemeLight
+	if dark {
+		bg = "#121212"
+		theme = mygo.ThemeDark
+	}
+	_ = d.win.SetBackgroundColor(bg)
+	d.win.SetWindowButtonsTheme(theme)
+	if d.home != nil && !d.home.IsDestroyed() {
+		_ = d.home.SetBackgroundColor(bg)
+	}
+}
+
+func (d *desktop) syncPreferenceTheme() {
+	if d.quitting {
+		return
+	}
+	d.syncWindowTheme()
+	dark := d.currentDark()
+	if d.home != nil && d.homeReady && (!d.homeDarkSet || d.homeDark != dark) {
+		d.homeDark = dark
+		d.homeDarkSet = true
+		_ = preferenceTheme.EmitPage(d.home.Page(), dark)
 	}
 }
