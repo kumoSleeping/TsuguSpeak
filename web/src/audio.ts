@@ -43,6 +43,8 @@ function micError(error: unknown) {
   if (!isSecureContext) return "使用麦克风需要 HTTPS";
   if (error instanceof DOMException) {
     switch (error.name) {
+      case "TimeoutError":
+        return "开麦超时，请重试";
       case "NotAllowedError":
       case "SecurityError":
         return "麦克风权限未允许";
@@ -313,10 +315,6 @@ export class AudioEngine {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  promptMic() {
-    this.warn("麦克风已关闭，点击麦克风重新开麦");
   }
 
   requestMic(automatic = false): MicRequest {
@@ -805,8 +803,9 @@ export class AudioEngine {
         return void this.replaceMic();
       }
       this.failed();
-      if (automatic || (err instanceof DOMException && err.name === "TimeoutError")) this.promptMic();
-      else this.warn(micError(err));
+      // Automatic restore can time out waiting for a gesture. The mic key already offers to retry.
+      if (automatic && err instanceof DOMException && err.name === "TimeoutError") return;
+      this.warn(micError(err));
     } finally {
       this.finishMic(capture);
     }

@@ -1,7 +1,7 @@
 import { membersPage } from "./members";
 import { metrics } from "./network";
 import { icon, type Icon } from "./icon";
-import { $, app, brand, esc, faceKey, patch, segments, toggle } from "./ui";
+import { $, app, brand, callStatus, esc, faceKey, patch, segments, toggle } from "./ui";
 import type { Model } from "./model";
 
 // Each page's own quiet colour, as in Ir's settings list.
@@ -117,6 +117,6 @@ export function settings(m: Model) {
   delete $("#room").dataset.pane;
   $("#room").innerHTML =
     `<div class="bar"><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
-    <span class="chi" style="color:${color}">${icon(i, 18)}</span><div class="crumb"><span>设置</span><i>/</i>${name}${tag(m.page)}</div></div>
+    <span class="chi" style="color:${color}">${icon(i, 18)}</span><div class="crumb"><span>设置</span><i>/</i>${name}${tag(m.page)}</div>${callStatus}</div>
     <div class="pg nobar"><div>${body}</div></div>`;
 }

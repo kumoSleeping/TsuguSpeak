@@ -513,6 +513,11 @@ svg.i {
 #me .xs {
   color: var(--ink-3);
 }
+/* A takeover replaces three keys with two gaps. Keep the profile and settings in place. */
+#me .call-action {
+  width: 100px;
+  flex: none;
+}
 #gear {
   position: relative;
 }
@@ -550,6 +555,28 @@ svg.i {
 .bar b {
   font-size: 15px;
   font-weight: 600;
+}
+#call-status {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.call-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--fill);
+}
+.call-action:hover {
+  background: var(--picked);
+  box-shadow: var(--picked-shadow);
 }
 .facts {
   display: flex;
@@ -932,6 +959,7 @@ button.quote:hover {
   margin: 0;
 }
 .compose {
+  anchor-name: --composer;
   flex: none;
   padding-bottom: 18px;
 }
@@ -1100,13 +1128,16 @@ button.quote:hover {
 .talk {
   --lv: 0;
   position: relative;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   flex: none;
   align-self: flex-end;
-  width: 48px;
+  width: 84px;
   height: 48px;
-  border-radius: 50%;
+  border-radius: 24px;
+  font-weight: 500;
   background: var(--picked);
   box-shadow: var(--shadow-rest);
   color: var(--ink);
@@ -1122,25 +1153,22 @@ button.quote:hover {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 50%;
-  box-shadow: 0 0 0 calc(1.5px + var(--lv) * 4px) var(--run);
+  border-radius: inherit;
+  box-shadow: 0 0 0 calc(1px + var(--lv) * 2px) var(--run);
   opacity: 0;
   transition: opacity 160ms;
 }
-.talk.on::after {
+.talk.on:enabled:not(.mute)::after {
   opacity: 1;
 }
-.talk.mute {
-  background: var(--err);
-  color: #fff;
+.talk:enabled:hover {
+  background: var(--fill);
 }
-.talk.temp {
-  background: var(--run);
-  color: #fff;
+.talk.mute .i {
+  color: var(--err);
 }
-.talk.temp::after {
-  inset: -2px;
-  opacity: 0.45;
+.talk.temp .i {
+  color: var(--run);
 }
 
 /* What floats: Ir's solid surface, unfolding out of what opened it. A transition, so one shut as
@@ -2224,6 +2252,9 @@ button.quote:hover {
     background: var(--float);
     box-shadow: var(--shadow-float);
   }
+  #me .call-action {
+    width: 124px;
+  }
   #me .face {
     width: 30px;
     height: 30px;
@@ -2238,6 +2269,13 @@ button.quote:hover {
   }
   .bar .chi {
     display: none;
+  }
+  #call-status {
+    margin-left: 6px;
+  }
+  .call-action {
+    height: 36px;
+    padding: 0 8px;
   }
   .back {
     display: grid;
@@ -2310,8 +2348,9 @@ button.quote:hover {
     border-radius: 26px;
   }
   .talk {
-    width: 52px;
+    width: 78px;
     height: 52px;
+    border-radius: 26px;
   }
   .row {
     gap: 8px;
@@ -2427,18 +2466,6 @@ button.quote:hover {
   overflow-wrap: anywhere;
 }
 
-#notice,
-#call-status {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: calc(100% - 24px);
-  border-radius: 13px;
-  background: var(--float);
-  box-shadow: var(--shadow-float);
-  font-size: 13px;
-}
 #tip {
   position: fixed;
   z-index: 95;
@@ -2462,32 +2489,25 @@ button.quote:hover {
   position: fixed;
   z-index: 100;
   top: max(56px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
   min-height: 40px;
   padding: 9.5px 16px;
   border-radius: 20px;
-  font-size: 14px;
+  background: var(--float);
+  box-shadow: var(--shadow-float);
   pointer-events: none;
 }
-#call-status {
-  z-index: 5;
-  top: 56px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 36px;
-  padding: 4px 14px;
-  color: var(--ink-2);
+/* Keep occasional errors clear of the tracks, even when the composer grows. */
+#app:has(.compose) ~ #notice {
+  top: auto;
+  bottom: calc(76px + var(--dock-b));
+  position-anchor: --composer;
+  bottom: calc(anchor(top, 68px) + 10px);
 }
-#call-status button {
-  height: 28px;
-  margin-right: -9px;
-  padding: 0 10px;
-  border-radius: 9px;
-  background: var(--picked);
-  box-shadow: var(--picked-shadow);
-  color: var(--ink);
-  font-weight: 500;
-}
+
 #room button:disabled:not(.send, .solid, .fold-h, .sw, .act, .choose) {
   opacity: 0.4;
 }
@@ -2600,6 +2620,10 @@ button.quote:hover {
 }
 .bar .update-key {
   margin-left: auto;
+  width: auto;
+}
+.bar .facts:not([hidden]) ~ .update-key {
+  margin-left: 0;
 }
 
 /* What is counted keeps its room: a number changing moves nothing. */
@@ -2624,7 +2648,7 @@ button.quote:hover {
 
 @media (min-width: 520px) and (max-width: 860px) and (aspect-ratio>4/5), (min-width: 768px) and (max-width: 860px) {
   #app {
-    grid-template-columns: 288px minmax(0, 1fr);
+    grid-template-columns: clamp(256px, 100vw - 300px, 288px) minmax(0, 1fr);
   }
   .bar .facts span:first-child {
     display: none;
@@ -2694,6 +2718,35 @@ button.quote:hover {
   }
   #me .self {
     height: 44px;
+  }
+}
+@media (min-width: 520px) and (max-width: 640px) and (aspect-ratio>4/5) {
+  .col {
+    padding-inline: 14px;
+  }
+  .talk {
+    width: 72px;
+    gap: 4px;
+  }
+}
+@media (max-width: 360px), (min-width: 520px) and (max-width: 680px) and (aspect-ratio>4/5) {
+  #call-status .i,
+  .bar .facts span:not(:last-child),
+  .bar .chi {
+    display: none;
+  }
+  .bar .facts {
+    padding: 0 4px;
+  }
+  .bar .facts span:last-child {
+    width: 5ch;
+  }
+  .bar {
+    gap: 2px;
+    padding-inline: 6px;
+  }
+  #call-status {
+    margin-left: 5px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

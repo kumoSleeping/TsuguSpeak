@@ -2,7 +2,7 @@ import { can, records, type Channel, type Member } from "./api";
 import { conversation } from "./chat";
 import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
-import { $, all, app, brand, draw as html, esc, face, line, phone, toggle } from "./ui";
+import { $, all, app, brand, callStatus, draw as html, esc, face, line, phone, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { networkDetails, settings } from "./settings";
 import { Tracks } from "./tracks";
@@ -17,6 +17,11 @@ const avatar = (p: Member, mark = false) => {
 };
 const key = (action: string, text: string, i: Icon, off = false) =>
   `<button class="key" data-do="${action}" aria-label="${text}" aria-pressed="${off}" title="${text}">${icon(i, 17)}</button>`;
+
+const callAction = (action: string, i: Icon, label: string, hint: string) =>
+  `<button class="call-action" data-do="${action}" title="${hint}" aria-label="${label}，${hint}">${icon(i, 14)}${label}</button>`;
+
+const takeCall = callAction("take", "log-in", "接管通话", "通话在其他标签页");
 
 export class View {
   tracks: Tracks;
@@ -112,25 +117,22 @@ export class View {
     return `<div class="heard num"><b>最近 60 秒</b><b>丢包</b><b>抖动</b><b>补偿</b>${rows.join("")}</div>`;
   }
 
-  private media() {
+  private callHint() {
     const m = this.m;
-    const passive = m.media === "other";
-    const bar = $("#room .bar");
-    if (!bar) return;
-    // It floats under the bar: coming and going, it moves nothing.
-    if (!$("#call-status")) bar.insertAdjacentHTML("afterend", '<div id="call-status" role="status"></div>');
+    if (!m.room) return "";
+    if (m.media === "other") return takeCall;
+    if (m.media === "failed") return callAction("reconnect", "rotate-ccw", "重连", "语音已断开");
+    if (m.media === "recovering") return "重连中";
+    return m.blocked && m.me.snd ? callAction("resume", "play", "播放声音", "浏览器已暂停播放") : "";
+  }
+
+  private media() {
     const status = $("#call-status");
-    const alert = passive
-      ? ["通话在其他标签页", "take", "移到这里"]
-      : m.media === "failed"
-        ? ["语音已断开", "reconnect", "重连"]
-        : m.blocked
-          ? ["浏览器未允许播放声音", "resume", "播放"]
-          : m.media === "recovering"
-            ? ["重连中"]
-            : undefined;
-    status.hidden = !m.room || !alert;
-    if (alert) html(status, `<span>${alert[0]}</span>` + (alert[1] ? `<button data-do="${alert[1]}">${alert[2]}</button>` : ""));
+    if (!status) return;
+    const content = this.callHint();
+    status.hidden = !content;
+    html(status, content);
+    const passive = this.m.media === "other";
     for (const b of all<HTMLButtonElement>(".talk,[data-do=mic],[data-do=snd],[data-do=leave]")) b.disabled = passive;
   }
 
@@ -177,8 +179,8 @@ export class View {
       ${avatar(p)}<span class="t"><span class="cut">${esc(p.name)}</span>${m.room ? `<span class="xs cut">${esc(m.room.name)}</span>` : ""}</span></button>` +
         (m.room
           ? m.media === "other"
-            ? key("take", "移到这里", "log-in")
-            : key("mic", p.mic ? "静音" : "取消静音", p.mic ? "mic" : "mic-off", !p.mic) +
+            ? takeCall
+            : key("mic", p.mic ? "静音" : "开麦", p.mic ? "mic" : "mic-off", !p.mic) +
               this.held(p)
           : "") +
         (can(m.user, "admin")
@@ -335,7 +337,7 @@ export class View {
       this.lastLog = "";
       room.innerHTML =
         `<div class="bar"><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
-        <span class="chi" style="color:var(--ink-2)"></span><b class="cut"></b>
+        <span class="chi" style="color:var(--ink-2)"></span><b class="cut"></b>${callStatus}
         <button class="facts num" id="facts" aria-label="频道信息" hidden></button>${m.joined ? '<span class="held only-phone"></span>' : ""}</div>` +
         (m.joined
           ? `<div id="tracks" class="nobar"><div class="col"></div></div>
@@ -399,9 +401,10 @@ export class View {
     el.classList.toggle("temp", p.temp);
     el.classList.toggle("mute", !p.mic);
     el.setAttribute("aria-pressed", String(p.mic));
-    el.setAttribute("aria-label", p.mic ? "静音" : "取消静音");
-    el.title = p.mic ? "静音" : "取消静音，按住临时说话";
-    html(el, icon(p.mic ? "mic" : "mic-off", 21));
+    const label = p.temp ? "松开" : p.mic ? "静音" : "开麦";
+    el.setAttribute("aria-label", label);
+    el.title = p.temp ? "松开静音" : p.mic ? "静音" : "点击开麦，按住临时说话";
+    html(el, icon(p.mic ? "mic" : "mic-off", 18) + label);
     html($(".held"), this.held(p));
   }
 

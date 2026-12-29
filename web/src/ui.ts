@@ -1,5 +1,6 @@
 import { icon, type Icon } from "./icon";
 
+export const callStatus = '<span id="call-status" role="status" hidden></span>';
 export const phone = matchMedia("(max-width:519px),(max-width:767px) and (max-aspect-ratio:4/5)");
 export const $ = <T extends HTMLElement = HTMLElement>(selector: string, parent: ParentNode = document) =>
   parent.querySelector<T>(selector)!;
@@ -128,9 +129,7 @@ function pattern(seed: string) {
 export const app = "TsuguSpeak";
 /** The server's own picture, else the program's mark. */
 export const brand = (url = "", size = 36) =>
-  url
-    ? `<img class="brand-i" src="${esc(url)}" alt="" width="${size}" height="${size}">`
-    : `<svg class="brand-i" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="var(--ink)"/><path d="M12 18h20v5.5h-7V46h-6V23.5h-7z" fill="var(--paper)"/><path d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.5 0-6.2-1.5-7.3-4.3" transform="translate(3.5 -1.5)" fill="none" stroke="var(--paper)" stroke-width="5"/></svg>`;
+  `<img class="brand-i" src="${esc(url || "/tsuguspeak-144.png")}" alt="" width="${size}" height="${size}">`;
 
 /** Ir's AvatarKey: a face that is changed by a press, a camera over it under the pointer. */
 export const faceKey = (id: string, label: string, inner: string) =>

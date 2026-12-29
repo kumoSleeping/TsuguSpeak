@@ -76,6 +76,7 @@ export class Voice {
     if (m.room && !this.lease.held) return;
     const next = (m.controls = { ...m.controls, ...update });
     if (this.audio.testing || !can(m.me, "talk") || !next.snd) next.mic = next.temp = false;
+    if (gesture && next.snd && m.blocked) void this.audio.resume();
     this.audio.controls(next, gesture && (m.media === "connecting" || m.media === "live"));
     this.actions.update();
     if (!m.room) return;
@@ -191,7 +192,6 @@ export class Voice {
     if (mic && automatic) {
       mic = await this.audio.canRestoreMic();
       if (revision !== this.revision) return;
-      if (!mic && before === m.controls) this.audio.promptMic();
     }
     this.claiming = false;
     if (before === m.controls) this.set({ mic, snd: me.snd, temp: false });
