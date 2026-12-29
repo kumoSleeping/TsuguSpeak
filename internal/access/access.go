@@ -73,6 +73,7 @@ type attempts struct {
 
 type Limiter struct {
 	mu        sync.Mutex
+	hashMu    sync.Mutex
 	byKey     map[string]*attempts
 	nextSweep time.Time
 }
@@ -111,12 +112,7 @@ func Matches(encoded, password string) bool {
 	return err == nil && len(hash) == saltSize+32 && subtle.ConstantTimeCompare(derive(password, hash[:saltSize]), hash[saltSize:]) == 1
 }
 
-// Serialize only password checks, never WebSocket delivery or other room operations.
-// An empty password is an authorization probe, not a failed verification.
-func (l *Limiter) Verify(userID, remote, password string, check func(string) bool) error {
-	if password == "" {
-		return fault.WrongPassword
-	}
+func (l *Limiter) blocked(keys []string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -131,15 +127,18 @@ func (l *Limiter) Verify(userID, remote, password string, check func(string) boo
 		}
 		l.nextSweep = now.Add(window)
 	}
-	keys := []string{"id:" + userID, "ip:" + Client(remote)}
 	for _, key := range keys {
 		if a := l.byKey[key]; a != nil && now.Before(a.blocked) {
-			return fault.TooManyAttempts
+			return true
 		}
 	}
-	if check(password) {
-		return nil
-	}
+	return false
+}
+
+func (l *Limiter) recordFailure(keys []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
 	for _, key := range keys {
 		a := l.byKey[key]
 		if a == nil {
@@ -154,5 +153,29 @@ func (l *Limiter) Verify(userID, remote, password string, check func(string) boo
 			a.blocked = now.Add(window)
 		}
 	}
+}
+
+// Serialize only password checks, never WebSocket delivery or other room operations.
+// An empty password is an authorization probe, not a failed verification.
+func (l *Limiter) Verify(userID, remote, password string, check func(string) bool) error {
+	if password == "" {
+		return fault.WrongPassword
+	}
+	keys := []string{"id:" + userID, "ip:" + Client(remote)}
+	// Fast-reject blocked callers without waiting on or burning CPU in PBKDF2.
+	if l.blocked(keys) {
+		return fault.TooManyAttempts
+	}
+	l.hashMu.Lock()
+	if l.blocked(keys) {
+		l.hashMu.Unlock()
+		return fault.TooManyAttempts
+	}
+	ok := check(password)
+	l.hashMu.Unlock()
+	if ok {
+		return nil
+	}
+	l.recordFailure(keys)
 	return fault.WrongPassword
 }
