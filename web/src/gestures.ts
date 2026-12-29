@@ -45,6 +45,7 @@ export function gestures(action: Actions) {
     timer = 0,
     pressing = 0,
     held = false,
+    externalHeld = false,
     skip = false;
   let press = { x: 0, y: 0 };
   let drag: { row: HTMLElement; x: number; y: number; ghost?: HTMLElement; target?: HTMLElement | null } | undefined;
@@ -76,7 +77,7 @@ export function gestures(action: Actions) {
   }
   function cancel() {
     if (pointer !== undefined || drag?.ghost) skip = true;
-    release();
+    if (!externalHeld) release();
     drop(false);
     clearTimeout(pressing);
   }
@@ -88,7 +89,9 @@ export function gestures(action: Actions) {
     if (on) {
       e.preventDefault();
       hold();
+      if (held) externalHeld = true;
     } else {
+      externalHeld = false;
       release();
     }
   });

@@ -187,8 +187,8 @@
   }
   mygo.on("mic", action => {
     if (action === "up") {
-      if (pressed) space("keyup");
-      else if (heldEvent) window.dispatchEvent(new CustomEvent("tsuguspeak-ptt", { detail: false }));
+      if (heldEvent) window.dispatchEvent(new CustomEvent("tsuguspeak-ptt", { detail: false }));
+      else if (pressed) space("keyup");
       pressed = heldEvent = false;
       return;
     }
@@ -196,8 +196,8 @@
     if (!key) return;
     if (action === "toggle" || (action === "mute" && !muted)) key.click();
     if (action === "down" && !pressed && !heldEvent) {
-      pressed = space("keydown");
-      if (!pressed) heldEvent = !window.dispatchEvent(new CustomEvent("tsuguspeak-ptt", { detail: true, cancelable: true }));
+      heldEvent = !window.dispatchEvent(new CustomEvent("tsuguspeak-ptt", { detail: true, cancelable: true }));
+      if (!heldEvent) pressed = space("keydown");
     }
   });
 })();
