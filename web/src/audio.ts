@@ -274,6 +274,7 @@ export class AudioEngine {
   private preloaded = false;
   private icePrimed = false;
   private mutedRelease = false;
+  private non48kDevices = new Set<string>();
   get isMobile() {
     return isMobilePlatform();
   }
@@ -351,20 +352,12 @@ export class AudioEngine {
     if (this.mobileSpeakerMode === mode) return;
     this.mobileSpeakerMode = mode;
     if (!this.isMobile || !this.input) return;
-    if (!this.mic) {
-      if (mode === "media" && this.input.raw.readyState === "live") {
-        this.mutedRelease = true;
-        this.input.raw.onended = null;
-        this.input.raw.stop();
-        this.emitMicState();
-      }
-      return;
-    }
-    if (this.input.raw.readyState === "live") {
+    if (!this.mic && mode === "media" && this.input.raw.readyState === "live") {
+      this.mutedRelease = true;
       this.input.raw.onended = null;
       this.input.raw.stop();
+      this.emitMicState();
     }
-    void this.replaceMic();
   }
 
   get testing() {
@@ -571,14 +564,11 @@ export class AudioEngine {
 
   private constraints(requireProcessing = false): MediaTrackConstraints {
     const flag = (value: boolean) => (requireProcessing ? { exact: value } : value);
-    // On Android WebView/Chrome, echoCancellation: true forces AudioManagerAndroid into
-    // MODE_IN_COMMUNICATION. Keep it off in mobile media-speaker mode so output stays on stereo media.
-    const echo = this.mobileMediaSpeaker ? false : this.echo;
     return {
       deviceId: this.device ? { exact: this.device } : undefined,
       sampleRate: 48000,
       channelCount: 1,
-      echoCancellation: flag(echo),
+      echoCancellation: flag(this.echo),
       noiseSuppression: flag(this.ns && !this.useModel),
       autoGainControl: flag(false),
     };
@@ -1059,6 +1049,8 @@ export class AudioEngine {
     const has = (kind: MediaDeviceKind, id: string) => list.some((d) => d.kind === kind && d.deviceId === id);
     // Device IDs can be redacted before the first permission grant.
     const visible = list.some((d) => d.deviceId);
+    const knownInputs = new Set(list.filter((d) => d.kind === "audioinput").map((d) => d.deviceId));
+    for (const id of this.non48kDevices) if (id && !knownInputs.has(id)) this.non48kDevices.delete(id);
     const input = has("audioinput", this.preferredDevice) ? this.preferredDevice : "";
     const output = has("audiooutput", this.preferredOutput) ? this.preferredOutput : "";
     if (visible || !list.length) {
@@ -1110,6 +1102,7 @@ export class AudioEngine {
           this.mutedRelease = true;
           input.raw.onended = null;
           input.raw.stop();
+          androidBridge()?.setAudioRoute?.("media");
           this.emitMicState();
         }
       };
@@ -1243,8 +1236,15 @@ export class AudioEngine {
 
   private adopt(input: Input) {
     // A device may ignore the requested capture rate even with a 48 kHz graph.
+    // Remember when an unprocessed track reports non-48 kHz so stopping input.raw or
+    // enabling browser noiseSuppression (which resamples to 48 kHz) never oscillates back.
     const expected = this.useModel;
     const first = !this.input;
+    const settings = input.raw.getSettings();
+    if (settings.noiseSuppression !== true && settings.sampleRate) {
+      if (settings.sampleRate === 48000) this.non48kDevices.delete(input.device);
+      else this.non48kDevices.add(input.device);
+    }
     this.input = input;
     if (first) void this.devicesChanged();
     if (expected !== this.useModel) this.restartMic = true;
@@ -1389,9 +1389,18 @@ export class AudioEngine {
   }
 
   private get useModel() {
-    if (!this.ns || this.modelFailed || this.workletFailed || !this.ctx?.audioWorklet || this.ctx.sampleRate !== 48000)
+    if (
+      !this.ns ||
+      this.modelFailed ||
+      this.workletFailed ||
+      !this.ctx?.audioWorklet ||
+      this.ctx.sampleRate !== 48000 ||
+      this.non48kDevices.has(this.device)
+    )
       return false;
-    const rate = this.input?.device === this.device ? this.input.raw.getSettings().sampleRate : undefined;
+    const settings = this.input?.device === this.device ? this.input.raw.getSettings() : undefined;
+    if (settings?.noiseSuppression === true) return false;
+    const rate = settings?.sampleRate;
     return !rate || rate === 48000;
   }
 

@@ -180,7 +180,22 @@ final class CallAudio {
         if (audio.getMode() == AudioManager.MODE_IN_CALL) return;
         if (selected == MEDIA) {
             headsetTracked = false;
-            if (Build.VERSION.SDK_INT >= 31) {
+            if (audio.getMode() == AudioManager.MODE_IN_COMMUNICATION) {
+                audio.setMode(previousMode == AudioManager.MODE_IN_COMMUNICATION
+                        ? AudioManager.MODE_NORMAL : previousMode);
+            }
+            // If an active WebView mic stream with hardware AEC still holds MODE_IN_COMMUNICATION,
+            // keep output on speaker/headset instead of falling back to the quiet earpiece.
+            if (audio.getMode() == AudioManager.MODE_IN_COMMUNICATION) {
+                List<AudioDeviceInfo> all = outputs();
+                AudioDeviceInfo headset = find(all, HEADSET);
+                AudioDeviceInfo target = headset != null ? headset : find(all, SPEAKER);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    if (target != null) audio.setCommunicationDevice(target);
+                } else {
+                    audio.setSpeakerphoneOn(headset == null);
+                }
+            } else if (Build.VERSION.SDK_INT >= 31) {
                 audio.clearCommunicationDevice();
             } else {
                 if (startedSco) {
@@ -189,10 +204,6 @@ final class CallAudio {
                 }
                 audio.setBluetoothScoOn(false);
                 audio.setSpeakerphoneOn(false);
-            }
-            if (audio.getMode() == AudioManager.MODE_IN_COMMUNICATION) {
-                audio.setMode(previousMode == AudioManager.MODE_IN_COMMUNICATION
-                        ? AudioManager.MODE_NORMAL : previousMode);
             }
             emit(name(MEDIA));
             return;
