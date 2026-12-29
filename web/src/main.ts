@@ -197,10 +197,10 @@ async function start() {
             const { channel_id, by_name } = event.data;
             if (!channel_id) {
               voice.leave(true);
-              notice(`${by_name} 将你移出频道`);
+              notice(`${by_name} 将你移出了频道`);
             } else {
               void voice.join(channel_id, "", "", true);
-              notice(`${by_name} 将你移至 ${m.channel(channel_id)?.name ?? "其他频道"}`);
+              notice(`${by_name} 将你移至了 ${m.channel(channel_id)?.name ?? "其他频道"}`);
             }
             return;
           }
@@ -309,8 +309,6 @@ function action(key: string, b: HTMLElement) {
     case "even":
       voice.audio.even();
       return view.draw();
-    case "take":
-      return void voice.adopt(true);
     case "reconnect":
       return voice.reconnect();
     case "resume":

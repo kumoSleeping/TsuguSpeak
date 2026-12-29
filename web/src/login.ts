@@ -1,5 +1,5 @@
 import { Fault, type api as endpoints } from "./api";
-import { $, notice } from "./ui";
+import { $, esc, face, notice } from "./ui";
 
 const pendingKey = "tsuguspeak.application";
 type Pending = { secret: string; id: string; name: string; expires_at: number };
@@ -32,8 +32,8 @@ export class Login {
   private other = $<HTMLButtonElement>("#login-switch");
   private byPassword = false;
   private link = new URLSearchParams(location.hash.slice(1)).get("login");
-  /** Whom the link signs in; empty: it invites someone new. */
-  private invitee = "";
+  /** Whom the link signs in; none: it invites someone new. */
+  private invitee?: { id: string; name: string; avatar: string };
   private claim = new URLSearchParams(location.hash.slice(1)).get("claim");
   private pending = readPending();
   private timer = 0;
@@ -71,7 +71,15 @@ export class Login {
   // Opening a link only asks whom it is for: it is used up by the press.
   private async open(token: string) {
     try {
-      this.invitee = (await this.api.link(token)).name;
+      const [who, me] = await Promise.all([this.api.link(token), this.api.me().catch(() => undefined)]);
+      // Already in as the one it is for, or invited while a member: nothing to sign in, and the link stays good.
+      if (me && (!who.id || who.id === me.id)) {
+        this.forgetAddress();
+        this.link = null;
+        notice("已登录 " + me.name);
+        return this.enter();
+      }
+      if (who.id) this.invitee = who;
     } catch (err) {
       // Kept in the address while the server cannot be reached, for a reload to try again.
       if (err instanceof Fault) this.forgetAddress();
@@ -80,7 +88,7 @@ export class Login {
       return this.enter();
     }
     this.forgetAddress();
-    this.name.value = this.invitee;
+    this.name.value = this.invitee?.name ?? "";
     this.show(this.invitee ? "登录" : "进入", this.invitee ? "登录" : "进入");
     if (!this.invitee) this.name.focus();
   }
@@ -122,7 +130,13 @@ export class Login {
     $("#app").hidden = true;
     $("#welcome").hidden = this.form.hidden = false;
     $("h1", this.form).textContent = title;
-    this.name.readOnly = waiting || (!!this.link && !!this.invitee);
+    this.name.readOnly = waiting;
+    // The link knows who it is: said, not asked.
+    const who = this.link ? this.invitee : undefined,
+      card = $("#login-who");
+    this.name.hidden = !!who;
+    card.hidden = !who;
+    card.innerHTML = who ? `${face(who)}<b class="cut">${esc(who.name)}</b>` : "";
     this.name.maxLength = this.byPassword ? 64 : 24;
     this.name.setAttribute("autocomplete", this.byPassword ? "username" : "nickname");
     this.password.hidden = !this.byPassword;

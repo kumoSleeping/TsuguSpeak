@@ -198,7 +198,7 @@ func (h *Hub) transfer(m *member, c store.Channel, route string, actor store.Use
 		move.Meta = map[string]any{"by_id": actor.ID, "by_name": actor.Name, "target_channel_id": c.ID}
 		logs = append(logs, move)
 	}
-	join := entry(m.User, c.ID, "join", "进入了频道")
+	join := entry(m.User, c.ID, "join", "加入了频道")
 	if old != "" {
 		join.Meta = map[string]any{"from": old, "by_name": actor.Name}
 		join.Text = "来自 " + h.channels[old].Name

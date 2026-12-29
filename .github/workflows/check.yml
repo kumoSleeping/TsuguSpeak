@@ -9,6 +9,9 @@ on:
       version:
         type: string
         default: ""
+    secrets:
+      MACOS_SIGN_PEM:
+        required: false
 
 permissions:
   contents: read
@@ -97,7 +100,17 @@ jobs:
           PLATFORM: ${{ matrix.os }}
           VERSION: ${{ inputs.version || 'v0.0.0-ci' }}
           DESKTOP_ARCH: ${{ matrix.arch }}
-        run: scripts/release.sh "$PLATFORM" "$VERSION"
+          RELEASE: ${{ inputs.version }}
+          SIGN_PEM: ${{ matrix.os == 'darwin' && secrets.MACOS_SIGN_PEM || '' }}
+        run: |
+          if [ -n "$SIGN_PEM" ]; then
+            export TSUGUSPEAK_SIGN_PEM="$RUNNER_TEMP/sign.pem"
+            (umask 077; printf '%s\n' "$SIGN_PEM" > "$TSUGUSPEAK_SIGN_PEM")
+          elif [ "$PLATFORM" = darwin ] && [ -n "$RELEASE" ]; then
+            echo "::error::MACOS_SIGN_PEM is missing: signed ad hoc, macOS forgets the microphone permission (docs/更新.md)"
+            exit 1
+          fi
+          scripts/release.sh "$PLATFORM" "$VERSION"
       - if: inputs.version != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

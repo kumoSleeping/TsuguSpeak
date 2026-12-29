@@ -2,9 +2,14 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"tsuguspeak/internal/store"
 )
@@ -47,7 +52,7 @@ func TestLoginLinks(t *testing.T) {
 	token := member.issue(obj{"user_id": member.user.ID})
 	device := f.browser()
 	device.failure("internal/auth.link", obj{"token": old}, 410, "link_expired")
-	if !bytes.Contains(device.call("internal/auth.link", obj{"token": token}, "", 200), []byte(`"guest"`)) {
+	if !bytes.Contains(device.call("internal/auth.link", obj{"token": token}, "", 200), []byte(`"id":"`+member.user.ID+`","name":"guest"`)) {
 		t.Fatal("link does not say whom it signs in")
 	}
 	device.signIn("internal/auth.redeem", obj{"token": token})
@@ -152,4 +157,38 @@ func TestPasswordLogin(t *testing.T) {
 func jsonBody(q obj) io.Reader {
 	data, _ := json.Marshal(q)
 	return bytes.NewReader(data)
+}
+
+// A page just opened goes on with a call unless another device of the account is there with it.
+func TestCallFree(t *testing.T) {
+	f := setup(t)
+	f.claim()
+	phone := f.login("guest", false)
+	laptop := f.browser()
+	laptop.signIn("internal/auth.redeem", obj{"token": phone.issue(obj{"user_id": phone.user.ID})})
+	free := func(c *client, want bool) *websocket.Conn {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		conn := c.connect(ctx)
+		var first struct {
+			Data struct {
+				Free bool `json:"call_free"`
+			} `json:"data"`
+		}
+		if err := wsjson.Read(ctx, conn, &first); err != nil || first.Data.Free != want {
+			t.Fatalf("call_free=%v, want %v (%v)", first.Data.Free, want, err)
+		}
+		return conn
+	}
+	free(phone, false).CloseNow()
+	phone.voice("join", obj{"channel_id": "one"})
+	held := free(phone, true)
+	free(laptop, false).CloseNow()
+	if err := held.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The server notices the closed connection a moment later.
+	time.Sleep(200 * time.Millisecond)
+	free(laptop, true)
 }

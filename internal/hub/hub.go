@@ -37,6 +37,8 @@ type Snapshot struct {
 	Members  []Presence                 `json:"members"`
 	Settings store.Settings             `json:"settings"`
 	Logs     map[string][]store.RoomLog `json:"logs"`
+	// The call one is in is on no other device that is still connected: a page just opened may go on with it.
+	CallFree bool `json:"call_free"`
 }
 
 type Peer struct {
@@ -204,12 +206,30 @@ func (h *Hub) Connect(u store.User) (*Peer, error) {
 		m.expires = time.Time{}
 	}
 	p := &Peer{sessionID: u.SessionID, Events: make(chan []byte, 64), Done: make(chan struct{}), userID: u.ID}
-	p.Events <- event("snapshot", h.snapshot(m.User))
+	state := h.snapshot(m.User)
+	state.CallFree = m.free(u.SessionID)
+	p.Events <- event("snapshot", state)
 	if !online {
 		h.presence(m)
 	}
 	m.peers[p] = true
 	return p, nil
+}
+
+// free says whether session may go on with the call without taking it from another device.
+// Pages of one session settle it among themselves.
+func (m *member) free(session string) bool {
+	if m.ChannelID == "" {
+		return false
+	}
+	if m.owner != session {
+		for p := range m.peers {
+			if p.sessionID == m.owner {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (h *Hub) Disconnect(p *Peer) {

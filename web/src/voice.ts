@@ -29,6 +29,7 @@ export class Voice {
   private joining = false;
   private queued?: [string, string, string, boolean];
   private claiming = false;
+  private opened = false;
   private takingOver = false;
   private previous?: Controls;
 
@@ -117,6 +118,8 @@ export class Voice {
   mic() {
     const m = this.m;
     if (!m.room || m.controls.temp || this.audio.testing) return;
+    // On another device: this one press brings the call here, with the microphone open.
+    if (m.media === "other") return void this.adopt({ take: true, open: true });
     if (!can(m.me, "talk")) return notice("已禁言");
     this.set({ mic: !m.controls.mic, snd: true }, true);
     this.audio.cue(m.controls.mic ? "mic_on" : "mic_off");
@@ -182,7 +185,13 @@ export class Voice {
     const m = this.m,
       me = m.member(m.user.id);
     const restoring = snapshot && !!this.restoredSlot && this.restoredSlot === me?.channel_id;
-    if (snapshot) this.restoredSlot = "";
+    // Just opened, and the call is on no other device: it goes on here. Later snapshots only follow a
+    // lost connection, when the device that has the call may be on its way back too.
+    const free = snapshot && !this.opened && !!m.data.call_free;
+    if (snapshot) {
+      this.restoredSlot = "";
+      this.opened = true;
+    }
     this.lease ??= new CallLease(m.user.id, () => this.passive());
     if (this.joining) return;
     if (!me?.channel_id) {
@@ -194,10 +203,10 @@ export class Voice {
       this.slot = me.channel_id;
       // Presence is account-wide, but Web Locks only coordinate pages in
       // the same browser profile. An idle page must not issue a second ticket.
-      const follow = this.lease.held || restoring;
+      const follow = this.lease.held || restoring || free;
       if (!follow) m.media = "other";
       this.actions.look(this.slot);
-      if (follow) void this.adopt(false, restoring);
+      if (follow) void this.adopt({ restoring, quiet: free && !restoring });
       return;
     }
     if (!this.lease.held) return;
@@ -209,7 +218,8 @@ export class Voice {
     if (m.room) this.audio.setBitrate(m.bitrate(m.room));
   }
 
-  async adopt(take: boolean, restoring = false) {
+  /** take: from wherever it is; open: with the microphone on; quiet: with it off, as when joining. */
+  async adopt({ take = false, restoring = false, open = false, quiet = false }) {
     const m = this.m;
     if (!m.room || this.joining || this.claiming) return;
     this.claiming = true;
@@ -220,14 +230,18 @@ export class Voice {
     if (!held) return this.passive();
     const me = m.member(m.user.id)!;
     const before = m.controls;
-    let mic = me.mic && me.snd && !me.temp && !m.ptt && !m.room.afk && can(me, "talk");
+    let mic = open || (!quiet && me.mic && me.snd && !me.temp && !m.ptt && !m.room.afk);
+    mic &&= can(me, "talk");
     if (mic && automatic) {
       mic = await this.audio.canRestoreMic();
       if (revision !== this.revision) return;
     }
     this.claiming = false;
     this.takingOver = take;
-    if (before === m.controls) this.set({ mic, snd: me.snd, temp: false });
+    // Asked for by hand, the microphone may still need its permission: it is waited for.
+    if (open) m.media = "connecting";
+    if (before === m.controls) this.set({ mic, snd: open || me.snd, temp: false }, open);
+    if (open && mic) this.audio.cue("mic_on");
     this.drainJoin();
     if (!this.joining) this.reconnect();
   }
@@ -295,7 +309,7 @@ export class Voice {
     }
     if (m.media === "other") {
       if (m.room?.id === id) this.actions.look(id);
-      else if (!forced) notice("通话在其他标签页");
+      else if (!forced) notice("通话在其他设备，先点麦克风转到这里");
       return;
     }
     if (this.slot === id && !route) {

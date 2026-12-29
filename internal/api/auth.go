@@ -201,7 +201,7 @@ func (s Server) logins(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"name": u.Name}, nil
+		return map[string]any{"id": u.ID, "name": u.Name, "avatar": u.Avatar}, nil
 	}))
 	type redeem struct {
 		Token string `json:"token"`

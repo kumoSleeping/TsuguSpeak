@@ -49,6 +49,8 @@ jobs:
     uses: ./.github/workflows/check.yml
     with:
       version: ${{ needs.version.outputs.tag }}
+    secrets:
+      MACOS_SIGN_PEM: ${{ secrets.MACOS_SIGN_PEM }}
 
   assemble:
     needs: [version, build]

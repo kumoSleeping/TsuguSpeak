@@ -19,10 +19,10 @@ function mark(at: number) {
   return (d.getFullYear() === now.getFullYear() ? "" : `${d.getFullYear()}年`) + `${name} ${clock(at)}`;
 }
 
-// A log line as it is said: 进入, 离开, 从 X 移入, 移至 X, 被 X 移出.
+// A log line as it is said: 加入了频道, 离开了频道, 从 X 移入了频道, 移至了 X, 被 X 移出了频道.
 function passing({ kind, text }: Log) {
-  if (kind === "join") return text.startsWith("来自 ") ? `从 ${text.slice(3)} 移入` : "进入";
-  return text === "离开了频道" ? "离开" : text.replace(/ 移出频道$/, " 移出");
+  if (kind === "join") return text.startsWith("来自 ") ? `从 ${text.slice(3)} 移入了频道` : "加入了频道";
+  return text.replace(/^移至 /, "移至了 ").replace(/ 移出频道$/, " 移出了频道");
 }
 const moves = (item: Log) => item.kind === "join" || item.kind === "leave" || item.kind === "move";
 

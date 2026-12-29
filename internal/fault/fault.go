@@ -41,7 +41,7 @@ var (
 	WrongPassword    = &Kind{403, "wrong_password", "密码错误"}
 	NotFound         = &Kind{404, "not_found", "找不到频道或成员"}
 	ChannelFull      = &Kind{409, "channel_full", "频道已满"}
-	NotJoined        = &Kind{409, "not_joined", "请先进入频道"}
+	NotJoined        = &Kind{409, "not_joined", "请先加入频道"}
 	RouteUnavailable = &Kind{409, "route_unavailable", "线路不可用"}
 	TooManyAttempts  = &Kind{429, "too_many", "尝试太多次，请稍后再试"}
 	Unavailable      = &Kind{503, "unavailable", "服务暂不可用"}

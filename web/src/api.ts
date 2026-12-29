@@ -141,6 +141,8 @@ export interface Snapshot {
   members: Member[];
   settings: Settings;
   logs: Record<string, Log[]>;
+  /** The call one is in is on no other device that is still connected. */
+  call_free?: boolean;
 }
 
 export interface Ticket {
@@ -223,7 +225,7 @@ export const api = {
   poll: (id: string, secret: string) =>
     request<{ status: LoginRequest["status"]; user?: User }>("internal/auth.poll", { id, secret }),
   claim: (token: string, name: string) => request<{ user: User }>("internal/auth.claim", { token, name }),
-  link: (token: string) => request<{ name: string }>("internal/auth.link", { token }),
+  link: (token: string) => request<{ id: string; name: string; avatar: string }>("internal/auth.link", { token }),
   redeem: (token: string, name: string) => request<{ user: User }>("internal/auth.redeem", { token, name }),
   login: (name: string, password: string) => request<{ user: User }>("internal/auth.login", { name, password }),
   issue: (who: { user_id: string } | { invite: true }) =>
