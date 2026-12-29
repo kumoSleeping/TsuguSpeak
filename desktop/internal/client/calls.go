@@ -11,6 +11,8 @@ import (
 )
 
 type pageState struct {
+	Key                     string
+	Drag                    dragArea
 	Name, Face, Theme, Call string
 	Step                    int
 }
@@ -36,6 +38,9 @@ func (d *desktop) watch(origin string, v *mygo.WebView) {
 			mygo.RunOnMain(func() {
 				if ctx.Err() != nil || d.quitting || card.ctx != ctx || d.pages[origin] != v {
 					return
+				}
+				if next.Key != "" && d.shown == v && d.win.IsFocused() {
+					windowKey(d.win, next.Key)
 				}
 				next.Name = strings.Join(strings.Fields(next.Name), " ")
 				if next.Name != "" && next.Name != card.label {

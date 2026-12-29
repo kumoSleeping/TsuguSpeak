@@ -14,19 +14,22 @@ func (d *desktop) openSettings() {
 		return
 	}
 	if w := d.prefs; w != nil {
+		if w.IsMinimized() {
+			w.Restore()
+		}
 		w.Show()
 		w.Focus()
 		return
 	}
 	d.show()
-	w := mygo.NewWindow(mygo.WindowOptions{
-		Title: "桌面设置", Parent: d.win, Width: 374, Height: 412,
-		UseContentSize: true, FitContent: true, MinWidth: 374, MaxWidth: 374,
-		MinHeight: 380, MaxHeight: 570, Hidden: true, BackgroundColor: paper,
-		DisableMaximize: true, DisableMinimize: true, DisableResize: true, SkipTaskbar: true,
-	})
+	w := mygo.NewWindow(bare(mygo.WindowOptions{
+		Title: "桌面设置", Parent: d.win, Width: 380, Height: 454, MinWidth: 344, MinHeight: 320,
+		UseContentSize: true, Hidden: true, BackgroundColor: paper, SkipTaskbar: true,
+		Page: mygo.PageOptions{PreloadScript: preload(nil, false)},
+	}))
 	d.prefs = w
 	p := w.Page()
+	followMax(w, func() { syncFrame(w, p) })
 	p.SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		if !strings.HasPrefix(e.URL, "mygo://localhost/") {
@@ -46,6 +49,7 @@ func (d *desktop) openSettings() {
 		if d.prefs != w || d.quitting {
 			return
 		}
+		syncFrame(w, p)
 		d.publish()
 		d.syncPreferenceTheme(d.currentTheme())
 		_ = updateState.EmitPage(p, d.update.view)

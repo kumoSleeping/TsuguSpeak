@@ -80,7 +80,7 @@ func (d *desktop) draw(c *ui.Context) {
 	theme.Accent, theme.AccentText = p.card, p.ink
 	c.SetTheme(theme)
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c).Width(railWidth).Shrink(0).Padding(10, 0, 6, 0).AlignItems(ui.Center).Gradient(p.top, p.bottom, 180).Children(func() {
+		ui.Column(c).Width(railWidth).Shrink(0).Padding(10, 0, 16, 0).AlignItems(ui.Center).Gradient(p.top, p.bottom, 180).DragWindow().Children(func() {
 			ui.Scroll(c).Width(railWidth).Grow(1).MinHeight(0).Gap(4).Children(func() {
 				for _, origin := range d.rail.order {
 					d.drawServer(c.Key(origin), origin, p)
@@ -90,7 +90,10 @@ func (d *desktop) draw(c *ui.Context) {
 			d.railButton(c.Key("prefs"), p, settingsIcon, "桌面设置", d.prefs != nil, d.openSettings)
 		})
 		if d.shown != nil {
-			ui.Box(c).Grow(1).MinWidth(0).Children(func() { ui.WebView(c.Key(d.shown), d.shown).Fill() })
+			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+				ui.WebView(c.Key(d.shown), d.shown).Fill()
+				d.dragRegions(c)
+			})
 		}
 	})
 }

@@ -27,7 +27,7 @@ func (d *desktop) load(ctx context.Context, r *request) {
 		BackgroundColor: paper,
 		Page: mygo.PageOptions{
 			Untrusted:            true,
-			PreloadScript:        remoteScript,
+			PreloadScript:        preload(d.win, true),
 			Autoplay:             mygo.AutoplayAllow,
 			BackgroundThrottling: mygo.ThrottlingOff,
 		},
@@ -57,6 +57,7 @@ func (d *desktop) load(ctx context.Context, r *request) {
 		return nil
 	})
 	p.OnDOMReady(func() {
+		syncFrame(d.win, p)
 		if d.pending != r {
 			if d.pages[r.origin] == v {
 				d.watch(r.origin, v)

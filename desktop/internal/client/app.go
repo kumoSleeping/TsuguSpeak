@@ -161,11 +161,11 @@ func Run(args []string, keys hotkey.Service) error {
 }
 
 func (d *desktop) start() {
-	d.win = mygo.NewWindow(mygo.WindowOptions{
+	d.win = mygo.NewWindow(bare(mygo.WindowOptions{
 		Title: name, Width: 1090, Height: 710, MinWidth: 465, MinHeight: 440,
-		StateKey: "main", BackgroundColor: paper, AutoHideMenuBar: true,
+		StateKey: "main", BackgroundColor: paper,
 		Content: ui.View(d.draw),
-	})
+	}))
 	d.win.OnClose(func(e *mygo.CloseEvent) {
 		if d.quitting || d.tray == nil {
 			return
@@ -173,7 +173,7 @@ func (d *desktop) start() {
 		e.PreventDefault()
 		d.win.Hide()
 	})
-	home, err := d.win.NewWebView(mygo.WebViewOptions{BackgroundColor: paper})
+	home, err := d.win.NewWebView(mygo.WebViewOptions{BackgroundColor: paper, Page: mygo.PageOptions{PreloadScript: preload(d.win, false)}})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -187,7 +187,8 @@ func (d *desktop) start() {
 		}
 	})
 	d.update.view = updateView{Version, "check", "检查更新", ""}
-	p.OnDOMReady(d.publish)
+	followMax(d.win, d.syncFrame)
+	p.OnDOMReady(func() { d.publish(); syncFrame(d.win, p) })
 	if err = p.LoadURL("/"); err != nil {
 		log.Fatal(err)
 	}
@@ -209,6 +210,7 @@ func (d *desktop) show() {
 
 func (d *desktop) display(v *mygo.WebView) {
 	d.shown = v
+	syncFrame(d.win, v.Page())
 	if d.prefs != nil {
 		d.syncPreferenceTheme(d.currentTheme())
 	}

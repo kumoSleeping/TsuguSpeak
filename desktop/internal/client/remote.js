@@ -1,8 +1,7 @@
 (() => {
   let paint;
   window.tsuguPainted = new Promise(resolve => { paint = resolve; });
-  const invoke = message => {
-    if (message !== "painted" && message !== "ir:painted") return;
+  const painted = () => {
     const ready = () => document.querySelector("#app:not([hidden]), #session:not([hidden]), #retry:not([hidden])");
     if (ready()) return paint(true);
     const wait = new MutationObserver(() => {
@@ -14,7 +13,14 @@
     wait.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
     setTimeout(() => { wait.disconnect(); paint(true); }, 1400);
   };
-  window._wails = { Invoke: invoke, invoke };
+  let drag, key = "";
+  installFrame(verb => {
+    key = verb;
+    report();
+  }, area => {
+    drag = area;
+    report();
+  }, painted);
 
   let notice;
   mygo.on("image-saved", message => {
@@ -34,9 +40,10 @@
       const hint = document.createElement("aside");
       hint.setAttribute("role", "status");
       hint.style.cssText = "height:37px;display:flex;align-items:center;justify-content:center;gap:12px;padding:0 14px;background:var(--fill,Canvas);color:var(--ink-2,CanvasText);font:13px system-ui";
-      const style = document.createElement("style");
-      style.textContent = "#app,#welcome{height:calc(100dvh - 37px)}";
-      hint.append(style);
+      hint.id = "tsu-note";
+      const root = document.documentElement;
+      root.style.setProperty("--tsu-note","37px");
+      root.setAttribute("data-tsu-trim","");
       const text = document.createElement("span");
       text.textContent = isSecureContext ? "当前网页引擎不支持语音" : "启用麦克风需要 HTTPS";
       hint.append(text);
@@ -52,13 +59,17 @@
       const close = document.createElement("button");
       close.setAttribute("aria-label", "关闭提示");
       close.textContent = "×";
-      close.onclick = () => hint.remove();
+      close.onclick = () => {
+        hint.remove();
+        root.style.removeProperty("--tsu-note");
+        root.toggleAttribute("data-tsu-trim",!!document.getElementById("tsu-strip"));
+      };
       hint.append(close);
-      document.body.prepend(hint);
+      document.body.append(hint);
     }, {once:true});
   }
 
-// The server remains untrusted. Go waits for changes from this particular
+  // The server remains untrusted. Go waits for changes from this particular
   // view, and never exposes the local launcher's bindings to server pages.
   function controls() {
     const mic = document.querySelector("#me [data-do=mic]:enabled");
@@ -76,12 +87,13 @@
   function report() {
     const {mic, muted} = controls();
     const state = JSON.stringify({
+      drag,
       name: document.querySelector("#server")?.textContent.trim().slice(0, 64) || "",
       face: document.querySelector("#brand img")?.getAttribute("src")?.slice(0, 256) || "",
       theme: document.documentElement.dataset.theme || "",
       call: mic ? (muted ? "muted" : "open") : ""
     });
-    if (state === last && !step) return;
+    if (state === last && !step && !key) return;
     last = change = state;
     if (deliver) deliver();
   }
@@ -97,7 +109,8 @@
   Object.defineProperty(window, "tsuguNext", {value: () => new Promise(resolve => {
     deliver = () => {
       deliver = undefined;
-      resolve(step ? JSON.stringify({...JSON.parse(change), step}) : change);
+      resolve(step || key ? JSON.stringify({...JSON.parse(change), step, key}) : change);
+      key = "";
       step = 0;
       change = undefined;
     };
