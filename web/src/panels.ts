@@ -62,12 +62,6 @@ type Actions = {
 // What is kept on this device of the sound settings.
 const kept = ["device", "output", "ns", "echo", "cues", "cueVolume"] as const;
 
-type MobileAudio = AudioEngine & {
-  mobileSpeakerMode?: "media" | "call";
-  mobileMediaSpeaker?: boolean;
-  setMobileSpeakerMode?: (mode: "media" | "call") => void;
-};
-
 type AndroidBridge = {
   getAudioRouteJson?: () => string;
   setAudioRoute?: (mode: string) => void;
@@ -94,11 +88,9 @@ export class Panels {
       if (saved.rnnoise) audio.ns = true;
       m.ptt = saved.ptt === true;
       this.mobileSpeakerMode = saved.mobileSpeakerMode === "call" ? "call" : "media";
-      const ma = audio as MobileAudio;
-      ma.mobileSpeakerMode = this.mobileSpeakerMode;
-      ma.mobileMediaSpeaker = this.mobileSpeakerMode === "media";
+      audio.mobileSpeakerMode = this.mobileSpeakerMode;
       if (saved.mobileSpeakerMode === "media" || saved.mobileSpeakerMode === "call") {
-        ma.setMobileSpeakerMode?.(this.mobileSpeakerMode);
+        audio.setMobileSpeakerMode(this.mobileSpeakerMode);
       }
       const { enabled, auto, thresholdDb } = saved.expander ?? {};
       if (typeof enabled === "boolean" && typeof auto === "boolean" && Number.isFinite(thresholdDb))
@@ -116,10 +108,7 @@ export class Panels {
 
   private setSpeakerMode(next: "media" | "call") {
     this.mobileSpeakerMode = next;
-    const ma = this.audio as MobileAudio;
-    ma.mobileSpeakerMode = next;
-    ma.mobileMediaSpeaker = next === "media";
-    ma.setMobileSpeakerMode?.(next);
+    this.audio.setMobileSpeakerMode(next);
     this.keep();
   }
 
