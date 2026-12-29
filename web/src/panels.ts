@@ -146,12 +146,14 @@ export class Panels {
       menu += row("name", "pencil", "改名") + row("face", "image-plus", "换头像") + row("create", "message-square-plus", "新建频道");
       if (voice) menu += row("edit", "settings", "频道设置");
     }
-    if (c.id !== "hall" && admin) {
+    if (admin) {
       if (voice) {
         menu += row("password", "lock", c.locked ? "更换密码" : "设置密码");
         if (c.locked) menu += row("clear", "lock", "清除密码");
       }
-      menu += row("delete", "trash", "删除");
+      if (!voice || m.channels.filter((x) => x.type === 3).length > 1) {
+        menu += row("delete", "trash", "删除");
+      }
     }
     if (!menu) return;
     const el = pop(at, menu, "menu", click)!;

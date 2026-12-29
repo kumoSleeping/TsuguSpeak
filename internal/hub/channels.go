@@ -135,13 +135,22 @@ func (h *Hub) Delete(u store.User, id string) error {
 	if err := access.Check(u, access.Admin, id); err != nil {
 		return err
 	}
-	if id == "hall" {
-		return fault.Forbidden
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, ok := h.channels[id]; !ok {
+	target, ok := h.channels[id]
+	if !ok {
 		return fault.NotFound
+	}
+	if target.Type == store.Voice {
+		voices := 0
+		for _, ch := range h.channels {
+			if ch.Type == store.Voice {
+				voices++
+			}
+		}
+		if voices <= 1 {
+			return fault.Forbidden
+		}
 	}
 	master, err := h.db.MasterID()
 	if err != nil {
