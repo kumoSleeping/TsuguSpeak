@@ -148,7 +148,14 @@ class Expander {
     // `above` when RNNoise is active, so loud broadband noise (e.g. hair dryer)
     // cannot hold the gate open and bypass the 38 dB non-speech cut.
     const above = level >= threshold - (this.open ? 5 : 0);
-    const quietOnset = soft && sustained && above && (fast || this.sustained(start, minimum, 26, 22));
+    // Require denoised energy on the low-VAD quietOnset fallback and ensure
+    // RNNoise is not actively crushing a loud noise floor (background - 14 dB),
+    // so quiet speech (gunmu -12 dB) keeps all onsets while broadband noise stays gated.
+    const quietOnset =
+      soft &&
+      sustained &&
+      (!model || level >= this.background - 14) &&
+      (fast || (above && this.sustained(start, minimum, 26, 22)));
     if (quietOnset || (sustained && fast && (above || instant > threshold + 5)))
       this.hold = 300 + support;
     else if (this.hold) this.hold--;

@@ -4184,7 +4184,7 @@ code.ver {
 
 @media (min-width: 520px) and (max-width: 860px) and (aspect-ratio>4/5), (min-width: 768px) and (max-width: 860px) {
   #app {
-    grid-template-columns: clamp(220px, var(--side-w, 288px), max(220px, 100vw - 300px)) minmax(0, 1fr);
+    grid-template-columns: var(--side-w, clamp(256px, 100vw - 300px, 288px)) minmax(0, 1fr);
   }
   #tracks {
     --by: 136px;

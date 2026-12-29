@@ -311,12 +311,14 @@ $("#route-meta").onclick = () => {
   if (!tunRow.hidden) tunInput.focus();
 };
 
+let previewFor = "";
 function refreshNetwork() {
   const key = ++revision;
   clearTimeout(timer);
   selected = "";
   preview = {};
   const raw = tunInput.value.trim();
+  previewFor = raw;
   if (raw && !pending) {
     preview.Busy = true;
     timer = setTimeout(async () => {
@@ -392,6 +394,11 @@ mygo.on("bookmarks", state => {
   current = state.Current || "";
   if (targetChanged) {
     tunInput.value = targetOrigin;
+    clearTimeout(timer);
+    revision++;
+    selected = "";
+    preview = {};
+    previewFor = "";
   }
   setView(state.View || "add");
 
@@ -410,7 +417,7 @@ mygo.on("bookmarks", state => {
   }
 
   updateNetwork(state.Network);
-  if (view === "local" && (targetChanged || (!preview.IPs && tunInput.value))) refreshNetwork();
+  if (view === "local" && (targetChanged || (tunInput.value.trim() && previewFor !== tunInput.value.trim()))) refreshNetwork();
   shortcut($("#toggle"), state.Shortcuts?.Toggle, state.Toggle);
   shortcut($("#hold"), state.Shortcuts?.Hold, state.Hold);
 });

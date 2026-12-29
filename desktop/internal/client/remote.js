@@ -178,9 +178,8 @@
   }, {once:true});
 
   // Reuse the web client's mute and hold-to-talk paths, including its
-  // active-tab checks. When web PTT mode is off, hold-to-talk falls back to
-  // toggling mute on press and restoring it on release only if this press opened it.
-  let pressed = false, opened = false;
+  // active-tab checks and full mic+deafen restoration on release.
+  let pressed = false, heldEvent = false;
   function space(type) {
     return !document.body.dispatchEvent(new KeyboardEvent(type, {
       code: "Space", key: " ", bubbles: true, cancelable: true
@@ -189,22 +188,16 @@
   mygo.on("mic", action => {
     if (action === "up") {
       if (pressed) space("keyup");
-      else if (opened) {
-        const {mic: key, muted} = controls();
-        if (key && !muted) key.click();
-      }
-      pressed = opened = false;
+      else if (heldEvent) window.dispatchEvent(new CustomEvent("tsuguspeak-ptt", { detail: false }));
+      pressed = heldEvent = false;
       return;
     }
     const {mic: key, muted} = controls();
     if (!key) return;
     if (action === "toggle" || (action === "mute" && !muted)) key.click();
-    if (action === "down" && !pressed && !opened) {
+    if (action === "down" && !pressed && !heldEvent) {
       pressed = space("keydown");
-      if (!pressed && muted) {
-        opened = true;
-        key.click();
-      }
+      if (!pressed) heldEvent = !window.dispatchEvent(new CustomEvent("tsuguspeak-ptt", { detail: true, cancelable: true }));
     }
   });
 })();

@@ -14,13 +14,20 @@ export function setSplit(value = height) {
 }
 
 let sideWidth = Number(pref("sidew")) || 0;
-export function setSideWidth(value = sideWidth) {
+function applySideWidth() {
   const app = $("#app");
   if (!app) return;
-  const max = Math.max(220, Math.min(460, window.innerWidth - 320));
+  if (!sideWidth) {
+    app.style.removeProperty("--side-w");
+    return;
+  }
+  const max = Math.max(220, Math.min(460, window.innerWidth - 300));
+  app.style.setProperty("--side-w", Math.round(Math.max(220, Math.min(sideWidth, max))) + "px");
+}
+export function setSideWidth(value = sideWidth) {
+  const max = Math.max(220, Math.min(460, window.innerWidth - 300));
   sideWidth = value ? Math.round(Math.max(220, Math.min(value, max))) : 0;
-  if (sideWidth) app.style.setProperty("--side-w", sideWidth + "px");
-  else app.style.removeProperty("--side-w");
+  applySideWidth();
   pref("sidew", String(sideWidth));
 }
 
@@ -74,10 +81,17 @@ export function gestures(action: Actions) {
     clearTimeout(pressing);
   }
   window.addEventListener("blur", cancel);
-  window.addEventListener("resize", () => {
-    if (sideWidth) setSideWidth(sideWidth);
+  window.addEventListener("resize", applySideWidth);
+  applySideWidth();
+  window.addEventListener("tsuguspeak-ptt", (e) => {
+    const on = (e as CustomEvent<boolean>).detail;
+    if (on) {
+      e.preventDefault();
+      hold();
+    } else {
+      release();
+    }
   });
-  setSideWidth();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) cancel();
   });

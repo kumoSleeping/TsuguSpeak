@@ -41,6 +41,8 @@ type network struct {
 	modeOrigin   string
 	modeAt       time.Time
 	modeBusy     bool
+	modeDirty    bool
+	modeWant     string
 }
 
 func (d *desktop) setupNetwork(dir string) {
@@ -130,6 +132,10 @@ func (d *desktop) refreshNetMode(origin string, force bool) {
 		return
 	}
 	if d.network.modeBusy {
+		if force {
+			d.network.modeDirty = true
+			d.network.modeWant = origin
+		}
 		return
 	}
 	if !force && d.network.modeOrigin == origin && time.Since(d.network.modeAt) <= 3*time.Second {
@@ -173,6 +179,15 @@ func (d *desktop) refreshNetMode(origin string, force bool) {
 			d.network.modeAt = time.Now()
 			if changed && d.current == origin {
 				d.syncFrame()
+			}
+			if d.network.modeDirty {
+				next := d.network.modeWant
+				if next == "" {
+					next = d.current
+				}
+				d.network.modeDirty = false
+				d.network.modeWant = ""
+				d.refreshNetMode(next, true)
 			}
 		})
 	}()

@@ -159,7 +159,6 @@ func TestSoloOptionHoldAndClear(t *testing.T) {
 func TestSoloOptionToggleTapVsChord(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var down, chorded atomic.Bool
-		var preHeld atomic.Bool
 		var sent []Action
 		s := &shortcuts{
 			registry: fakeRegistry{},
@@ -193,14 +192,12 @@ func TestSoloOptionToggleTapVsChord(t *testing.T) {
 			t.Fatalf("clean tap should toggle, got %v", sent)
 		}
 		// Pressing Option while W/mouse is already held (chorded stays false) must still Toggle.
-		preHeld.Store(true)
 		down.Store(true)
 		time.Sleep(60 * time.Millisecond)
 		synctest.Wait()
 		down.Store(false)
 		time.Sleep(30 * time.Millisecond)
 		synctest.Wait()
-		preHeld.Store(false)
 		if !slices.Equal(sent, []Action{Toggle, Toggle}) {
 			t.Fatalf("tap while another key was already held should toggle, got %v", sent)
 		}
