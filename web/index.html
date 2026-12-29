@@ -16,10 +16,8 @@
         document.documentElement.dataset.theme = t === "dark" ? "dark" : "light";
       })();
     </script>
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%20aria-hidden%3D%22true%22%3E%20%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%23222%22%20/%3E%20%3Cpath%20d%3D%22M12%2018h20v5.5h-7V46h-6V23.5h-7z%22%20fill%3D%22%23fff%22%20/%3E%20%3Cpath%20d%3D%22M45%2033.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4%200-5.7%201.5-5.7%204%200%205.4%2012.7%202.6%2012.7%208.4%200%202.7-2.6%204.4-6.3%204.4-3.500%200-6.200-1.500-7.300-4.300%22%20transform%3D%22translate%283.5%20-1.5%29%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%225%22%20/%3E%20%3C/svg%3E"
-    />
+    <link rel="icon" type="image/svg+xml" href="/favicon-badge.svg" />
+    <link rel="apple-touch-icon" sizes="144x144" href="/tsuguspeak-144.png" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -39,17 +37,7 @@
     </div>
     <section id="welcome" hidden>
       <div class="brand">
-        <svg width="24" height="24" viewBox="0 0 64 64" aria-hidden="true">
-          <rect width="64" height="64" rx="14" fill="var(--ink)" />
-          <path d="M12 18h20v5.5h-7V46h-6V23.5h-7z" fill="var(--paper)" />
-          <path
-            d="M45 33.2c-1.2-2.6-3.6-3.9-6.6-3.9-3.4 0-5.7 1.5-5.7 4 0 5.4 12.7 2.6 12.7 8.4 0 2.7-2.6 4.4-6.3 4.4-3.500 0-6.200-1.500-7.300-4.300"
-            transform="translate(3.5 -1.5)"
-            fill="none"
-            stroke="var(--paper)"
-            stroke-width="5"
-          />
-        </svg>
+        <img src="/tsuguspeak-144.png" width="28" height="28" alt="" />
         TsuguSpeak
       </div>
       <div id="wave" aria-hidden="true"></div>

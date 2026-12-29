@@ -15,6 +15,9 @@ var windowIcon []byte
 //go:embed icons/dock.png
 var dockIcon []byte
 
+//go:embed icons/tray.png
+var trayIcon []byte
+
 //go:embed icons/template.png
 var trayTemplate []byte
 
@@ -23,15 +26,19 @@ func item(label, acc string, click func()) *mygo.MenuItem {
 }
 
 func (d *desktop) setupMenu() {
-	icon := windowIcon
+	icon := trayIcon
 	mac := runtime.GOOS == "darwin"
 	if mac {
 		if err := mygo.App.Dock.SetIcon(dockIcon); err != nil {
 			log.Printf("dock icon: %v", err)
 		}
 		icon = trayTemplate
-	} else if err := d.win.SetIcon(windowIcon); err != nil {
-		log.Printf("window icon: %v", err)
+	} else if runtime.GOOS != "windows" {
+		// On Windows let MyGo use the multi-size icon group from the EXE.
+		// SetIcon would resample one photo for both large and small icons.
+		if err := d.win.SetIcon(windowIcon); err != nil {
+			log.Printf("window icon: %v", err)
+		}
 	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "tsuguspeak", ToolTip: name, Icon: icon, IconIsTemplate: mac})
 	if err != nil {

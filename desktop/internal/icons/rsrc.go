@@ -8,7 +8,7 @@ import (
 )
 
 // rsrcObject is a COFF object of one .rsrc section: the icons (RT_ICON 1…n) and their group
-// (RT_GROUP_ICON 3), the data entries' addresses relocated (ADDR32NB) by the linker.
+// (RT_GROUP_ICON 1 for MyGo), the data entries' addresses relocated (ADDR32NB) by the linker.
 func rsrcObject(machine, relocType uint16, sizes []int, imgs [][]byte) []byte {
 	const (
 		rtIcon      = 3
@@ -38,7 +38,7 @@ func rsrcObject(machine, relocType uint16, sizes []int, imgs [][]byte) []byte {
 	for i, b := range imgs {
 		leaves = append(leaves, leaf{rtIcon, uint32(i + 1), b})
 	}
-	leaves = append(leaves, leaf{rtGroupIcon, 3, group.Bytes()})
+	leaves = append(leaves, leaf{rtGroupIcon, 1, group.Bytes()})
 
 	dirSize := func(n int) int { return 16 + 8*n }
 	// Layout: root dir; one name dir per type; one language dir per leaf; data entries; data.

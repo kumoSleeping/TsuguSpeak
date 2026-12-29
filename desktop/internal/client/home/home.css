@@ -17,7 +17,6 @@
   --err: oklch(.62 .21 27);
   --ease: cubic-bezier(.25, .85, .35, 1);
 }
-@media (prefers-color-scheme: dark) { .brand img { filter: invert(1) } }
 :root[data-dark=true] {
   color-scheme: dark;
   --paper: oklch(.18 0 0);
