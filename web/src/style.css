@@ -832,15 +832,122 @@ svg.i {
   height: 28px;
   margin-bottom: 2px;
 }
-.scale .choose {
+.zoom-ctl {
+  --z: 0.78;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
   justify-self: start;
-  height: 26px;
-  margin-left: -8px;
-  padding: 0 6px 0 8px;
-  color: var(--ink-2);
-  font-size: 12px;
+  width: 100%;
+  max-width: 158px;
+  min-width: 126px;
+  height: 28px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--picked);
+  box-shadow: var(--picked-shadow);
+  overflow: hidden;
   -webkit-user-select: none;
   user-select: none;
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.zoom-ctl.boop {
+  animation: zoom-boop 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.scale .choose.zmid {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 22px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 4px 1px;
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.scale .choose.zmid .i {
+  transform: none;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+.scale .choose.zmid[aria-expanded="true"] .i {
+  transform: rotate(180deg);
+}
+@media (hover: hover) {
+  .scale .choose.zmid:hover {
+    color: var(--ink);
+  }
+}
+.zbtn {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--ink-2);
+  transition:
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out),
+    transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.zbtn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+@media (hover: hover) {
+  .zbtn:not(:disabled):hover {
+    color: var(--ink);
+    background: var(--fill-2);
+  }
+}
+.zbtn:not(:disabled):active {
+  transform: scale(0.78);
+}
+.zoom-track {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 99px;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none;
+}
+.zoom-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 99px;
+  background: color-mix(in oklch, var(--run) 72%, transparent);
+  transform-origin: left center;
+  transform: scaleX(var(--z));
+  transition: transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes zoom-boop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.045, 0.96);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.scale.bare .zoom-ctl {
+  visibility: hidden;
 }
 #tracks .scale {
   -webkit-user-select: none;
@@ -984,10 +1091,52 @@ html.scrubbing * {
   align-items: center;
 }
 .av-btn {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
   border-radius: 50%;
+}
+/* Charge-to-duck loading ring around every OTHER teammate's avatar when pulling
+   one teammate past 100%. Fills clockwise 0->360deg before smoothly lowering them. */
+.av-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    var(--run) calc(var(--charge, 0) * 1turn),
+    color-mix(in oklch, var(--ink) 13%, transparent) 0
+  );
+  -webkit-mask-image: radial-gradient(closest-side, transparent calc(100% - 2.6px), #000 calc(100% - 2px));
+  mask-image: radial-gradient(closest-side, transparent calc(100% - 2.6px), #000 calc(100% - 2px));
+  opacity: 0;
+  transform: scale(0.92);
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  pointer-events: none;
+}
+.tr.charging .av-btn::after {
+  opacity: 1;
+  transform: scale(1);
+}
+.tr.charged .av-btn::after {
+  opacity: 0.92;
+  transform: scale(1);
+  animation: charge-complete 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes charge-complete {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 .who-meta {
   flex: 1;
@@ -1042,7 +1191,6 @@ html.scrubbing * {
 .hfader {
   --v: 1;
   --pull: 0px;
-  --tension: 0;
   position: relative;
   z-index: 1;
   display: flex;
@@ -1081,15 +1229,12 @@ html.scrubbing * {
     height var(--dur-1) var(--ease-out),
     background-color var(--dur-1) var(--ease-out);
 }
-.hfader.dragging .hf-track {
-  height: 5px;
+.hfader.dragging .hf-track,
+.hfader.tension .hf-track {
+  height: 4.5px;
   transition:
     height var(--dur-1) var(--ease-out),
     background-color var(--dur-1) var(--ease-out);
-}
-.hfader.tension .hf-track {
-  height: 5px;
-  transition: background-color var(--dur-1) var(--ease-out);
 }
 .hf-fill {
   position: absolute;
@@ -1119,80 +1264,12 @@ html.scrubbing * {
 .hfader.zero .hf-fill {
   opacity: 0;
 }
-/* Magnetic detent spark sliding ahead at the right edge while pulling toward focus snap. */
-.hf-notch {
-  position: absolute;
-  top: 50%;
-  right: -2px;
-  width: 2.5px;
-  height: calc(5px + var(--tension) * 9px);
-  border-radius: 99px;
-  background: var(--run);
-  opacity: calc(var(--tension) * 0.95);
-  transform: translateY(-50%) scaleX(calc(0.6 + var(--tension) * 0.6));
-  box-shadow: 0 0 calc(var(--tension) * 8px) color-mix(in oklch, var(--run) 65%, transparent);
-  pointer-events: none;
+.tr.charging .f-pct {
+  color: var(--ink-2);
 }
-.hfader.tension .hf-notch::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: 99px;
-  background: color-mix(in oklch, var(--run) 25%, transparent);
-}
-.hfader.snapped .hf-track,
-.tr.focus-snap .hf-track {
-  animation: hf-detent-recoil 280ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.tr.focus-snap .hf-track::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  right: -2px;
-  width: 10px;
-  height: 10px;
-  margin-top: -5px;
-  border-radius: 50%;
-  background: var(--run);
-  pointer-events: none;
-  animation: hf-snap-ring 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-.tr.focus-snap::before {
-  animation: hf-row-flash 420ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.tr.focus-snap .f-pct {
+.tr.charged .f-pct {
   color: var(--run);
-  font-weight: 600;
-  transform: scale(1.1);
-}
-@keyframes hf-detent-recoil {
-  0% {
-    transform: scaleX(1.12) scaleY(1.25);
-  }
-  42% {
-    transform: scaleX(0.96) scaleY(0.95);
-  }
-  100% {
-    transform: none;
-  }
-}
-@keyframes hf-snap-ring {
-  0% {
-    opacity: 0.9;
-    transform: scale(0.5);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(3.4);
-  }
-}
-@keyframes hf-row-flash {
-  0% {
-    background: color-mix(in oklch, var(--run) 16%, transparent);
-  }
-  100% {
-    background: transparent;
-  }
+  font-weight: 550;
 }
 @media (hover: hover) {
   .hfader:hover .hf-track {

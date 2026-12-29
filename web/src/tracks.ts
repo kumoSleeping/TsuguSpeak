@@ -1,10 +1,9 @@
 import { records, type api as endpoints, type Member } from "./api";
 import type { AudioEngine } from "./audio";
-import { jump } from "./chat";
 import type { ScrubSnapshot } from "./mix";
 import type { Model } from "./model";
 import { moment, point, quiet, Timeline } from "./timeline";
-import { $, all, chooser, list, notice, pref, reduced } from "./ui";
+import { $, all, list, pref, reduced } from "./ui";
 
 const second = 1000,
   minute = 60 * second,
@@ -23,12 +22,27 @@ const shortest = 10 * second,
 const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400].map(
   (s) => s * second,
 );
+const zoomStops = [
+  10 * second,
+  15 * second,
+  30 * second,
+  minute,
+  2 * minute,
+  5 * minute,
+  15 * minute,
+  30 * minute,
+  hour,
+  3 * hour,
+  6 * hour,
+  12 * hour,
+  day,
+];
 const two = (n: number) => String(n).padStart(2, "0");
 const clip = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
 
-/** What stands over the tracks: how much time they show, that time, and the way back to now. */
+/** What stands over the tracks: a roomy rounded zoom capsule, the time axis, and the way back to now. */
 export const ruler = (shown: boolean, uneven: boolean) =>
-  `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}>${chooser("span", "时间范围")}<div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
+  `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}><div class="zoom-ctl" role="group" aria-label="缩放时间轴"><button class="zbtn" type="button" data-zoom="out" aria-label="拉远时间轴" title="拉远时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button><button class="choose zmid" type="button" data-pick="span" aria-label="时间范围" aria-haspopup="listbox" aria-expanded="false"><span>1 分钟</span><svg class="i" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="zbtn" type="button" data-zoom="in" aria-label="拉近时间轴" title="拉近时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button><i class="zoom-track" aria-hidden="true"><b class="zoom-fill"></b></i></div><div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
 export const track = (id: string, recorded: boolean) =>
   `<div class="lane">${recorded ? `<canvas class="wave" data-cv="${id}"></canvas>` : '<span class="norec xs">未记录</span>'}</div>`;
 /** Flat hairline horizontal volume bar under the teammate's name (Scheme A),
@@ -37,7 +51,7 @@ export const fader = (id: string, name: string, factor: number) => {
   const pct = Math.round(factor * 100),
     dim = factor < 0.995,
     text = pct ? pct + "%" : "静音";
-  return `<button class="hfader${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" draggable="false" data-duck="${id}" aria-label="${name}的音量" title="左右拖动或滚轮调节，继续右拉压低其他人，单击 15%，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><span class="hf-track" aria-hidden="true"><i class="hf-fill"></i><b class="hf-notch"></b></span></button>`;
+  return `<button class="hfader${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" draggable="false" data-duck="${id}" aria-label="${name}的音量" title="左右拖动或滚轮调节，拉过 100% 转满蓄力环后继续右拉压低其他人，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><span class="hf-track" aria-hidden="true"><i class="hf-fill"></i></span></button>`;
 };
 
 type ScrubState = {
@@ -164,6 +178,15 @@ export class Tracks {
     if (key) {
       key.inert = this.live;
       key.classList.toggle("on", !this.live);
+    }
+    const z = clip(1 - Math.log(this.goal / shortest) / Math.log(longest / shortest), 0, 1);
+    const zctl = $(".scale .zoom-ctl");
+    if (zctl) {
+      zctl.style.setProperty("--z", z.toFixed(3));
+      const zOut = $(".scale [data-zoom=out]") as HTMLButtonElement | null;
+      const zIn = $(".scale [data-zoom=in]") as HTMLButtonElement | null;
+      if (zOut) zOut.disabled = this.goal >= longest * 0.99;
+      if (zIn) zIn.disabled = this.goal <= shortest * 1.01;
     }
     this.pills = all(".scale .pill.on").reduce((sum, b) => sum + b.offsetWidth + 4, 0);
   }
@@ -300,14 +323,6 @@ export class Tracks {
     this.touch();
     this.say();
   }
-  /** The chat goes to what was said there by then. */
-  private find(x: number) {
-    const t = this.end - (1 - x) * this.span,
-      far = (at: number) => Math.abs(at * second - t);
-    const said = this.m.logs.filter((l) => l.kind === "chat").sort((a, b) => far(a.created_at) - far(b.created_at))[0];
-    if (said && far(said.created_at) <= Math.max(2 * minute, this.span / 20)) jump(String(said.id));
-    else notice("附近没有消息");
-  }
 
   private syncKnobs(activeId?: string) {
     const box = $("#tracks");
@@ -370,12 +385,33 @@ export class Tracks {
         e.preventDefault();
     });
 
-    // Horizontal hairline fader: drag left lowers target; pulling past 100% stretches
-    // with rubber-band tension and clicks into focus mode, lowering everyone else.
+    // Horizontal hairline fader: drag left lowers target; pulling past 100% fills a
+    // clockwise charge ring around every other teammate's avatar. Once full, pulling
+    // further right smoothly lowers them from 100% downward without any harsh snap.
     const rangePx = 92,
-      snapPx = 38,
-      unsnapPx = 22,
-      pushRangePx = 72;
+      snapPx = 44,
+      unsnapPx = 30,
+      pushRangePx = 96;
+    const setOtherCharge = (targetId: string, charge: number, full: boolean) => {
+      for (const el of all<HTMLElement>("#tracks [data-duck]")) {
+        const row = el.closest<HTMLElement>(".tr");
+        if (!row) continue;
+        if (el.dataset.duck === targetId || (charge <= 0 && !full)) {
+          row.classList.remove("charging", "charged");
+          row.style.removeProperty("--charge");
+        } else {
+          row.style.setProperty("--charge", (full ? 1 : charge).toFixed(3));
+          row.classList.toggle("charging", !full);
+          row.classList.toggle("charged", full);
+        }
+      }
+    };
+    const clearCharge = () => {
+      for (const row of all<HTMLElement>("#tracks .tr.charging, #tracks .tr.charged")) {
+        row.classList.remove("charging", "charged");
+        row.style.removeProperty("--charge");
+      }
+    };
     room.addEventListener("pointerdown", (e) => {
       const el = (e.target as Element).closest<HTMLElement>("[data-duck]");
       if (!el || e.button || !e.isPrimary) return;
@@ -410,46 +446,36 @@ export class Tracks {
       const s0 = s.snap.start.get(s.id) ?? 1,
         needPx = (1 - s0) * rangePx,
         overPx = dx - needPx,
-        canFocus = s.snap.start.size > 1,
-        row = s.el.closest<HTMLElement>(".tr");
+        canFocus = s.snap.start.size > 1;
       if (overPx <= 0 || !canFocus) {
         s.snapped = false;
         s.el.style.setProperty("--pull", "0px");
-        s.el.style.setProperty("--tension", "0");
         s.el.classList.remove("tension", "snapped");
-        row?.classList.remove("focus-snap");
+        clearCharge();
         this.audio.scrub(s.snap, s.id, Math.min(1 - s0, dx / rangePx));
       } else {
         if (!s.snapped && overPx >= snapPx) {
           s.snapped = true;
-          s.el.style.setProperty("--pull", "0px");
-          s.el.style.setProperty("--tension", "0");
           s.el.classList.remove("tension");
           s.el.classList.add("snapped");
-          if (row) {
-            row.classList.remove("focus-snap");
-            void row.offsetWidth;
-            row.classList.add("focus-snap");
-          }
           try {
-            navigator.vibrate?.(12);
+            navigator.vibrate?.(8);
           } catch {}
         } else if (s.snapped && overPx < unsnapPx) {
           s.snapped = false;
           s.el.classList.remove("snapped");
-          row?.classList.remove("focus-snap");
         }
         if (s.snapped) {
-          const push = 0.5 + Math.min(0.5, (Math.max(0, overPx - snapPx) / pushRangePx) * 0.5);
+          const push = Math.min(1, Math.max(0, overPx - snapPx) / pushRangePx);
           s.el.style.setProperty("--pull", "0px");
-          s.el.style.setProperty("--tension", "0");
+          setOtherCharge(s.id, 1, true);
           this.audio.scrub(s.snap, s.id, 1 - s0 + push);
         } else {
-          const pull = Math.min(18, overPx * 0.45);
-          const tension = Math.min(1, overPx / snapPx);
+          const pull = Math.min(6, overPx * 0.14);
+          const charge = Math.min(1, overPx / snapPx);
           s.el.style.setProperty("--pull", `${pull.toFixed(1)}px`);
-          s.el.style.setProperty("--tension", tension.toFixed(3));
           s.el.classList.add("tension");
+          setOtherCharge(s.id, charge, false);
           this.audio.scrub(s.snap, s.id, 1 - s0);
         }
       }
@@ -460,12 +486,10 @@ export class Tracks {
       if (!s || (e && s.pointer !== e.pointerId)) return;
       this.scrub = undefined;
       s.el.style.setProperty("--pull", "0px");
-      s.el.style.setProperty("--tension", "0");
       s.el.classList.remove("dragging", "tension", "snapped");
+      clearCharge();
       $("#tracks")?.classList.remove("scrubbing");
       document.documentElement.classList.remove("scrubbing");
-      const row = s.el.closest<HTMLElement>(".tr");
-      if (row) window.setTimeout(() => row.classList.remove("focus-snap"), 420);
       if (s.moved) {
         this.scrubbedAt = performance.now();
         this.changed();
@@ -554,7 +578,6 @@ export class Tracks {
     const up = (e: PointerEvent) => {
       if (!down.delete(e.pointerId)) return;
       room.classList.remove("pulling");
-      if (e.type === "pointerup" && !pulled) this.find(x(e));
     };
     room.addEventListener("pointerup", up);
     room.addEventListener("pointercancel", up);
@@ -563,7 +586,24 @@ export class Tracks {
       this.dirty = true;
     });
 
+    const stepZoom = (dir: "in" | "out") => {
+      const anchor = this.live ? 1 : 0.5;
+      const target =
+        dir === "in"
+          ? [...zoomStops].reverse().find((s) => s < this.goal * 0.95) ?? shortest
+          : zoomStops.find((s) => s > this.goal * 1.05) ?? longest;
+      const ctl = $(".scale .zoom-ctl");
+      if (ctl && !reduced()) {
+        ctl.classList.remove("boop");
+        void ctl.offsetWidth;
+        ctl.classList.add("boop");
+      }
+      this.zoom(target, anchor);
+    };
+
     room.addEventListener("click", (e) => {
+      const zbtn = (e.target as Element).closest<HTMLButtonElement>(".scale [data-zoom]");
+      if (zbtn) return stepZoom(zbtn.dataset.zoom === "in" ? "in" : "out");
       const b = (e.target as Element).closest<HTMLElement>(".scale .now,.scale .choose");
       if (b?.matches(".now")) this.now();
       else if (b) {
@@ -571,12 +611,12 @@ export class Tracks {
           b,
           spans.map(([ms, label]) => ({ value: String(ms), label })),
           String(this.goal),
-          (ms) => this.zoom(+ms),
+          (ms) => this.zoom(+ms, this.live ? 1 : 0.5),
         );
         // It stands at the left of the room: it opens to the right.
         const el = $("#list");
         if (!el) return;
-        el.style.left = b.getBoundingClientRect().left + "px";
+        el.style.left = b.closest(".zoom-ctl")!.getBoundingClientRect().left + "px";
         el.style.transformOrigin = "top left";
       }
     });
