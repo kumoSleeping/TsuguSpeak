@@ -66,17 +66,25 @@ func probeSolo(acc string) soloProbe {
 		// VK_MENU is set whenever either Alt key is down; lock keys are toggles, not chords.
 		return vk == 0x12 || vk == 0x14 || vk == 0x90 || vk == 0x91
 	}
-	// Snapshot keys and mouse buttons already held when Alt goes down (e.g. W or LMB in a game).
+	otherModDown := func() bool {
+		for _, k := range others {
+			if down(k) {
+				return true
+			}
+		}
+		return false
+	}
+	// Snapshot non-modifier keys and mouse buttons already held when Alt goes down (e.g. W or LMB in a game).
+	// Holding another modifier (Ctrl, Shift, Win, or the opposite Alt) before Alt still counts as a chord.
 	var base [256]bool
+	var modChord bool
 	return soloProbe{
 		pressed: func() bool {
 			return down(target[0]) || (target[1] != 0 && down(target[1]))
 		},
 		markDown: func() {
 			clear(base[:])
-			for _, k := range others {
-				base[k] = down(k)
-			}
+			modChord = otherModDown()
 			for vk := uint16(0x01); vk <= 0xfe; vk++ {
 				if vk == 0x07 || skip(vk) {
 					continue
@@ -85,10 +93,8 @@ func probeSolo(acc string) soloProbe {
 			}
 		},
 		hadChord: func() bool {
-			for _, k := range others {
-				if down(k) && !base[k] {
-					return true
-				}
+			if modChord || otherModDown() {
+				return true
 			}
 			for vk := uint16(0x01); vk <= 0xfe; vk++ {
 				if vk == 0x07 || skip(vk) {

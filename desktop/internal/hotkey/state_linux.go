@@ -84,13 +84,22 @@ func probeSolo(acc string) soloProbe {
 	}
 	lookup := func(sym uintptr) uint8 { return code(display, sym) }
 	var target [2]uint8
+	otherSyms := []uintptr{0xffe3, 0xffe4, 0xffe1, 0xffe2, 0xffeb, 0xffec}
 	switch acc {
 	case "LAlt":
 		target[0] = lookup(0xffe9)
+		otherSyms = append(otherSyms, 0xffea)
 	case "RAlt":
 		target[0] = lookup(0xffea)
+		otherSyms = append(otherSyms, 0xffe9)
 	case "Alt":
 		target[0], target[1] = lookup(0xffe9), lookup(0xffea)
+	}
+	var otherMods []uint8
+	for _, sym := range otherSyms {
+		if k := lookup(sym); k != 0 {
+			otherMods = append(otherMods, k)
+		}
 	}
 	release := func() { closeDisplay(display); purego.Dlclose(lib) }
 	if target[0] == 0 && target[1] == 0 {
@@ -105,10 +114,19 @@ func probeSolo(acc string) soloProbe {
 
 	var keys, baseKeys [32]byte
 	var baseBtn uint32
+	var modChord bool
 	var retRoot, retChild uintptr
 	var rx, ry, wx, wy int32
 	var btnMask uint32
 	down := func(k uint8) bool { return k != 0 && keys[k/8]&(1<<(k%8)) != 0 }
+	otherModDown := func() bool {
+		for _, k := range otherMods {
+			if down(k) {
+				return true
+			}
+		}
+		return false
+	}
 	isTarget := func(k uint8) bool { return k != 0 && (k == target[0] || k == target[1]) }
 	return soloProbe{
 		pressed: func() bool {
@@ -116,12 +134,16 @@ func probeSolo(acc string) soloProbe {
 		},
 		markDown: func() {
 			baseKeys = keys
+			modChord = otherModDown()
 			baseBtn = 0
 			if root != 0 && pointerFn(display, root, &retRoot, &retChild, &rx, &ry, &wx, &wy, &btnMask) != 0 {
 				baseBtn = btnMask & 0x1f00
 			}
 		},
 		hadChord: func() bool {
+			if modChord || otherModDown() {
+				return true
+			}
 			for byteIdx, v := range keys {
 				fresh := v &^ baseKeys[byteIdx]
 				if fresh == 0 {

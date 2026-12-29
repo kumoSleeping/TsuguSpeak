@@ -61,8 +61,23 @@ func probeSolo(acc string) soloProbe {
 	isTarget := func(k uint16) bool {
 		return k == target[0] || (target[1] != 0 && k == target[1])
 	}
+	otherMods := []uint16{59, 62, 56, 60, 55, 54}
+	if acc == "LAlt" {
+		otherMods = append(otherMods, 61)
+	} else if acc == "RAlt" {
+		otherMods = append(otherMods, 58)
+	}
+	otherModDown := func() bool {
+		for _, k := range otherMods {
+			if down(0, k) {
+				return true
+			}
+		}
+		return false
+	}
 	var baseKeys [2]uint64
 	var basePointer uint32
+	var modChord bool
 	snapshotKeys := func() [2]uint64 {
 		var bm [2]uint64
 		for k := uint16(0); k < 128; k++ {
@@ -78,11 +93,15 @@ func probeSolo(acc string) soloProbe {
 		},
 		markDown: func() {
 			baseKeys = snapshotKeys()
+			modChord = otherModDown()
 			if pointerCount != nil {
 				basePointer = pointerCount()
 			}
 		},
 		hadChord: func() bool {
+			if modChord || otherModDown() {
+				return true
+			}
 			cur := snapshotKeys()
 			if (cur[0]&^baseKeys[0]) != 0 || (cur[1]&^baseKeys[1]) != 0 {
 				return true
