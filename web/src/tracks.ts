@@ -42,7 +42,7 @@ const clip = (v: number, low: number, high: number) => Math.max(low, Math.min(hi
 
 /** What stands over the tracks: a roomy rounded zoom capsule, the time axis, and the way back to now. */
 export const ruler = (shown: boolean, uneven: boolean) =>
-  `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}><div class="zoom-ctl" role="group" aria-label="缩放时间轴"><button class="zbtn" type="button" data-zoom="out" aria-label="拉远时间轴" title="拉远时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button><button class="choose zmid" type="button" data-pick="span" aria-label="时间范围" aria-haspopup="listbox" aria-expanded="false"><span>1 分钟</span><svg class="i" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="zbtn" type="button" data-zoom="in" aria-label="拉近时间轴" title="拉近时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button></div><div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
+  `<div class="scale${shown ? "" : " bare"}"${shown || uneven ? "" : " hidden"}><div class="zoom-ctl" role="group" aria-label="缩放时间轴"><button class="zbtn" type="button" data-zoom="out" aria-label="拉远时间轴" title="拉远时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button><button class="choose zmid" type="button" data-pick="span" aria-label="时间范围" aria-haspopup="listbox" aria-expanded="false"><span>1 分钟</span><svg class="i" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="zbtn" type="button" data-zoom="in" aria-label="拉近时间轴" title="拉近时间轴"><svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg></button></div><div class="ruler wave" role="slider" tabindex="0" aria-label="时间轴" aria-valuemin="0" aria-valuemax="100"><canvas></canvas><span class="pills-left"><button class="pill even${uneven ? " on" : ""}" type="button" data-do="even"${uneven ? "" : " inert"}>恢复</button></span><span class="pills"><button class="pill now" type="button" inert><i></i>实时</button></span></div></div>`;
 export const track = (id: string, recorded: boolean) =>
   `<div class="lane">${recorded ? `<canvas class="wave" data-cv="${id}"></canvas>` : '<span class="norec xs">未记录</span>'}</div>`;
 /** Flat hairline horizontal volume bar under the teammate's name (Scheme A),
@@ -115,7 +115,8 @@ export class Tracks {
   /** While it zooms, the moment that stays where it is. */
   private held?: { x: number; t: number };
   private width = 0;
-  /** What the keys over its right end take. */
+  /** What the keys over its left and right ends take. */
+  private leftPill = 0;
   private pills = 0;
   private moved = 0;
   private hover = -1;
@@ -131,6 +132,7 @@ export class Tracks {
   private lastScaleWidth = 0;
   private lastScaleLogs = -1;
   private lastScaleLive = false;
+  private lastScaleLeftPill = -1;
   private lastScalePills = -1;
   private lastScaleTheme = "";
 
@@ -255,7 +257,8 @@ export class Tracks {
     const zIn = $(".scale [data-zoom=in]") as HTMLButtonElement | null;
     if (zOut) zOut.disabled = this.goal >= longest * 0.99;
     if (zIn) zIn.disabled = this.goal <= shortest * 1.01;
-    this.pills = all(".scale .pill.on").reduce((sum, b) => sum + b.offsetWidth + 4, 0);
+    this.leftPill = all(".scale .pills-left .pill.on").reduce((sum, b) => sum + b.offsetWidth + 4, 0);
+    this.pills = all(".scale .pills .pill.on").reduce((sum, b) => sum + b.offsetWidth + 4, 0);
   }
 
   private wake() {
@@ -776,6 +779,7 @@ export class Tracks {
       this.width !== this.lastScaleWidth ||
       this.span !== this.lastScaleSpan ||
       this.live !== this.lastScaleLive ||
+      this.leftPill !== this.lastScaleLeftPill ||
       this.pills !== this.lastScalePills ||
       logCount !== this.lastScaleLogs ||
       themeKey !== this.lastScaleTheme ||
@@ -787,6 +791,7 @@ export class Tracks {
       this.lastScaleWidth = this.width;
       this.lastScaleLogs = logCount;
       this.lastScaleLive = this.live;
+      this.lastScaleLeftPill = this.leftPill;
       this.lastScalePills = this.pills;
       this.lastScaleTheme = themeKey;
       this.scale(at, marks, step);
@@ -1030,6 +1035,7 @@ export class Tracks {
     g.textBaseline = "middle";
     g.textAlign = "center";
     const y = h / 2 - 2,
+      left = this.leftPill ? this.leftPill + 6 : 0,
       right = w - Math.max(this.live ? 34 : 0, this.pills ? this.pills + 6 : 0);
     const t = this.hover < 0 ? this.end : this.end - (1 - this.hover) * this.span,
       date = new Date(t).toDateString() === new Date().toDateString() ? "" : this.time(t, day) + " ",
@@ -1042,7 +1048,7 @@ export class Tracks {
       const mark = this.time(t, step),
         half = g.measureText(mark).width / 2,
         x = at(t) / r;
-      if (x - half < 0 || x + half > right) continue;
+      if (x - half < left || x + half > right) continue;
       if (this.hover < 0 || Math.abs(x - spot) > half + wide / 2 + 4) g.fillText(mark, x, y);
     }
     // Where something was written in the chat.
