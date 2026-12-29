@@ -432,7 +432,9 @@ export class View {
     }
     const ps = m.participants(c.id),
       shut = c.locked && !m.joined;
-    room.dataset.phoneMode = shut ? "chat" : m.phoneMode;
+    const mode = shut ? "chat" : m.phoneMode;
+    if (!phone.matches || mode === "chat") m.unreadChat.delete(c.id);
+    room.dataset.phoneMode = mode;
     room.dataset.joined = String(m.joined);
     const layout = c.id + (m.joined ? ":in" : shut ? ":shut" : ":out"),
       changed = this.layout !== layout;
@@ -451,7 +453,7 @@ export class View {
           : `<div class="compose col row"><button id="mode-toggle" class="mode-key only-phone" data-do="phone-mode" type="button"></button>${composer}<button id="voice-dock" class="voice-dock only-phone" data-do="audio" type="button" aria-label="声音设置">${icon("sliders", 16)}<span>声音设置</span></button>${m.joined ? '<button id="talk" class="talk" type="button"></button>' : '<button id="join-here" class="join-key" data-do="join-here" type="button"></button>'}</div>`);
     }
     html($("#facts"), `${channelTile(c)}<b class="cut">${esc(c.name)}</b>`);
-    this.phoneCallBar(shut);
+    this.phoneCallBar();
     if (!shut) this.phoneModeKey(ps.length > 0);
     if (!m.joined) {
       // Looked at from a call elsewhere, or not let in yet: who is there, what is said, and the right-side join button.
@@ -519,23 +521,32 @@ export class View {
     this.messages(changed);
   }
 
+  refreshModeKey() {
+    const c = this.m.selected;
+    if (!c || (c.locked && !this.m.joined)) return;
+    this.phoneModeKey(this.m.participants(c.id).length > 0);
+  }
+
   private phoneModeKey(live: boolean) {
     const btn = document.querySelector<HTMLButtonElement>("#mode-toggle");
     if (!btn) return;
     const voice = this.m.phoneMode === "voice";
-    const label = voice ? "切换到打字" : "切换到语音";
+    const unread = voice && this.m.unreadChat.has(this.m.view);
+    const dot = voice ? unread : live;
+    const label = voice ? (unread ? "切换到打字，有新消息" : "切换到打字") : "切换到语音";
     btn.setAttribute("aria-label", label);
     btn.title = label;
     btn.classList.toggle("live", !voice && live);
-    html(btn, icon(voice ? "message-square" : "audio-lines", 19) + (!voice && live ? '<i class="mode-dot"></i>' : ""));
+    btn.classList.toggle("unread", unread);
+    html(btn, icon(voice ? "message-square" : "audio-lines", 19) + (dot ? '<i class="mode-dot"></i>' : ""));
   }
 
-  private phoneCallBar(shut: boolean) {
+  private phoneCallBar() {
     const bar = document.querySelector<HTMLElement>("#phone-call-bar");
     if (!bar) return;
     const m = this.m,
       room = m.room;
-    const show = Boolean(room && (!m.joined || (!shut && m.phoneMode === "chat")));
+    const show = Boolean(room && !m.joined);
     bar.hidden = !show;
     if (!show || !room) return;
     if (m.media === "other") {

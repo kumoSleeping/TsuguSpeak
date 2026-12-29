@@ -89,6 +89,7 @@ export class Model {
   ms: number | null = null;
   folded = new Set<string>();
   drafts = new Map<string, string>();
+  unreadChat = new Set<string>();
   born = new Set<number>();
   ptt = false;
   controls: Controls = { mic: true, snd: true, temp: false };

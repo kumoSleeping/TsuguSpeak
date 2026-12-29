@@ -10,7 +10,6 @@ import type { Expander, MicGain, TxAudio, TxMeter } from "./tx-audio";
 export type { MicTestMode, MicTestState } from "./mic-test";
 
 const txGainKey = "tsuguspeak.txgain.v2";
-const mobileSpeakerKey = "tsuguspeak.mobile.speaker";
 
 export type AndroidRouteMode = "media" | "call_speaker" | "call_earpiece" | "call_headset" | "call_auto";
 export type AndroidRouteInfo = {
@@ -66,22 +65,6 @@ function parseAndroidRoute(raw: unknown): AndroidRouteInfo | undefined {
   } catch {
     return undefined;
   }
-}
-
-function readMobileSpeakerMode(): MobileSpeakerMode {
-  const native = parseAndroidRoute(androidBridge()?.getAudioRouteJson?.());
-  if (native) return native.mode === "media" ? "media" : "call";
-  try {
-    return localStorage.getItem(mobileSpeakerKey) === "call" ? "call" : "media";
-  } catch {
-    return "media";
-  }
-}
-
-function saveMobileSpeakerMode(mode: MobileSpeakerMode) {
-  try {
-    localStorage.setItem(mobileSpeakerKey, mode);
-  } catch {}
 }
 
 // LiveKit injects public Google/Twilio STUN URLs by default; strip them so Mainland China links
@@ -270,11 +253,15 @@ export class AudioEngine {
   private sinkQueue = Promise.resolve();
   preferredDevice = "";
   preferredOutput = "";
-  mobileSpeakerMode: MobileSpeakerMode = readMobileSpeakerMode();
+  mobileSpeakerMode: MobileSpeakerMode = "media";
   private preloaded = false;
   private icePrimed = false;
   private mutedRelease = false;
   private non48kDevices = new Set<string>();
+  get hasAndroidBridge() {
+    const b = androidBridge();
+    return Boolean(b?.getAudioRouteJson || b?.setAudioRoute);
+  }
   get isMobile() {
     return isMobilePlatform();
   }
@@ -313,6 +300,8 @@ export class AudioEngine {
   ) {
     navigator.mediaDevices?.addEventListener("devicechange", () => void this.devicesChanged());
     if (navigator.mediaDevices) queueMicrotask(() => void this.devicesChanged());
+    const initialRoute = this.androidAudioRoute();
+    if (initialRoute) this.mobileSpeakerMode = initialRoute.mode === "media" ? "media" : "call";
     window.addEventListener("tsugu:android-route", (ev) => {
       const info = parseAndroidRoute((ev as CustomEvent).detail);
       if (info) this.applyMobileSpeakerMode(info.mode === "media" ? "media" : "call");
@@ -332,19 +321,10 @@ export class AudioEngine {
 
   setAndroidAudioRoute(mode: AndroidRouteMode | string) {
     androidBridge()?.setAudioRoute?.(mode);
-    const next: MobileSpeakerMode = mode === "media" ? "media" : "call";
-    saveMobileSpeakerMode(next);
-    this.applyMobileSpeakerMode(next);
+    this.applyMobileSpeakerMode(mode === "media" ? "media" : "call");
   }
 
   setMobileSpeakerMode(mode: MobileSpeakerMode) {
-    saveMobileSpeakerMode(mode);
-    const bridge = androidBridge();
-    if (bridge?.setAudioRoute) {
-      const cur = this.androidAudioRoute();
-      if (mode === "media" && cur?.mode !== "media") bridge.setAudioRoute("media");
-      else if (mode === "call" && (!cur || cur.mode === "media")) bridge.setAudioRoute("call_auto");
-    }
     this.applyMobileSpeakerMode(mode);
   }
 
@@ -820,25 +800,18 @@ export class AudioEngine {
         t.bufferTargetMs = null;
         continue;
       }
-      const received = t.packets?.received ?? 0;
-      const lost = t.packets?.lost ?? 0;
-      // WebRTC inbound-rtp jitter freezes at its last reading when DTX stops incoming packets.
-      const jitter = received > 0 ? t.jitter : null;
       const activeConcealed = t.audio && t.audio.silent !== null ? Math.max(0, t.audio.concealed - t.audio.silent) : 0;
-      // Ignore sub-frame Opus DTX talkspurt-end tails; react to real audible PLC bursts.
-      const audibleGlitch =
-        activeConcealed >= 960 && (lost > 0 || (jitter !== null && jitter >= 12) || activeConcealed >= 1920);
       const cur = peer.bufferTargetMs ?? 0;
       let need = 0;
-      if (jitter !== null && jitter >= 22) need = Math.max(need, Math.ceil((jitter * 2.2) / 20) * 20);
-      if (audibleGlitch) need = Math.max(need, (cur || 60) + 20);
+      if (t.jitter !== null && t.jitter >= 22) need = Math.max(need, Math.ceil((t.jitter * 2.2) / 20) * 20);
+      if (activeConcealed > 0) need = Math.max(need, (cur || 60) + 20);
       if (need > 0) {
         peer.calmTicks = 0;
         const next = Math.min(180, Math.max(60, need));
         if (next > cur) this.applyBufferTarget(peer, next);
-      } else if (cur > 0 && (jitter === null || jitter < 20) && !audibleGlitch) {
+      } else if (cur > 0 && (t.jitter === null || t.jitter < 20) && activeConcealed === 0) {
         peer.calmTicks = (peer.calmTicks ?? 0) + 1;
-        if (peer.calmTicks >= 3) {
+        if (peer.calmTicks >= 5) {
           peer.calmTicks = 0;
           this.applyBufferTarget(peer, cur - 20 >= 60 ? cur - 20 : 0);
         }
@@ -1050,7 +1023,10 @@ export class AudioEngine {
     // Device IDs can be redacted before the first permission grant.
     const visible = list.some((d) => d.deviceId);
     const knownInputs = new Set(list.filter((d) => d.kind === "audioinput").map((d) => d.deviceId));
-    for (const id of this.non48kDevices) if (id && !knownInputs.has(id)) this.non48kDevices.delete(id);
+    for (const key of this.non48kDevices) {
+      const id = key.split("\0")[0];
+      if (id && !knownInputs.has(id)) this.non48kDevices.delete(key);
+    }
     const input = has("audioinput", this.preferredDevice) ? this.preferredDevice : "";
     const output = has("audiooutput", this.preferredOutput) ? this.preferredOutput : "";
     if (visible || !list.length) {
@@ -1234,16 +1210,22 @@ export class AudioEngine {
     return input;
   }
 
+  private rawRateKey(device = this.device) {
+    return `${device}\0${this.echo}`;
+  }
+
   private adopt(input: Input) {
     // A device may ignore the requested capture rate even with a 48 kHz graph.
-    // Remember when an unprocessed track reports non-48 kHz so stopping input.raw or
-    // enabling browser noiseSuppression (which resamples to 48 kHz) never oscillates back.
+    // Remember per-(device, echo) when an unprocessed track reports non-48 kHz so stopping
+    // input.raw or enabling browser noiseSuppression never oscillates, while turning echo back
+    // on immediately re-probes 48 kHz RNNoise without needing a page reload.
     const expected = this.useModel;
     const first = !this.input;
     const settings = input.raw.getSettings();
     if (settings.noiseSuppression !== true && settings.sampleRate) {
-      if (settings.sampleRate === 48000) this.non48kDevices.delete(input.device);
-      else this.non48kDevices.add(input.device);
+      const key = this.rawRateKey(input.device);
+      if (settings.sampleRate === 48000) this.non48kDevices.delete(key);
+      else this.non48kDevices.add(key);
     }
     this.input = input;
     if (first) void this.devicesChanged();
@@ -1395,11 +1377,11 @@ export class AudioEngine {
       this.workletFailed ||
       !this.ctx?.audioWorklet ||
       this.ctx.sampleRate !== 48000 ||
-      this.non48kDevices.has(this.device)
+      this.non48kDevices.has(this.rawRateKey())
     )
       return false;
     const settings = this.input?.device === this.device ? this.input.raw.getSettings() : undefined;
-    if (settings?.noiseSuppression === true) return false;
+    if (settings?.noiseSuppression === true && settings.echoCancellation === this.echo) return false;
     const rate = settings?.sampleRate;
     return !rate || rate === 48000;
   }

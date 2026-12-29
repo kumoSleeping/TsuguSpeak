@@ -122,7 +122,7 @@ export function gestures(action: Actions) {
       action.openAudio &&
       el.closest("#me, .compose") &&
       !el.closest("#ats") &&
-      !(el.matches("textarea,input") && (el as HTMLInputElement | HTMLTextAreaElement).value)
+      !(el.matches("textarea") && document.activeElement === el && el.clientHeight >= 200 && el.scrollHeight > el.clientHeight + 8)
     ) {
       pull = { id: e.pointerId, x: e.clientX, y: e.clientY, done: false };
     } else {
@@ -181,7 +181,7 @@ export function gestures(action: Actions) {
       const dx = e.clientX - pull.x,
         dy = e.clientY - pull.y;
       if (Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy)) pull = undefined;
-      else if (dy < -42 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+      else if (dy < -28 && Math.abs(dy) > Math.abs(dx) * 1.25) {
         pull.done = true;
         skip = true;
         clearTimeout(pressing);

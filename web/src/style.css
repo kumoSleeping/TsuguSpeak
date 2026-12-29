@@ -2701,22 +2701,21 @@ a.act {
   pointer-events: none;
   transition: opacity var(--fade) var(--ease);
 }
-.scope i::before {
-  content: "";
+.scope .gate-grip {
   position: absolute;
-  right: -6px;
-  top: -14.25px;
-  width: 48px;
-  height: 30px;
+  right: -8px;
+  top: -16px;
+  width: 52px;
+  height: 34px;
   pointer-events: auto;
   touch-action: none;
   cursor: ns-resize;
 }
-.scope i::after {
+.scope .gate-grip::after {
   content: "";
   position: absolute;
-  right: -2px;
-  top: -6.25px;
+  right: 6px;
+  top: 10px;
   width: 20px;
   height: 14px;
   border-radius: 999px;
@@ -2724,16 +2723,13 @@ a.act {
   box-shadow:
     0 0 0 0.5px oklch(0 0 0/0.16),
     0 1px 4px oklch(0 0 0/0.24);
-  pointer-events: auto;
-  touch-action: none;
-  cursor: ns-resize;
 }
 /* By itself it moves with the room's noise: thinner, no handle on mouse until hovered, always grabbable on touch. */
 .scope.auto:not(:hover, .on) i {
   background: var(--ink-4);
 }
 @media (hover: hover) and (pointer: fine) {
-  .scope.auto:not(:hover, .on) i::after {
+  .scope.auto:not(:hover, .on) .gate-grip::after {
     opacity: 0;
   }
 }
@@ -3784,6 +3780,14 @@ code.ver {
   .who .face {
     width: 24px;
     height: 24px;
+  }
+  #me,
+  .compose,
+  .compose #txt {
+    touch-action: none;
+  }
+  #ats {
+    touch-action: pan-y;
   }
   #me {
     position: absolute;

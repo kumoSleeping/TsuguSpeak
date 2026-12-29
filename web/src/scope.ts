@@ -17,7 +17,7 @@ const fmtDb = (db: number) => `${db > 0 ? "+" : ""}${db} dB`.replace("-", "−")
 const modes = ["自动", "手动", "关"];
 
 export const scope = (a: AudioEngine) =>
-  `<div class="scope" id="scope" role="slider" tabindex="0" aria-label="门限与电平" aria-orientation="vertical" aria-valuemin="${low}" aria-valuemax="${top}"><canvas></canvas><span class="meter-note" id="meter-note" aria-live="polite"></span><i></i></div>
+  `<div class="scope" id="scope" role="slider" tabindex="0" aria-label="门限与电平" aria-orientation="vertical" aria-valuemin="${low}" aria-valuemax="${top}"><canvas></canvas><span class="meter-note" id="meter-note" aria-live="polite"></span><i><b class="gate-grip" aria-hidden="true"></b></i></div>
   ${line("门限", `<span class="val num" id="gate-db"></span>${segments("gate", "门限", mode(a), modes)}`, "gauge")}
   ${line("自动增益", `<span class="val num auto-db" id="auto-gain-db"></span>${toggle("auto-gain", a.micGain.auto, "自动增益")}`, "audio-lines")}
   ${line("手动增益", `${slider("mic-gain", "手动增益", a.micGain.manualDb + 12, 30)}<span class="val num manual-db" id="mic-gain-db"></span>`, "volume-2")}`;
@@ -28,6 +28,7 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
   const box = $("#scope", panel),
     canvas = $<HTMLCanvasElement>("canvas", box),
     handle = $("i", box),
+    grip = $<HTMLElement>(".gate-grip", box),
     value = $("#gate-db", panel),
     note = $("#meter-note", panel),
     keys = $("[data-seg=gate]", panel),
@@ -113,27 +114,30 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     const r = box.getBoundingClientRect();
     set(low * ((e.clientY - r.top) / r.height));
   };
-  box.onpointerdown = (e) => {
-    if (e.button) return;
-    if (e.pointerType === "touch") {
-      const r = box.getBoundingClientRect();
-      const handleY = r.top + (height() / low) * r.height;
-      const onHandle = e.target === handle || handle.contains(e.target as Node);
-      const inGrip = e.clientX >= r.right - 52 && Math.abs(e.clientY - handleY) <= 20;
-      if ((!onHandle && !inGrip) || e.clientX < r.right - 56) return;
-    }
+  const startDrag = (target: HTMLElement, e: PointerEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     box.focus({ preventScroll: true });
-    box.setPointerCapture(e.pointerId);
+    target.setPointerCapture(e.pointerId);
     box.classList.add("on");
     at(e);
-    box.onpointermove = at;
+    target.onpointermove = at;
   };
-  box.onlostpointercapture = () => {
-    box.onpointermove = null;
+  const endDrag = (target: HTMLElement) => {
+    target.onpointermove = null;
     box.classList.remove("on");
     keep();
   };
+  grip.onpointerdown = (e) => {
+    if (e.button) return;
+    startDrag(grip, e);
+  };
+  grip.onlostpointercapture = () => endDrag(grip);
+  box.onpointerdown = (e) => {
+    if (e.button || e.pointerType === "touch") return;
+    startDrag(box, e);
+  };
+  box.onlostpointercapture = () => endDrag(box);
   box.onkeydown = (e) => {
     const step = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 6, PageDown: -6 }[e.key];
     if (!step) return;

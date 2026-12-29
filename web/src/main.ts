@@ -172,7 +172,6 @@ function start() {
           signedIn(event.data.me.id);
           login.signedIn();
           snapshot(event.data);
-          window.setTimeout(() => (voice.audio as { preload?: () => void }).preload?.(), 80);
           return;
         case "auth.request.added":
         case "auth.request.updated":
@@ -215,6 +214,14 @@ function start() {
         }
         case "log.appended":
           if ((document.hidden || !document.hasFocus()) && m.named(event.data)) voice.audio.cue("mention");
+          if (
+            event.data.kind === "chat" &&
+            event.data.user_id !== m.user.id &&
+            (m.view !== event.data.channel_id || (phone.matches && m.phoneMode === "voice"))
+          ) {
+            m.unreadChat.add(event.data.channel_id);
+            if (m.view === event.data.channel_id) view.refreshModeKey();
+          }
           return history.append(event.data);
         case "log.deleted":
           return history.remove(event.data.channel_id, event.data.id);
@@ -334,6 +341,7 @@ function action(key: string, b: HTMLElement) {
       return voice.leave();
     case "phone-mode":
       m.phoneMode = m.phoneMode === "voice" ? "chat" : "voice";
+      if (m.phoneMode === "chat") m.unreadChat.delete(m.view);
       view.draw();
       if (m.phoneMode === "chat") view.messages(true);
       return;

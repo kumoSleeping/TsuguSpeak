@@ -62,13 +62,6 @@ type Actions = {
 // What is kept on this device of the sound settings.
 const kept = ["device", "output", "ns", "echo", "cues", "cueVolume"] as const;
 
-type AndroidBridge = {
-  getAudioRouteJson?: () => string;
-  setAudioRoute?: (mode: string) => void;
-};
-
-const androidBridge = () => (window as Window & { TsuguAndroid?: AndroidBridge }).TsuguAndroid;
-
 export class Panels {
   private redraw: (() => void)[] = [];
   private inputs: MediaDeviceInfo[] = [];
@@ -87,9 +80,10 @@ export class Panels {
       // Two kinds of noise suppression were kept apart once: either of them on is this one on.
       if (saved.rnnoise) audio.ns = true;
       m.ptt = saved.ptt === true;
-      this.mobileSpeakerMode = saved.mobileSpeakerMode === "call" ? "call" : "media";
-      audio.mobileSpeakerMode = this.mobileSpeakerMode;
-      if (saved.mobileSpeakerMode === "media" || saved.mobileSpeakerMode === "call") {
+      if (audio.hasAndroidBridge) {
+        this.mobileSpeakerMode = audio.androidAudioRoute()?.mode === "media" ? "media" : "call";
+      } else {
+        this.mobileSpeakerMode = saved.mobileSpeakerMode === "call" ? "call" : "media";
         audio.setMobileSpeakerMode(this.mobileSpeakerMode);
       }
       const { enabled, auto, thresholdDb } = saved.expander ?? {};
@@ -127,7 +121,7 @@ export class Panels {
         expander: audio.expander,
         micGain: audio.micGain,
         ptt: m.ptt,
-        mobileSpeakerMode: this.mobileSpeakerMode,
+        ...(audio.hasAndroidBridge ? {} : { mobileSpeakerMode: this.mobileSpeakerMode }),
         cueVolV2: true,
       }),
     );
@@ -557,7 +551,7 @@ export class Panels {
     const a = this.audio,
       m = this.m;
     const looks = [icon("sun", 15), icon("moon", 15), icon("monitor", 15)];
-    const hasAndroid = Boolean(androidBridge()?.getAudioRouteJson || androidBridge()?.setAudioRoute);
+    const showOutputMode = a.isMobile || a.hasAndroidBridge;
     const d = pop(
       at,
       `<div class="sheet-grip only-phone" data-sheet-grip aria-hidden="true"><span></span></div>` +
@@ -565,7 +559,7 @@ export class Panels {
           m.user,
           `<button class="rename" id="rename" type="button" aria-label="改名"><span class="cut">${esc(m.user.name)}</span>${icon("pencil-line", 13)}</button><button class="key sheet-close only-phone" type="button" data-sheet-close aria-label="关闭" title="关闭">${icon("x", 18)}</button>`,
           "",
-          `<div class="route-wrap${hasAndroid ? "" : " only-phone"}">${rule}${line("外放模式", '<div id="route-slot"></div>', "volume-2")}</div>` +
+          (showOutputMode ? `<div class="route-wrap">${rule}${line("外放模式", '<div id="route-slot"></div>', "volume-2")}</div>` : "") +
             (window.AudioWorkletNode
               ? rule +
                 `<div class="ln meter-head"><span class="mk">${icon("mic")}</span><span class="nm">电平</span><span class="test" id="test"></span></div>` +
@@ -717,24 +711,21 @@ export class Panels {
     const slot = d.querySelector<HTMLElement>("#route-slot");
     if (!slot) return;
     const render = () => {
-      const bridge = androidBridge();
-      if (bridge?.getAudioRouteJson || bridge?.setAudioRoute) {
-        let route: { mode?: string; earpiece?: boolean; headset?: boolean } = {};
-        try {
-          route = JSON.parse(bridge.getAudioRouteJson?.() || "{}");
-        } catch {}
+      if (this.audio.hasAndroidBridge) {
+        const route = this.audio.androidAudioRoute();
         const items: { mode: string; label: string }[] = [
           { mode: "media", label: "扬声器" },
           { mode: "call_speaker", label: "电话外放" },
         ];
-        if (route.earpiece !== false) items.push({ mode: "call_earpiece", label: "听筒" });
-        if (route.headset || route.mode === "call_headset") items.push({ mode: "call_headset", label: "耳机" });
+        if (route?.earpiece !== false) items.push({ mode: "call_earpiece", label: "听筒" });
+        if (route?.headset || route?.mode === "call_headset") items.push({ mode: "call_headset", label: "耳机" });
         const current =
-          route.mode === "call_auto"
+          route?.mode === "call_auto"
             ? route.headset
               ? "call_headset"
               : "call_speaker"
-            : route.mode || (this.mobileSpeakerMode === "call" ? "call_speaker" : "media");
+            : route?.mode || "media";
+        this.mobileSpeakerMode = current === "media" ? "media" : "call";
         const index = Math.max(
           0,
           items.findIndex((item) => item.mode === current),
@@ -750,8 +741,8 @@ export class Panels {
         );
         this.segment($("[data-seg=output-mode]", slot), (i) => {
           const picked = items[i]?.mode ?? "media";
-          bridge.setAudioRoute?.(picked);
-          this.setSpeakerMode(picked === "media" ? "media" : "call");
+          this.mobileSpeakerMode = picked === "media" ? "media" : "call";
+          this.audio.setAndroidAudioRoute(picked);
           render();
         });
         return;
