@@ -106,6 +106,7 @@ func (stubMedia) ServeHTTP(w http.ResponseWriter, _ *http.Request) { w.WriteHead
 func TestStaticAssetsBypassMediaLimit(t *testing.T) {
 	dist := fstest.MapFS{
 		"index.html":          {Data: []byte("<!doctype html>")},
+		"tsuguspeak-144.png":  {Data: bytes.Repeat([]byte("i"), 32<<10)},
 		"assets/core-test.js": {Data: bytes.Repeat([]byte("x"), 256<<10)},
 	}
 	h := (Server{Media: stubMedia{}}).Handler(dist)
@@ -120,6 +121,16 @@ func TestStaticAssetsBypassMediaLimit(t *testing.T) {
 	}
 	if got := w.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
 		t.Fatalf("unexpected asset Cache-Control: %q", got)
+	}
+	icon := httptest.NewRecorder()
+	h.ServeHTTP(icon, httptest.NewRequest(http.MethodGet, "/tsuguspeak-144.png", nil))
+	if icon.Code != http.StatusOK || icon.Header().Get("Cache-Control") != "public, max-age=604800" {
+		t.Fatalf("unexpected icon response: %d Cache-Control=%q", icon.Code, icon.Header().Get("Cache-Control"))
+	}
+	miss := httptest.NewRecorder()
+	h.ServeHTTP(miss, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
+	if miss.Code != http.StatusNotFound || miss.Header().Get("Cache-Control") != "" {
+		t.Fatalf("unexpected missing asset response: %d Cache-Control=%q", miss.Code, miss.Header().Get("Cache-Control"))
 	}
 	root := httptest.NewRecorder()
 	h.ServeHTTP(root, httptest.NewRequest(http.MethodGet, "/", nil))

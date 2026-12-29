@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"path"
 	"strings"
 
 	"tsuguspeak/internal/access"
@@ -182,11 +183,20 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 		files.ServeHTTP(w, r)
 	})
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		// App bundles and hashed assets are not bulk user media: never queue them behind the 1 Mbps media limiter.
-		if strings.HasPrefix(r.URL.Path, "/assets/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html") {
+		// App bundles, hashed assets, and icons are not bulk user media: never queue them behind the 1 Mbps media limiter.
+		// Only emit long Cache-Control headers when the target file actually exists so 404s are never pinned.
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html") {
 			w.Header().Set("Cache-Control", "no-cache")
+		} else if info, err := fs.Stat(dist, clean); err == nil && !info.IsDir() {
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				switch path.Ext(clean) {
+				case ".png", ".ico", ".svg", ".webp":
+					w.Header().Set("Cache-Control", "public, max-age=604800")
+				}
+			}
 		}
 		files.ServeHTTP(w, r)
 	})

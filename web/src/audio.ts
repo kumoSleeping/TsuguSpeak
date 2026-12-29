@@ -35,6 +35,7 @@ type Remote = {
   track: MediaStreamTrack;
   receiver?: RTCRtpReceiver;
   bufferTargetMs?: number;
+  bufferSupported?: boolean;
   calmTicks?: number;
   /** How loud it is played right now, on its way to what it is set to. */
   heard?: number;
@@ -528,6 +529,11 @@ export class AudioEngine {
     for (const t of tracks) {
       const peer = this.remotes.get(t.id);
       if (!peer) continue;
+      if (peer.bufferSupported === false) {
+        t.bufferSupported = false;
+        t.bufferTargetMs = null;
+        continue;
+      }
       const activeConcealed = t.audio && t.audio.silent !== null ? Math.max(0, t.audio.concealed - t.audio.silent) : 0;
       const cur = peer.bufferTargetMs ?? 0;
       let need = 0;
@@ -544,19 +550,40 @@ export class AudioEngine {
           this.applyBufferTarget(peer, cur - 20 >= 60 ? cur - 20 : 0);
         }
       }
-      t.bufferTargetMs = peer.bufferTargetMs || null;
+      t.bufferSupported = peer.bufferSupported ?? null;
+      t.bufferTargetMs = peer.bufferSupported ? (peer.bufferTargetMs || null) : null;
     }
   }
 
+  private supportsBufferTarget(receiver?: RTCRtpReceiver) {
+    const rx = receiver as unknown as Record<string, unknown> | undefined;
+    return !!rx && ("jitterBufferTarget" in rx || "playoutDelayHint" in rx);
+  }
+
   private applyBufferTarget(peer: Remote, targetMs: number) {
-    peer.bufferTargetMs = targetMs;
     const rx = peer.receiver as unknown as Record<string, unknown> | undefined;
-    if (!rx) return;
+    if (!rx) {
+      peer.bufferSupported = false;
+      peer.bufferTargetMs = 0;
+      return;
+    }
     try {
-      if ("jitterBufferTarget" in rx) rx.jitterBufferTarget = targetMs || null;
-      else if ("playoutDelayHint" in rx) rx.playoutDelayHint = targetMs ? targetMs / 1000 : undefined;
+      if ("jitterBufferTarget" in rx) {
+        rx.jitterBufferTarget = targetMs || null;
+        peer.bufferSupported = true;
+        peer.bufferTargetMs = targetMs;
+      } else if ("playoutDelayHint" in rx) {
+        rx.playoutDelayHint = targetMs ? targetMs / 1000 : undefined;
+        peer.bufferSupported = true;
+        peer.bufferTargetMs = targetMs;
+      } else {
+        peer.bufferSupported = false;
+        peer.bufferTargetMs = 0;
+      }
     } catch {
       // Unsupported browser hints must never disrupt active playback.
+      peer.bufferSupported = false;
+      peer.bufferTargetMs = 0;
     }
   }
 
@@ -571,7 +598,14 @@ export class AudioEngine {
       () => this.playback(true),
       () => this.warn("自动音量平衡暂不可用，已恢复手动音量"),
     );
-    this.remotes.set(id, { source, playback, meter: new Meter(source), track, receiver });
+    this.remotes.set(id, {
+      source,
+      playback,
+      meter: new Meter(source),
+      track,
+      receiver,
+      bufferSupported: this.supportsBufferTarget(receiver),
+    });
     const sink = this.output;
     if (sink)
       void playback.setOutput(sink).catch((error) => {

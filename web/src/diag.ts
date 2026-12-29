@@ -8,10 +8,13 @@ function summarize(id: string, tracks: Downlink[]) {
   let events = 0, eventSeen = false, nack = 0, nackSeen = false;
   let jitter = 0, peak = 0, readings = 0, rtt = 0, pairs = 0;
   let kbpsSum = 0, kbpsCount = 0, bufSum = 0, bufPeak = 0, bufCount = 0;
-  let levelSum = 0, levelCount = 0, targetMs: number | null = null;
-  let codec: string | null = null;
+  let levelSum = 0, levelCount = 0, targetMs: number | null = null, bufferSupported: boolean | null = null;
+  let codec: string | null = null, protocol: string | null = null, candidateType: string | null = null, tunSuspected = false;
   for (const t of tracks) {
     if (t.codec) codec = t.codec;
+    if (t.protocol) protocol = t.protocol;
+    if (t.candidateType) candidateType = t.candidateType;
+    if (t.tunSuspected) tunSuspected = true;
     if (t.kbps !== null) {
       kbpsSum += t.kbps;
       kbpsCount++;
@@ -22,6 +25,7 @@ function summarize(id: string, tracks: Downlink[]) {
       bufCount++;
     }
     if (t.bufferTargetMs != null) targetMs = t.bufferTargetMs;
+    if (t.bufferSupported !== undefined && t.bufferSupported !== null) bufferSupported = t.bufferSupported;
     if (t.nack !== null) {
       nack += t.nack;
       nackSeen = true;
@@ -58,6 +62,9 @@ function summarize(id: string, tracks: Downlink[]) {
   return {
     id,
     codec,
+    protocol,
+    candidateType,
+    tunSuspected,
     kbps: kbpsCount ? kbpsSum / kbpsCount : null,
     loss: packets ? (100 * lost) / packets : null,
     jitter: readings ? jitter / readings : null,
@@ -65,6 +72,7 @@ function summarize(id: string, tracks: Downlink[]) {
     bufferMs: bufCount ? bufSum / bufCount : null,
     bufferPeakMs: bufCount ? bufPeak : null,
     bufferTargetMs: targetMs,
+    bufferSupported,
     concealed: samples ? (100 * concealed) / samples : null,
     activeConcealed: samples && activeConcealed !== null ? (100 * activeConcealed) / samples : null,
     activeCount: samples ? activeConcealed : null,
@@ -79,6 +87,14 @@ function summarize(id: string, tracks: Downlink[]) {
 
 const show = (n: number | null | undefined, unit: string, digits = 2) =>
   n == null ? "—" : n.toFixed(digits) + unit;
+
+const pathLabel = (protocol: string | null, candidateType: string | null, tun?: boolean) => {
+  if (!protocol) return "";
+  const proto = protocol === "tcp" ? "TCP (慢通道)" : protocol.toUpperCase();
+  const kind =
+    candidateType === "relay" ? " 中继" : candidateType === "srflx" ? " 反射" : candidateType === "host" ? " 直连" : "";
+  return proto + kind + (tun ? " 疑似 TUN 虚拟网卡" : "");
+};
 
 export class Diagnostics {
   // Bounded by both wall time and count, including reconnect storms and sleeping tabs.
@@ -119,9 +135,13 @@ export class Diagnostics {
     let kbps = 0, count = 0, target: number | null = null, rtt = 0, rttCount = 0;
     let retx = 0, retxSeen = false, nack = 0, nackSeen = false, lost: number | null = null;
     let levelSum = 0, levelCount = 0, codec: string | null = null;
+    let protocol: string | null = null, candidateType: string | null = null, tunSuspected = false;
     for (const { uplink: u } of this.frames) {
       if (!u) continue;
       if (u.codec) codec = u.codec;
+      if (u.protocol) protocol = u.protocol;
+      if (u.candidateType) candidateType = u.candidateType;
+      if (u.tunSuspected) tunSuspected = true;
       if (u.kbps !== null) {
         kbps += u.kbps;
         count++;
@@ -146,8 +166,10 @@ export class Diagnostics {
       }
     }
     if (!count) return "";
+    const route = pathLabel(protocol, candidateType, tunSuspected);
     return (
       "上行  " + (codec ?? "—") +
+      (route ? "  通道 " + route : "") +
       "  码率 " + show(kbps / count, " kbps", 1) +
       (target !== null ? " (目标 " + target.toFixed(0) + ")" : "") +
       "  RTT " + show(rttCount ? rtt / rttCount : null, " ms", 1) +
@@ -172,16 +194,23 @@ export class Diagnostics {
     for (const [i, m] of members.entries()) {
       const name = "成员 " + (i + 1);
       aliases.set(m.id, name);
+      const route = pathLabel(m.protocol, m.candidateType, m.tunSuspected);
+      const bufNote =
+        m.bufferSupported === false
+          ? " 不支持调目标"
+          : m.bufferTargetMs
+            ? " 目标 " + m.bufferTargetMs + " ms"
+            : "";
       lines.push(
         name +
           (m.codec ? "  " + m.codec : "") +
+          (route ? "  通道 " + route : "") +
           "  码率 " + show(m.kbps, " kbps", 1) +
           "  丢包 " + show(m.loss, "%") +
           "  抖动 " + show(m.jitter, " ms", 1) +
           "  峰值 " + show(m.peak, " ms", 1) +
           "  缓冲 " + show(m.bufferMs, " ms", 0) +
-          " (峰值 " + show(m.bufferPeakMs, " ms", 0) +
-          (m.bufferTargetMs ? " 目标 " + m.bufferTargetMs + " ms" : "") + ")" +
+          " (峰值 " + show(m.bufferPeakMs, " ms", 0) + bufNote + ")" +
           "  RTT " + show(m.rtt, " ms", 1) +
           "  有声补偿 " + show(m.activeConcealed, "%") +
           " (" + (m.activeCount ?? "—") + ")" +

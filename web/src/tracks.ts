@@ -227,9 +227,12 @@ export class Tracks {
         e.classList.toggle("on", on);
         e.classList.toggle("arc", on && arc < 0.995);
         if (on) {
-          e.style.setProperty("--lv", level.toFixed(2));
-          if (arc < 0.995) e.style.setProperty("--arc", arc.toFixed(3));
-          else e.style.removeProperty("--arc");
+          const lv = level.toFixed(2);
+          if (e.style.getPropertyValue("--lv") !== lv) e.style.setProperty("--lv", lv);
+          if (arc < 0.995) {
+            const a = arc.toFixed(3);
+            if (e.style.getPropertyValue("--arc") !== a) e.style.setProperty("--arc", a);
+          } else if (e.style.getPropertyValue("--arc")) e.style.removeProperty("--arc");
         }
       }
     }
@@ -239,8 +242,8 @@ export class Tracks {
     this.glide(Math.min(passed, 50));
     const level = this.level,
       bar = point * 2 ** level;
-    // A day hardly moves: it is drawn as often as it shows.
-    if (!this.dirty && !(this.live && at - this.lastPaint > clip(bar / 8, 30, 500))) return;
+    // Live scroll shifts by <1 px between ticks; keep dragging/zooming/hover instant via dirty.
+    if (!this.dirty && !(this.live && at - this.lastPaint > clip(bar / 3, 66, 500))) return;
     this.dirty = false;
     this.lastPaint = at;
     this.paint(level, bar);
@@ -677,14 +680,6 @@ export class Tracks {
       thick = Math.min(4 * r, Math.max(1, pitch * 0.62)),
       first = Math.floor(Math.max(this.end - this.span, this.line.first) / bar),
       last = Math.floor(this.end / bar);
-    const said = new Path2D(),
-      rest = new Path2D();
-    for (let i = first; i <= last; i++) {
-      const v = this.line.at(id, i, level),
-        x = at(i * bar) + (pitch - thick) / 2,
-        tall = v < quiet ? thick : Math.max(thick * 1.5, (v / 255) * h);
-      (v < quiet ? rest : said).roundRect(x, h - tall, thick, tall, thick / 2);
-    }
     const hush = this.audio.get(id).hush,
       f = this.audio.factor(id),
       silent = hush || !f,
@@ -696,15 +691,32 @@ export class Tracks {
     g.clearRect(0, 0, c.width, h);
     g.fillStyle = this.colors.edge;
     for (const t of marks) g.fillRect(Math.round(at(t)), 0, hair, h);
+    // Avoid building Path2D roundRect bezier paths for every silence dot on every frame;
+    // fillRect bypasses GPU path tessellation while matching tiny Retina dots visually.
     g.fillStyle = this.colors.dot;
     g.globalAlpha = this.members.find((p) => p.id === id)?.mic ? 0.8 : 0.45;
-    g.fill(rest);
-    // Held down, it stands lower too.
-    g.setTransform(1, 0, 0, lit, 0, h * (1 - lit));
-    g.globalAlpha = silent ? 0.42 : lit;
-    g.fillStyle = silent ? this.colors.ink : this.colors.run;
-    g.fill(said);
-    g.setTransform(1, 0, 0, 1, 0, 0);
+    const dotY = Math.round(h - thick),
+      dotSize = Math.max(1, Math.round(thick)),
+      dotOff = (pitch - thick) / 2;
+    let said: Path2D | undefined;
+    for (let i = first; i <= last; i++) {
+      const v = this.line.at(id, i, level),
+        x = at(i * bar) + dotOff;
+      if (v < quiet) {
+        g.fillRect(Math.round(x), dotY, dotSize, dotSize);
+      } else {
+        const tall = Math.max(thick * 1.5, (v / 255) * h);
+        (said ??= new Path2D()).roundRect(x, h - tall, thick, tall, thick / 2);
+      }
+    }
+    if (said) {
+      // Held down, it stands lower too.
+      g.setTransform(1, 0, 0, lit, 0, h * (1 - lit));
+      g.globalAlpha = silent ? 0.42 : lit;
+      g.fillStyle = silent ? this.colors.ink : this.colors.run;
+      g.fill(said);
+      g.setTransform(1, 0, 0, 1, 0, 0);
+    }
     g.globalAlpha = 1;
     if (this.hover >= 0) {
       g.fillStyle = this.colors.ink;

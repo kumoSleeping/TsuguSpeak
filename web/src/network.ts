@@ -25,11 +25,15 @@ type Sample = Counters & { time: number; bytes: number };
 export type Downlink = {
   id: string;
   codec: string | null;
+  protocol: string | null;
+  candidateType: string | null;
+  tunSuspected?: boolean;
   kbps: number | null;
   jitter: number | null;
   rtt: number | null;
   bufferMs: number | null;
   bufferTargetMs?: number | null;
+  bufferSupported?: boolean | null;
   nack: number | null;
   levelDb: number | null;
   packets?: { received: number; lost: number };
@@ -37,6 +41,9 @@ export type Downlink = {
 };
 export type Uplink = {
   codec: string | null;
+  protocol: string | null;
+  candidateType: string | null;
+  tunSuspected?: boolean;
   kbps: number | null;
   targetKbps: number | null;
   rtt: number | null;
@@ -113,8 +120,17 @@ export function monitor(
         const kbps = ((curr.bytes - prev.bytes) * 8) / interval;
         const dir = inbound ? "down" : "up";
         result[dir] = (result[dir] ?? 0) + kbps;
+        const transport = report.get(stat.transportId);
+        const pair = report.get(transport?.selectedCandidatePairId);
+        const local = report.get(pair?.localCandidateId);
+        const remote = report.get(pair?.remoteCandidateId);
+        const rawProto = local?.protocol ?? remote?.protocol;
+        const protocol = typeof rawProto === "string" ? rawProto.toLowerCase() : null;
+        const candidateType = typeof local?.candidateType === "string" ? local.candidateType : null;
+        // Flag Clash/FLClash benchmarking range (198.18.0.0/15) without ever exporting raw IP.
+        const tunSuspected = typeof local?.address === "string" && /^198\.1[89]\./.test(local.address);
         if (!inbound) {
-          const remote = stat.remoteId ? report.get(stat.remoteId) : undefined;
+          const remoteIn = stat.remoteId ? report.get(stat.remoteId) : undefined;
           const source = stat.mediaSourceId ? report.get(stat.mediaSourceId) : undefined;
           const level =
             typeof source?.audioLevel === "number" ? dbfs(source.audioLevel) : null;
@@ -124,10 +140,13 @@ export function monitor(
               : null;
           uplink = {
             codec: codecName(report, stat.codecId),
+            protocol: protocol ?? uplink?.protocol ?? null,
+            candidateType: candidateType ?? uplink?.candidateType ?? null,
+            tunSuspected: tunSuspected || uplink?.tunSuspected || false,
             kbps: (uplink?.kbps ?? 0) + kbps,
             targetKbps: target ?? uplink?.targetKbps ?? null,
-            rtt: ms(remote?.roundTripTime) ?? uplink?.rtt ?? null,
-            lost: typeof remote?.packetsLost === "number" ? Math.max(0, remote.packetsLost) : uplink?.lost ?? null,
+            rtt: ms(remoteIn?.roundTripTime) ?? uplink?.rtt ?? null,
+            lost: typeof remoteIn?.packetsLost === "number" ? Math.max(0, remoteIn.packetsLost) : uplink?.lost ?? null,
             retransmitted: delta(curr.retx, prev.retx) ?? uplink?.retransmitted ?? null,
             nack: delta(curr.nack, prev.nack) ?? uplink?.nack ?? null,
             levelDb: level ?? uplink?.levelDb ?? null,
@@ -135,8 +154,6 @@ export function monitor(
           return;
         }
         // The selected pair measures this client to the SFU, not end-to-end latency.
-        const transport = report.get(stat.transportId);
-        const pair = report.get(transport?.selectedCandidatePairId);
         const dDelay = delta(curr.jbDelay, prev.jbDelay);
         const dEmitted = delta(curr.jbEmitted, prev.jbEmitted);
         const bufferMs = dDelay !== null && dEmitted !== null && dEmitted > 0 ? (dDelay / dEmitted) * 1000 : null;
@@ -146,6 +163,9 @@ export function monitor(
         const track: Downlink = {
           id,
           codec: codecName(report, stat.codecId),
+          protocol,
+          candidateType,
+          tunSuspected,
           kbps,
           jitter: ms(stat.jitter),
           rtt: ms(pair?.currentRoundTripTime),
