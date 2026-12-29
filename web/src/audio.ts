@@ -1036,8 +1036,9 @@ export class AudioEngine {
       }
       // Early pre-connect publish failures recover automatically once room.connect() finishes and runs syncMic().
       if (phase === "publish" && (early || !this.ready)) return;
-      if (document.hidden) return;
+      // Always stop retrying when hidden so finishMic -> syncMic -> openMic can never spin.
       this.failed();
+      if (document.hidden) return;
       // Automatic restore can time out waiting for a gesture. The mic key already offers to retry.
       if (automatic && err instanceof DOMException && err.name === "TimeoutError") return;
       this.warn(phase === "publish" ? "麦克风连接失败，请重试" : micError(err));

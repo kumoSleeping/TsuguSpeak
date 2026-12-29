@@ -35,17 +35,29 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     autoBtn = $<HTMLButtonElement>("[data-sw=auto-gain]", panel),
     g = canvas.getContext("2d")!;
   const bars: [raw: number, out: number, peak: number][] = [];
+  const rawHist: number[] = [];
+  const outHist: number[] = [];
+  const clipHist: number[] = [];
   let peak: [raw: number, out: number, peak: number] = [low, low, low],
     since = performance.now(),
     look = "",
     holdDb = low,
     holdUntil = 0,
-    voiceMs = 0,
-    outEma = low,
-    rawEma = low,
+    hopStart = performance.now(),
+    hopRaw = low,
+    hopOut = low,
+    hopPeak = low,
+    hopActive = false,
+    nextNoteAt = 0,
     lastFrame = performance.now(),
     lastNote = "",
+    lastCls = "meter-note",
     colors = { raw: "", out: "", warn: "", err: "", floor: "" };
+
+  const p70 = (values: number[]) => {
+    const sorted = [...values].sort((x, y) => x - y);
+    return sorted[Math.min(sorted.length - 1, Math.floor(0.7 * sorted.length))];
+  };
 
   const syncGain = (autoApplied = 0) => {
     const manual = a.micGain.manualDb;
@@ -143,12 +155,28 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
       holdDb = Math.max(peakSample, holdDb - dt * 0.018);
       if (peakSample >= holdDb) holdUntil = now + 900;
     }
-    if (m.open && m.rawDb > -52) {
-      voiceMs = Math.min(2500, voiceMs + dt);
-      outEma = voiceMs <= dt ? m.outDb : outEma * 0.88 + m.outDb * 0.12;
-      rawEma = voiceMs <= dt ? m.rawDb : rawEma * 0.88 + m.rawDb * 0.12;
-    } else {
-      voiceMs = Math.max(0, voiceMs - dt * 0.35);
+    // Sample active speech in 100 ms hops (matching the DJ bars and SendGain) so
+    // pauses between words never drag the verdict down and one spike never warns "too loud".
+    if (m.open && m.rawDb > Math.max(-50, m.floorDb + 6)) {
+      hopActive = true;
+      hopRaw = Math.max(hopRaw, m.rawDb);
+      hopOut = Math.max(hopOut, m.outDb);
+      hopPeak = Math.max(hopPeak, peakSample);
+    }
+    if (now - hopStart >= 100) {
+      hopStart = now;
+      if (hopActive) {
+        rawHist.push(hopRaw);
+        outHist.push(hopOut);
+        clipHist.push(hopPeak >= -3 ? 1 : 0);
+        if (rawHist.length > 40) {
+          rawHist.shift();
+          outHist.shift();
+          clipHist.shift();
+        }
+      }
+      hopRaw = hopOut = hopPeak = low;
+      hopActive = false;
     }
 
     peak = [Math.max(peak[0], m.rawDb), Math.max(peak[1], m.outDb), Math.max(peak[2], peakSample)];
@@ -237,32 +265,43 @@ export function bindScope(panel: HTMLElement, a: AudioEngine, keep: () => void) 
     }
     syncGain(m.autoGainDb ?? 0);
 
-    let msg = "",
-      cls = "meter-note";
+    let msg = lastNote,
+      cls = lastCls;
     const applied = Math.round(m.autoGainDb ?? 0);
-    if (voiceMs >= 600) {
-      if (holdDb >= -3) {
-        msg = "偏大 建议调低";
-        cls = "meter-note err";
-      } else if (outEma < greenLineDb) {
-        msg = rawEma < greenLineDb ? "原始偏小 未到绿线" : "偏小 未到绿线";
-        cls = "meter-note warn";
-      } else if (rawEma < greenLineDb) {
-        msg = a.micGain.auto && applied >= 2 ? `原始偏小 自动已补 ${fmtDb(applied)}` : "原始偏小 已手动拉齐";
-        cls = "meter-note warn";
-      } else if (a.micGain.auto && Math.abs(applied) >= 2) {
-        msg = `音量正常 自动 ${fmtDb(applied)}`;
-        cls = "meter-note ok";
-      } else {
-        msg = "音量正常";
-        cls = "meter-note ok";
+    if (rawHist.length >= 8) {
+      const rawRef = p70(rawHist);
+      const outRef = p70(outHist);
+      const clipCount = clipHist.reduce((sum, v) => sum + v, 0);
+      const sustainedHot = clipCount >= 3 || outRef >= redLineDb;
+      if (sustainedHot || now >= nextNoteAt) {
+        if (sustainedHot) {
+          msg = "偏大 建议调低";
+          cls = "meter-note err";
+        } else if (outRef < greenLineDb) {
+          msg = rawRef < greenLineDb ? "原始偏小 未到绿线" : "偏小 未到绿线";
+          cls = "meter-note warn";
+        } else if (rawRef < greenLineDb) {
+          msg = a.micGain.auto && applied >= 2 ? `原始偏小 自动已补 ${fmtDb(applied)}` : "原始偏小 已手动拉齐";
+          cls = "meter-note warn";
+        } else if (a.micGain.auto && Math.abs(applied) >= 2) {
+          msg = `音量正常 自动 ${fmtDb(applied)}`;
+          cls = "meter-note ok";
+        } else {
+          msg = "音量正常";
+          cls = "meter-note ok";
+        }
+        nextNoteAt = now + 2000;
       }
     } else if (a.micGain.auto && Math.abs(applied) >= 1) {
       msg = `已记忆自动 ${fmtDb(applied)}`;
       cls = "meter-note";
+    } else {
+      msg = "";
+      cls = "meter-note";
     }
-    if (msg !== lastNote) {
+    if (msg !== lastNote || cls !== lastCls) {
       lastNote = msg;
+      lastCls = cls;
       note.textContent = msg;
       note.className = cls;
     }
