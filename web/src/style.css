@@ -2159,9 +2159,27 @@ button.quote:hover {
   display: flex;
   gap: 2px;
 }
+.ln.pw {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.pw-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
 .ln.pw .field {
   flex: 1;
   width: auto;
+  min-width: 0;
+}
+.pw-err {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--err);
 }
 .rule {
   height: 1px;
@@ -3884,9 +3902,17 @@ code.ver {
   border-radius: 99px;
   background: #e09f3e;
 }
+#session h1 {
+  margin: -12px 0 14px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+  color: var(--ink-3);
+}
 #login-switch {
   display: block;
-  margin: 4px auto 0;
+  margin: 8px auto 0;
   padding: 6px 12px;
   border-radius: 9px;
   color: var(--ink-3);
@@ -3898,13 +3924,15 @@ code.ver {
   color: var(--ink);
 }
 #login-message {
-  min-height: 20px;
   margin: 10px 2px 0;
   color: var(--err);
   font-size: 13px;
   line-height: 20px;
   text-align: center;
   overflow-wrap: anywhere;
+}
+#login-message:empty {
+  display: none;
 }
 
 #tip {

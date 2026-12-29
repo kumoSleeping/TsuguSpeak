@@ -700,11 +700,18 @@ export class Panels {
       `<button class="act" type="button" data-pw="${act}"><span data-label>${name}</span></button>`;
     let set = false;
     const show = () => (keys.innerHTML = set ? key("clear", "移除") + key("edit", "修改") : key("edit", "设置"));
+    keys.innerHTML = '<span class="val">读取中</span>';
     const fail = this.actions.fail;
-    void this.api.hasPassword().then((state) => {
-      set = state.set;
-      show();
-    }, fail);
+    void this.api.hasPassword().then(
+      (state) => {
+        set = state.set;
+        show();
+      },
+      (err) => {
+        keys.innerHTML = "";
+        fail(err);
+      },
+    );
     const save = (password: string) =>
       this.api.password(password).then(() => {
         set = !!password;
@@ -714,7 +721,7 @@ export class Panels {
     const edit = () => {
       const form = document.createElement("form");
       form.className = "ln pw";
-      form.innerHTML = `<input class="field" type="password" placeholder="新密码" aria-label="新密码" autocomplete="new-password" minlength="4" maxlength="128" required><button class="act primary">保存</button>`;
+      form.innerHTML = `<div class="pw-row"><input class="field" type="password" placeholder="至少 4 位新密码" aria-label="新密码" autocomplete="new-password" minlength="4" maxlength="128" required><button class="act" type="button" data-pw-eye aria-label="显示密码">显示</button><button class="act" type="button" data-pw-cancel>取消</button><button class="act primary" type="submit">保存</button></div><p class="pw-err" role="alert" hidden></p>`;
       row.hidden = true;
       row.after(form);
       const close = () => {
@@ -722,6 +729,18 @@ export class Panels {
         row.hidden = false;
       };
       const input = $<HTMLInputElement>("input", form);
+      const eye = $<HTMLButtonElement>("[data-pw-eye]", form);
+      const cancel = $<HTMLButtonElement>("[data-pw-cancel]", form);
+      const submitBtn = $<HTMLButtonElement>("button[type=submit]", form);
+      const errEl = $<HTMLElement>(".pw-err", form);
+      eye.onclick = () => {
+        const shown = input.type === "text";
+        input.type = shown ? "password" : "text";
+        eye.textContent = shown ? "显示" : "隐藏";
+        eye.setAttribute("aria-label", shown ? "显示密码" : "隐藏密码");
+        input.focus();
+      };
+      cancel.onclick = close;
       input.focus();
       input.onkeydown = (e) => {
         e.stopPropagation();
@@ -729,7 +748,15 @@ export class Panels {
       };
       form.onsubmit = (e) => {
         e.preventDefault();
-        void save(input.value).then(close, fail);
+        if (submitBtn.disabled) return;
+        errEl.hidden = true;
+        errEl.textContent = "";
+        submitBtn.disabled = true;
+        void save(input.value).then(close, (err) => {
+          submitBtn.disabled = false;
+          errEl.textContent = err instanceof Fault ? err.message : "保存失败，请重试";
+          errEl.hidden = false;
+        });
       };
     };
     keys.onclick = (e) => {

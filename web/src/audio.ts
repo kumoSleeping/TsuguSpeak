@@ -409,11 +409,11 @@ export class AudioEngine {
     this.acquiring = undefined;
   }
 
-  private constraints(requireProcessing = false): MediaTrackConstraints {
+  private constraints(requireProcessing = false, relaxed = false): MediaTrackConstraints {
     const flag = (value: boolean) => (requireProcessing ? { exact: value } : value);
     return {
-      deviceId: this.device ? { exact: this.device } : undefined,
-      sampleRate: 48000,
+      deviceId: !relaxed && this.device ? { exact: this.device } : undefined,
+      ...(relaxed ? {} : { sampleRate: 48000 }),
       channelCount: 1,
       echoCancellation: flag(this.echo),
       noiseSuppression: flag(this.ns && !this.useModel),
@@ -422,7 +422,19 @@ export class AudioEngine {
   }
 
   private async captureStream(requireProcessing = false) {
-    return navigator.mediaDevices.getUserMedia({ audio: this.constraints(requireProcessing) });
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: this.constraints(requireProcessing) });
+    } catch (err) {
+      // Some mobile browsers reject sampleRate: 48000 or a stale deviceId before initializing audio.
+      if (
+        !requireProcessing &&
+        err instanceof DOMException &&
+        ["OverconstrainedError", "TypeError"].includes(err.name)
+      ) {
+        return navigator.mediaDevices.getUserMedia({ audio: this.constraints(false, true) });
+      }
+      throw err;
+    }
   }
 
   async connect(ticket: Ticket, id: string) {
@@ -1009,18 +1021,26 @@ export class AudioEngine {
     this.emitMicState();
     let raw: MediaStreamTrack | undefined;
     const automatic = !this.prepared;
-    const fail = (err: unknown) => {
+    const fail = (err: unknown, phase: "capture" | "publish" = "capture") => {
       raw?.stop();
-      if (capture !== this.capture) return;
+      if (capture !== this.capture || this.room !== room) return;
       this.release();
-      if (this.device && err instanceof DOMException && ["OverconstrainedError", "NotFoundError"].includes(err.name)) {
+      if (
+        phase === "capture" &&
+        this.device &&
+        err instanceof DOMException &&
+        ["OverconstrainedError", "NotFoundError"].includes(err.name)
+      ) {
         this.activeDevice = "";
         return void this.replaceMic();
       }
+      // Early pre-connect publish failures recover automatically once room.connect() finishes and runs syncMic().
+      if (phase === "publish" && (early || !this.ready)) return;
+      if (document.hidden) return;
       this.failed();
       // Automatic restore can time out waiting for a gesture. The mic key already offers to retry.
       if (automatic && err instanceof DOMException && err.name === "TimeoutError") return;
-      this.warn(micError(err));
+      this.warn(phase === "publish" ? "麦克风连接失败，请重试" : micError(err));
     };
     try {
       // Fetch processing and LiveKit Track helpers in parallel with microphone permission/capture.
@@ -1061,10 +1081,14 @@ export class AudioEngine {
             }, 120);
           }
         });
-      if (early) return void publishing.catch(fail).finally(() => this.finishMic(capture));
-      await publishing;
+      if (early) return void publishing.catch((err) => fail(err, "publish")).finally(() => this.finishMic(capture));
+      try {
+        await publishing;
+      } catch (err) {
+        fail(err, "publish");
+      }
     } catch (err) {
-      fail(err);
+      fail(err, "capture");
     } finally {
       if (!early || !this.input) this.finishMic(capture);
     }

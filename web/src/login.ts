@@ -135,12 +135,16 @@ export class Login {
     const who = this.link ? this.invitee : undefined,
       card = $("#login-who");
     this.name.hidden = !!who;
+    this.name.required = !who;
     card.hidden = !who;
     card.innerHTML = who ? `${face(who)}<b class="cut">${esc(who.name)}</b>` : "";
     this.name.maxLength = this.byPassword ? 64 : 24;
     this.name.setAttribute("autocomplete", this.byPassword ? "username" : "nickname");
     this.password.hidden = !this.byPassword;
     this.password.required = this.byPassword;
+    const h1 = $("h1", this.form);
+    h1.hidden = !this.byPassword && !this.claim && !waiting;
+    h1.textContent = title;
     this.other.hidden = !!this.claim;
     this.other.textContent = this.link ? "取消" : this.byPassword ? "申请账号" : "密码登录";
     this.button.disabled = waiting;
