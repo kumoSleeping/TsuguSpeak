@@ -49,11 +49,11 @@ export class Model {
   // more than the tab itself had. Gone with the tab.
   inside = false;
   save(inside: boolean) {
-    const { data, view, home, page, route, ms, controls, queue, accounts, update, phoneMode } = this;
+    const { data, view, home, page, route, ms, controls, queue, accounts, update } = this;
     if (!data) return;
     const kept = {
       data: { ...data, logs: { [view]: this.logs } },
-      ...{ inside, view, home, page, route, ms, queue, accounts, update, phoneMode },
+      ...{ inside, view, home, page, route, ms, queue, accounts, update },
       controls: { ...controls, temp: false },
       folded: [...this.folded],
       opened: [...this.opened],
@@ -81,7 +81,6 @@ export class Model {
   }
 
   view = "";
-  phoneMode: "voice" | "chat" = "voice";
   // Nothing open: the server itself.
   home = false;
   page = "";
@@ -89,7 +88,6 @@ export class Model {
   ms: number | null = null;
   folded = new Set<string>();
   drafts = new Map<string, string>();
-  unreadChat = new Set<string>();
   born = new Set<number>();
   ptt = false;
   controls: Controls = { mic: true, snd: true, temp: false };

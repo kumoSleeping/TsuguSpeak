@@ -2830,12 +2830,6 @@ a.act {
   font-weight: 500;
   gap: 6px;
 }
-.tracks-empty {
-  padding: 44px 16px;
-  text-align: center;
-  color: var(--ink-3);
-  font-size: 13.5px;
-}
 .played {
   display: block;
   height: 2px;
@@ -3791,8 +3785,6 @@ code.ver {
   }
   #me,
   .compose:not(:has(#txt:not(:placeholder-shown))),
-  .compose .mode-key,
-  .compose .voice-dock,
   .compose .join-key,
   .compose .talk,
   .compose .typed .key,
@@ -3900,81 +3892,15 @@ code.ver {
     height: 34px;
     border-radius: 17px;
   }
-  #room[data-phone-mode="voice"] #tracks {
-    display: block !important;
-    flex: 1;
-    height: auto;
-    max-height: none;
-    min-height: 0;
-  }
-  #room[data-phone-mode="voice"] #split,
-  #room[data-phone-mode="voice"] #log,
-  #room[data-phone-mode="voice"] #say {
-    display: none !important;
-  }
-  #room[data-phone-mode="voice"] #voice-dock {
-    display: flex;
-  }
-  #room[data-phone-mode="chat"] #tracks,
-  #room[data-phone-mode="chat"] #split,
-  #room[data-phone-mode="chat"] #voice-dock {
-    display: none !important;
-  }
-  #room[data-phone-mode="chat"] #log {
-    display: block !important;
-    flex: 1;
-  }
-  .mode-key {
-    position: relative;
-    display: grid;
-    place-items: center;
-    flex: none;
-    align-self: flex-end;
-    width: 52px;
-    height: 52px;
-    border-radius: 50%;
-    background: var(--picked);
-    box-shadow: var(--shadow-rest);
-    color: var(--ink);
-  }
-  .mode-key:active {
-    transform: scale(0.94);
-  }
-  .mode-dot {
-    position: absolute;
-    top: 3px;
-    right: 3px;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--run);
-    box-shadow: 0 0 0 2px var(--paper);
-  }
-  .voice-dock {
-    flex: 1;
-    min-width: 0;
-    height: 52px;
-    align-self: flex-end;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 0 16px;
-    border-radius: 26px;
-    background: var(--picked);
-    box-shadow: var(--shadow-rest);
-    color: var(--ink-2);
-    font-size: 14.5px;
-    font-weight: 500;
-  }
-  .voice-dock:active {
-    transform: scale(0.985);
-  }
   .col {
     padding: 0 20px 0 14px;
   }
   #tracks {
     --by: 146px;
-    max-height: 50%;
+    max-height: 48%;
+  }
+  #room[data-joined="false"] #tracks {
+    max-height: 36%;
   }
   #split::before {
     inset: -12px 0;
@@ -4010,7 +3936,7 @@ code.ver {
     inset: 1.5px -8px;
   }
   .compose {
-    padding: 0 var(--dock-x) var(--dock-b);
+    padding: 8px var(--dock-x) var(--dock-b);
   }
   .run {
     padding-right: 24px;
@@ -4023,30 +3949,32 @@ code.ver {
   }
   .typed .key,
   .send {
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
   }
   .typed {
-    gap: 0;
+    gap: 2px;
     padding: 6px;
   }
   #txt {
-    height: 40px;
-    padding: 9px 2px;
+    height: 36px;
+    padding: 7px 4px;
     font-size: 16px;
+    line-height: 22px;
   }
   .send span {
-    width: 32px;
-    height: 32px;
-    border-radius: 10px;
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
   }
   .box {
-    border-radius: 26px;
+    border-radius: 24px;
   }
   .talk,
   .join-key {
-    width: 52px;
-    height: 52px;
+    width: 48px;
+    height: 48px;
     border-radius: 50%;
   }
   .row {
