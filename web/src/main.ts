@@ -19,6 +19,7 @@ import { refresh } from "./device/state";
 import { allowedPage, bitrates, cacheClick, retentions, settings, syncSettingsNav } from "./settings";
 import { icon } from "./icon";
 import { chrome } from "./chrome";
+import { CallPip } from "./pip";
 
 interface Bridge {
   Invoke?: (message: string) => void;
@@ -43,7 +44,10 @@ const voice = new Voice(m, api, {
     if (!kept) look(id);
   },
   fail,
-  update: () => view.draw(),
+  update: () => {
+    view.draw();
+    pip.sync();
+  },
   network: () => view.network(),
   devices: (list) => panels.devicesList(list),
   password: (id, wrong) => panels.password(m.channel(id)!, wrong),
@@ -65,6 +69,11 @@ const compose = new Compose(
   fail,
 );
 const view = new View(m, voice.audio, compose, api);
+const pip = new CallPip(m, voice.audio, {
+  toggleMic: () => voice.mic(),
+  leave: () => voice.leave(),
+  onChange: () => view.setPipActive(pip.active),
+});
 const login = new Login(api, () => void start());
 const directory = new Directory(m, api, () => view.directory(), fail);
 const updates = new Updates(
@@ -115,6 +124,7 @@ function restart(notify = true) {
   if (restarting) return;
   restarting = true;
   unsubscribe?.();
+  pip.close();
   voice.stop();
   dismiss();
   $("#app").hidden = true;
@@ -240,6 +250,7 @@ function start() {
       history.prune();
       voice.sync();
       view.draw();
+      pip.sync();
       if (event.op === "channels.updated") history.load(m.view);
     },
     (ms) => {
@@ -262,6 +273,7 @@ window.addEventListener("pagehide", () => {
     m.data.logs = logs;
   }
   unsubscribe?.();
+  pip.close();
   voice.stop();
 });
 window.addEventListener("pageshow", (e) => {
@@ -339,6 +351,8 @@ function action(key: string, b: HTMLElement) {
       return voice.sound();
     case "leave":
       return voice.leave();
+    case "pip":
+      return pip.toggle();
     case "phone-mode":
       m.phoneMode = m.phoneMode === "voice" ? "chat" : "voice";
       if (m.phoneMode === "chat") m.unreadChat.delete(m.view);

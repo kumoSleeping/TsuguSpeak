@@ -2,6 +2,7 @@ import { can, records, type api as endpoints, type Channel, type Member } from "
 import { conversation } from "./chat";
 import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
+import { pipSupported } from "./pip";
 import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { allowedPage, networkDetails, settings } from "./settings";
@@ -207,12 +208,28 @@ export class View {
     return m.blocked && m.me.snd ? callAction("resume", "play", "播放声音", "浏览器已暂停播放") : "";
   }
 
+  private pipActive = false;
+  setPipActive(active: boolean) {
+    if (this.pipActive === active) return;
+    this.pipActive = active;
+    this.media();
+  }
+
   private media() {
     const status = $("#call-status");
     if (!status) return;
     const content = this.callHint();
     status.hidden = !content;
     html(status, content);
+    const pip = document.querySelector<HTMLButtonElement>(".bar-pip");
+    if (pip) {
+      pip.hidden = !this.m.room || !pipSupported();
+      pip.setAttribute("aria-pressed", String(this.pipActive));
+      const label = this.pipActive ? "关闭画中画" : "画中画小窗";
+      pip.setAttribute("aria-label", label);
+      if (pip.dataset.tip) pip.dataset.tip = label;
+      else pip.title = label;
+    }
     const passive = this.m.media === "other";
     // The microphone's key is the way to bring the call here.
     for (const b of all<HTMLButtonElement>("[data-do=snd],[data-do=leave]")) b.disabled = passive;
@@ -419,7 +436,7 @@ export class View {
       delete room.dataset.joined;
       if (this.layout !== "home") {
         this.layout = "home";
-        room.innerHTML = `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>${callStatus}<button class="key bar-audio only-phone" type="button" data-do="audio" aria-label="声音设置" title="声音设置">${icon("sliders", 17)}</button></div><div class="home"></div>`;
+        room.innerHTML = `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>${callStatus}<button class="key bar-pip" type="button" data-do="pip" aria-label="画中画小窗" aria-pressed="false" title="画中画小窗" hidden>${icon("picture-in-picture", 17)}</button><button class="key bar-audio only-phone" type="button" data-do="audio" aria-label="声音设置" title="声音设置">${icon("sliders", 17)}</button></div><div class="home"></div>`;
       }
       // Who is here, those in a call first.
       const here = [...m.members].sort((a, b) => Number(!!b.channel_id) - Number(!!a.channel_id));
@@ -443,7 +460,7 @@ export class View {
       this.lastLog = "";
       room.innerHTML =
         `<div class="bar" data-app-drag><button class="key back" data-do="back" aria-label="返回">${icon("chevron-left", 20)}</button>
-        <button class="title" id="facts" aria-label="频道信息"></button>${callStatus}<button class="key bar-audio only-phone" type="button" data-do="audio" aria-label="声音设置" title="声音设置">${icon("sliders", 17)}</button>${m.joined ? '<span class="held only-phone"></span>' : ""}</div>
+        <button class="title" id="facts" aria-label="频道信息"></button>${callStatus}<button class="key bar-pip" type="button" data-do="pip" aria-label="画中画小窗" aria-pressed="false" title="画中画小窗" hidden>${icon("picture-in-picture", 17)}</button><button class="key bar-audio only-phone" type="button" data-do="audio" aria-label="声音设置" title="声音设置">${icon("sliders", 17)}</button>${m.joined ? '<span class="held only-phone"></span>' : ""}</div>
         <div id="phone-call-bar" class="phone-call-bar only-phone" hidden></div>
         <div id="tracks" class="nobar"><div class="col"></div></div>
         <div id="split" role="separator" aria-orientation="horizontal" aria-label="声轨与聊天的分界" tabindex="0"></div>

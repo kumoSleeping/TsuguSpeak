@@ -706,6 +706,14 @@ svg.i {
   font-size: 13px;
   white-space: nowrap;
 }
+.bar-pip {
+  margin-left: auto;
+  flex: none;
+}
+.bar-pip[aria-pressed="true"] {
+  color: var(--run);
+  background: var(--fill);
+}
 .call-action {
   display: inline-flex;
   align-items: center;
@@ -3831,6 +3839,9 @@ code.ver {
   }
   .bar-audio {
     margin-left: auto;
+  }
+  .bar-pip:not([hidden]) + .bar-audio {
+    margin-left: 0;
   }
   .held {
     display: flex;

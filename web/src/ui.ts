@@ -152,7 +152,22 @@ document.addEventListener(
   true,
 );
 
-const hueOf = (seed: string) => colors[(hash(seed) >>> 0) % colors.length][2];
+export const hueOf = (seed: string) => colors[(hash(seed) >>> 0) % colors.length][2];
+
+export function identicon(seed: string) {
+  let h = hash(seed);
+  const [fg, bg] = colors[(h >>> 0) % colors.length];
+  const cells: [number, number][] = [];
+  for (let y = 0; y < 5; y++)
+    for (let x = 0; x < 3; x++) {
+      h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0;
+      if (h & 1) {
+        cells.push([x, y]);
+        if (x < 2) cells.push([4 - x, y]);
+      }
+    }
+  return { fg, bg, cells };
+}
 
 export type Tiled = { id: string; name: string; avatar?: string };
 /** A channel's or a group's face, square where a member's is round: the picture chosen for it,
@@ -163,17 +178,9 @@ export const tile = ({ id, name, avatar }: Tiled, badge = "") => {
 };
 
 function pattern(seed: string) {
-  let h = hash(seed);
-  const [fg, bg] = colors[(h >>> 0) % colors.length];
+  const { fg, bg, cells: pts } = identicon(seed);
   let cells = "";
-  for (let y = 0; y < 5; y++)
-    for (let x = 0; x < 3; x++) {
-      h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0;
-      if (h & 1) {
-        cells += `M${x} ${y}h1v1h-1z`;
-        if (x < 2) cells += `M${4 - x} ${y}h1v1h-1z`;
-      }
-    }
+  for (const [x, y] of pts) cells += `M${x} ${y}h1v1h-1z`;
   return `<svg viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><rect width="5" height="5" fill="${bg}"/><path fill="${fg}" d="${cells}"/></svg>`;
 }
 
