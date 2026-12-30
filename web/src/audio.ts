@@ -126,6 +126,9 @@ class Meter {
   level() {
     return Math.min(1, this.rms() * 8);
   }
+  close() {
+    this.analyser.disconnect();
+  }
 }
 
 type Remote = {
@@ -190,6 +193,7 @@ function connectionError(error: unknown) {
 type SendEffects = {
   tx: TxAudio;
   track: MediaStreamTrack;
+  level: Meter;
   noise: boolean;
   loaded: boolean;
 };
@@ -1403,6 +1407,7 @@ export class AudioEngine {
   private detach(input: Input, effect?: SendEffects) {
     if (!effect) return;
     input.source.disconnect(effect.tx.node);
+    effect.level.close();
     effect.tx.close();
     effect.track.stop();
   }
@@ -1452,7 +1457,9 @@ export class AudioEngine {
       const output = ctx.createMediaStreamDestination();
       output.channelCount = 1;
       input.source.connect(tx.node).connect(output);
-      return { tx, track: output.stream.getAudioTracks()[0], noise: false, loaded: false };
+      // Sample post-RNNoise/post-SendGain output so own waveform bar and
+      // uploaded history replay match the level heard by remote members.
+      return { tx, track: output.stream.getAudioTracks()[0], level: new Meter(tx.node), noise: false, loaded: false };
     } catch {
       tx?.close();
       if (input.raw.readyState === "live") this.unavailable();
@@ -1514,7 +1521,7 @@ export class AudioEngine {
   }
 
   level(id: string) {
-    if (id === this.id) return this.mic ? (this.input?.level.level() ?? 0) : 0;
+    if (id === this.id) return this.mic ? ((this.input?.effects?.level ?? this.input?.level)?.level() ?? 0) : 0;
     return this.remotes.get(id)?.meter.level() ?? 0;
   }
 
