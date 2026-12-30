@@ -257,6 +257,8 @@ export class AudioEngine {
   private preloaded = false;
   private icePrimed = false;
   private mutedRelease = false;
+  private temp = false;
+  private holdWarm = false;
   private non48kDevices = new Set<string>();
   get hasAndroidBridge() {
     const b = androidBridge();
@@ -333,6 +335,7 @@ export class AudioEngine {
     this.mobileSpeakerMode = mode;
     if (!this.isMobile || !this.input) return;
     if (!this.mic && mode === "media" && this.input.raw.readyState === "live") {
+      this.holdWarm = false;
       this.mutedRelease = true;
       this.input.raw.onended = null;
       this.input.raw.stop();
@@ -740,7 +743,7 @@ export class AudioEngine {
     this.stopMonitor = undefined;
     this.events.network();
     this.playback(false);
-    this.deferredMic = this.restartMic = this.loading = this.ready = this.mutedRelease = false;
+    this.deferredMic = this.restartMic = this.loading = this.ready = this.mutedRelease = this.temp = this.holdWarm = false;
     this.release();
     this.emitMicState();
     for (const id of this.remotes.keys()) this.remove(id);
@@ -980,9 +983,14 @@ export class AudioEngine {
     for (const id of this.remotes.keys()) this.apply(id);
   }
 
-  controls({ mic, snd }: Controls, gesture = false) {
+  controls({ mic, snd, temp }: Controls, gesture = false) {
+    const wasTemp = this.temp;
     this.snd = snd;
-    this.mic = mic && snd && !this.testing;
+    const nextMic = mic && snd && !this.testing;
+    this.temp = Boolean(temp && nextMic);
+    if (this.temp) this.holdWarm = true;
+    else if (nextMic || !wasTemp) this.holdWarm = false;
+    this.mic = nextMic;
     if (!this.mic) this.cancelMic();
     else if (gesture && !this.input && !this.prepared && !this.acquiring) {
       this.unlock();
@@ -1074,7 +1082,7 @@ export class AudioEngine {
         effect = input.effects;
       const active = this.mic && allowed && !this.testing;
       const stopRawIfMobileMedia = () => {
-        if (!this.mic && this.mobileMediaSpeaker && this.input === input && input.raw.readyState === "live") {
+        if (!this.mic && !this.holdWarm && this.mobileMediaSpeaker && this.input === input && input.raw.readyState === "live") {
           this.mutedRelease = true;
           input.raw.onended = null;
           input.raw.stop();
