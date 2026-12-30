@@ -126,9 +126,6 @@ class Meter {
   level() {
     return Math.min(1, this.rms() * 8);
   }
-  close() {
-    this.analyser.disconnect();
-  }
 }
 
 type Remote = {
@@ -1407,7 +1404,6 @@ export class AudioEngine {
   private detach(input: Input, effect?: SendEffects) {
     if (!effect) return;
     input.source.disconnect(effect.tx.node);
-    effect.level.close();
     effect.tx.close();
     effect.track.stop();
   }
