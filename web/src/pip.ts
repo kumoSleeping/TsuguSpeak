@@ -57,23 +57,23 @@ const DARK: Palette = {
   err: "#ef4444",
 };
 
-export const pipModes = ["row", "col", "full"] as const;
+export const pipModes = ["col", "full"] as const;
 export type PipMode = (typeof pipModes)[number];
-export const pipModeNames = ["横排", "竖排", "完整"] as const;
+export const pipModeNames = ["竖排", "完整"] as const;
 
-const MODE_SIZE: Record<PipMode, { w: number; h: number }> = {
-  row: { w: 640, h: 180 },
-  col: { w: 180, h: 540 },
-  full: { w: 800, h: 450 },
+const MODE_SIZE: Record<PipMode, { w: number; h: number; scale: number }> = {
+  col: { w: 240, h: 340, scale: 2 },
+  full: { w: 800, h: 450, scale: 1 },
 };
 
+const BADGE_HUES = [220, 14, 158, 30, 198, 326, 266, 48];
+
 export function pipMode(): PipMode {
-  const kept = pref("pip");
-  return kept === "col" || kept === "full" ? kept : "row";
+  return pref("pip") === "full" ? "full" : "col";
 }
 
 export function setPipMode(mode: PipMode) {
-  pref("pip", mode === "row" ? null : mode);
+  pref("pip", mode === "col" ? null : mode);
 }
 
 const FPS = 15;
@@ -115,6 +115,12 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxW: number) {
   while (chars.length > 0 && ctx.measureText(chars.join("")).width > maxW) chars.pop();
   return chars.join("");
 }
+
+const MIC_PATHS = [
+  "M12 19v3",
+  "M19 10v2a7 7 0 0 1-14 0v-2",
+  "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z",
+].map((d) => new Path2D(d));
 
 const MIC_OFF_PATHS = [
   "M12 19v3",
@@ -193,9 +199,9 @@ export class CallPip {
     setPipMode(mode);
     this.mode = mode;
     if (!this.canvas) return;
-    const { w, h } = MODE_SIZE[mode];
-    if (this.canvas.width !== w) this.canvas.width = w;
-    if (this.canvas.height !== h) this.canvas.height = h;
+    const { w, h, scale } = MODE_SIZE[mode];
+    if (this.canvas.width !== w * scale) this.canvas.width = w * scale;
+    if (this.canvas.height !== h * scale) this.canvas.height = h * scale;
     if (this.open || this.opening) this.render();
   }
 
@@ -225,13 +231,13 @@ export class CallPip {
   }
 
   private ensureElements() {
-    const { w, h } = MODE_SIZE[this.mode];
+    const { w, h, scale } = MODE_SIZE[this.mode];
     if (!this.canvas) {
       this.canvas = document.createElement("canvas");
       this.ctx = this.canvas.getContext("2d")!;
     }
-    if (this.canvas.width !== w) this.canvas.width = w;
-    if (this.canvas.height !== h) this.canvas.height = h;
+    if (this.canvas.width !== w * scale) this.canvas.width = w * scale;
+    if (this.canvas.height !== h * scale) this.canvas.height = h * scale;
     if (!this.video) {
       const video = document.createElement("video") as WebKitVideo;
       video.muted = true;
@@ -538,35 +544,46 @@ export class CallPip {
     ctx.restore();
   }
 
-  private renderCompact(
-    ctx: CanvasRenderingContext2D,
-    all: Member[],
-    palette: Palette,
-    mode: "row" | "col",
-  ) {
-    const { w, h } = MODE_SIZE[mode];
+  private badgeHue(id: string, prevHue: number) {
+    const base = hueOf(id);
+    let idx = BADGE_HUES.findIndex((h) => Math.abs(h - base) < 18);
+    if (idx < 0) {
+      let sum = 0;
+      for (let i = 0; i < id.length; i++) sum = (sum * 31 + id.charCodeAt(i)) >>> 0;
+      idx = sum % BADGE_HUES.length;
+    }
+    let hue = BADGE_HUES[idx];
+    if (hue === prevHue) hue = BADGE_HUES[(idx + 1) % BADGE_HUES.length];
+    return hue;
+  }
+
+  private renderBadges(ctx: CanvasRenderingContext2D, all: Member[], palette: Palette) {
+    const { w, h, scale } = MODE_SIZE.col;
     const dark = document.documentElement.dataset.theme === "dark";
+    ctx.save();
+    ctx.scale(scale, scale);
+
     ctx.fillStyle = palette.paper;
     ctx.fillRect(0, 0, w, h);
 
-    // Sleek rounded container frame so avatars read as one cohesive widget on any backdrop.
-    const frameInset = 8;
-    const frameX = frameInset;
-    const frameY = frameInset;
-    const frameW = w - frameInset * 2;
-    const frameH = h - frameInset * 2;
-    roundRect(ctx, frameX, frameY, frameW, frameH, 28);
-    ctx.fillStyle = palette.surface;
+    // Rounded container frame keeping the nameplate stack cohesive on any backdrop.
+    const frameInset = 6;
+    roundRect(ctx, frameInset, frameInset, w - frameInset * 2, h - frameInset * 2, 20);
+    ctx.fillStyle = dark ? "#1f2126" : "#f6f7f9";
     ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.14)";
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.11)";
     ctx.stroke();
 
-    if (!all.length) return;
+    if (!all.length) {
+      ctx.restore();
+      return;
+    }
 
-    const maxCount = mode === "row" ? 10 : 12;
+    const maxRows = 6;
     let shown = all;
-    if (all.length > maxCount) {
+    let extra = 0;
+    if (all.length > maxRows) {
       const me = this.m.user.id;
       shown = [...all]
         .sort((a, b) => {
@@ -574,68 +591,157 @@ export class CallPip {
           if (b.id === me) return 1;
           return (this.activeAt.get(b.id) ?? 0) - (this.activeAt.get(a.id) ?? 0);
         })
-        .slice(0, maxCount);
+        .slice(0, maxRows - 1);
+      extra = all.length - shown.length;
     }
 
-    const n = shown.length;
-    const pad = frameInset + 14;
-    const twoLanes = n > 6;
-    const cols = mode === "row" ? (twoLanes ? Math.ceil(n / 2) : n) : twoLanes ? 2 : 1;
-    const rows = mode === "row" ? (twoLanes ? 2 : 1) : twoLanes ? Math.ceil(n / 2) : n;
-    const cellW = Math.min(132, (w - pad * 2) / cols);
-    const cellH = Math.min(120, (h - pad * 2) / rows);
-    const ringAllowance = twoLanes ? 13 : 15;
-    const maxR = mode === "row" ? (twoLanes ? 22 : 48) : twoLanes ? 22 : 46;
-    const r = Math.max(16, Math.min(maxR, Math.floor((Math.min(cellW, cellH) - ringAllowance * 2) / 2)));
+    const padX = 14;
+    const padY = 14;
+    const gap = 7;
+    const footH = extra > 0 ? 22 : 0;
+    const availH = h - padY * 2 - footH;
+    const bw = w - padX * 2;
+    const bh = Math.min(54, Math.floor((availH - gap * Math.max(0, shown.length - 1)) / Math.max(1, shown.length)));
+    const totalH = shown.length * bh + Math.max(0, shown.length - 1) * gap;
+    const startY = padY + (availH - totalH) / 2;
 
-    for (let i = 0; i < n; i++) {
+    let prevHue = -1;
+    for (let i = 0; i < shown.length; i++) {
       const p = shown[i];
-      const col = mode === "row" ? i % cols : Math.floor(i / rows);
-      const row = mode === "row" ? Math.floor(i / cols) : i % rows;
-      const inThisRow = mode === "row" ? (row === rows - 1 ? n - row * cols : cols) : cols;
-      const inThisCol = mode === "col" ? (col === cols - 1 ? n - col * rows : rows) : rows;
-      const cx =
-        mode === "row"
-          ? w / 2 + (col - (inThisRow - 1) / 2) * cellW
-          : w / 2 + (col - (cols - 1) / 2) * cellW;
-      const cy =
-        mode === "col"
-          ? h / 2 + (row - (inThisCol - 1) / 2) * cellH
-          : h / 2 + (row - (rows - 1) / 2) * cellH;
+      const y = startY + i * (bh + gap);
+      const ay = y + bh / 2;
       const lv = Math.min(1, this.levels.get(p.id) ?? 0);
+      const speaking = lv > 0.04;
+      const hush = this.audio.get(p.id).hush;
+      const muted = !p.mic || !p.snd || p.gagged || hush;
+      const hue = this.badgeHue(p.id, prevHue);
+      prevHue = hue;
+      const r = bh / 2;
 
-      if (lv > 0.04) {
-        const power = Math.min(1, lv * 1.15);
-        const coreW = 2.5 + power * 2.5;
-        const haloW = (twoLanes ? 3 : 4) + power * (twoLanes ? 3 : 4.5);
-        const haloR = r + coreW + power * (twoLanes ? 2.5 : 4) + haloW / 2 - 1;
-        // Outer soft halo expanding with real-time voice level.
+      // Colored nameplate pill
+      ctx.save();
+      roundRect(ctx, padX, y, bw, bh, r);
+      if (speaking) {
+        ctx.shadowColor = dark ? "rgba(34,197,94,0.34)" : "rgba(22,163,74,0.24)";
+        ctx.shadowBlur = 9;
+      }
+      ctx.fillStyle = dark
+        ? muted
+          ? "rgba(255,255,255,0.045)"
+          : `hsl(${hue} 34% 21%)`
+        : muted
+          ? "rgba(0,0,0,0.035)"
+          : `hsl(${hue} 78% 94%)`;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      roundRect(ctx, padX, y, bw, bh, r);
+      ctx.lineWidth = speaking ? 2 : 1.1;
+      ctx.strokeStyle = speaking
+        ? palette.run
+        : dark
+          ? muted
+            ? "rgba(255,255,255,0.10)"
+            : `hsl(${hue} 42% 35%)`
+          : muted
+            ? "rgba(0,0,0,0.08)"
+            : `hsl(${hue} 55% 78%)`;
+      ctx.stroke();
+      ctx.restore();
+
+      // Left avatar with real-time speaking ring
+      const ar = Math.min(19, Math.floor((bh - 12) / 2));
+      const ax = padX + 8 + ar;
+      if (speaking) {
+        const power = Math.min(1, lv * 1.1);
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+        ctx.arc(ax, ay, ar + 2.4 + power * 1.4, 0, Math.PI * 2);
         ctx.strokeStyle = palette.run;
-        ctx.globalAlpha = 0.24 + power * 0.26;
-        ctx.lineWidth = haloW;
+        ctx.globalAlpha = 0.28 + power * 0.22;
+        ctx.lineWidth = 2.4 + power * 2;
         ctx.stroke();
-        // Crisp inner speaking ring flush against the avatar edge.
         ctx.beginPath();
-        ctx.arc(cx, cy, r + coreW / 2, 0, Math.PI * 2);
-        ctx.globalAlpha = 0.85 + power * 0.15;
-        ctx.lineWidth = coreW;
-        ctx.stroke();
-        ctx.restore();
-      } else {
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, cy, r + 1, 0, Math.PI * 2);
-        ctx.strokeStyle = palette.edge;
-        ctx.lineWidth = 1.5;
+        ctx.arc(ax, ay, ar + 1.2, 0, Math.PI * 2);
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 2;
         ctx.stroke();
         ctx.restore();
       }
+      this.drawAvatarCircle(ctx, p, ax, ay, ar);
+      if (muted) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(ax, ay, ar, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = dark ? "rgba(0,0,0,0.32)" : "rgba(255,255,255,0.35)";
+        ctx.fillRect(ax - ar, ay - ar, ar * 2, ar * 2);
+        ctx.restore();
+      }
 
-      this.drawAvatarCircle(ctx, p, cx, cy, r);
+      // Right status icon circle
+      const iconBox = Math.min(26, bh - 16);
+      const ix = padX + bw - iconBox - 8;
+      const iy = ay - iconBox / 2;
+      const iconS = Math.round(iconBox * 0.56);
+      ctx.save();
+      roundRect(ctx, ix, iy, iconBox, iconBox, iconBox / 2);
+      ctx.fillStyle = !p.snd || !p.mic || p.gagged
+        ? dark
+          ? "rgba(239,68,68,0.18)"
+          : "rgba(220,38,38,0.10)"
+        : hush
+          ? dark
+            ? "rgba(255,255,255,0.08)"
+            : "rgba(0,0,0,0.06)"
+          : speaking
+            ? dark
+              ? "rgba(34,197,94,0.22)"
+              : "rgba(22,163,74,0.13)"
+            : dark
+              ? "rgba(255,255,255,0.07)"
+              : "rgba(0,0,0,0.05)";
+      ctx.fill();
+      ctx.restore();
+      const icX = ix + (iconBox - iconS) / 2;
+      const icY = iy + (iconBox - iconS) / 2;
+      if (hush) strokePaths(ctx, VOLUME_OFF_PATHS, icX, icY, iconS, palette.ink3);
+      else if (!p.snd) strokePaths(ctx, HEADPHONE_OFF_PATHS, icX, icY, iconS, palette.err);
+      else if (!p.mic || p.gagged) strokePaths(ctx, MIC_OFF_PATHS, icX, icY, iconS, palette.err);
+      else strokePaths(ctx, MIC_PATHS, icX, icY, iconS, speaking ? palette.run : palette.ink2);
+
+      // Name + latency
+      const tx = ax + ar + 9;
+      const maxW = ix - tx - 6;
+      const nameShift = bh >= 48 ? 7.5 : 6.5;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = `700 ${bh >= 48 ? 14 : 13}px ${FONT}`;
+      ctx.fillStyle = muted ? palette.ink2 : palette.ink;
+      ctx.fillText(fitText(ctx, p.name, maxW), tx, ay - nameShift);
+
+      const ms = p.id === this.m.user.id ? this.m.ms : p.ms;
+      const msColor = ms === null || ms === undefined ? palette.err : ms < 120 ? palette.run : ms <= 260 ? palette.need : palette.err;
+      const dotR = 2.6;
+      const latY = ay + nameShift + 1.5;
+      ctx.beginPath();
+      ctx.arc(tx + dotR, latY, dotR, 0, Math.PI * 2);
+      ctx.fillStyle = msColor;
+      ctx.fill();
+      ctx.font = `600 10.5px ${FONT}`;
+      ctx.fillStyle = ms !== null && ms !== undefined && ms > 260 ? palette.err : palette.ink2;
+      ctx.fillText(`${ms ?? "—"} ms`, tx + 8.5, latY + 0.5);
     }
+
+    if (extra > 0) {
+      ctx.font = `500 11px ${FONT}`;
+      ctx.fillStyle = palette.ink3;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`还有 ${extra} 人在频道`, w / 2, h - 18);
+    }
+    ctx.restore();
   }
 
   private render() {
@@ -643,10 +749,10 @@ export class CallPip {
     const room = this.m.room;
     if (!ctx || !room) return;
     const mode = this.mode;
-    const { w: W, h: H } = MODE_SIZE[mode];
-    if (this.canvas && (this.canvas.width !== W || this.canvas.height !== H)) {
-      this.canvas.width = W;
-      this.canvas.height = H;
+    const { w: W, h: H, scale } = MODE_SIZE[mode];
+    if (this.canvas && (this.canvas.width !== W * scale || this.canvas.height !== H * scale)) {
+      this.canvas.width = W * scale;
+      this.canvas.height = H * scale;
     }
     const palette = document.documentElement.dataset.theme === "dark" ? DARK : LIGHT;
     const all = this.m.participants(room.id);
@@ -677,7 +783,7 @@ export class CallPip {
       }
     }
     if (mode !== "full") {
-      this.renderCompact(ctx, all, palette, mode);
+      this.renderBadges(ctx, all, palette);
       return;
     }
 
