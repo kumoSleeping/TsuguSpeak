@@ -19,7 +19,7 @@ import { refresh } from "./device/state";
 import { allowedPage, bitrates, cacheClick, retentions, settings, syncSettingsNav } from "./settings";
 import { icon } from "./icon";
 import { chrome } from "./chrome";
-import { CallPip } from "./pip";
+import { CallPip, pipModes } from "./pip";
 
 interface Bridge {
   Invoke?: (message: string) => void;
@@ -405,6 +405,11 @@ $("#app").onclick = (e) => {
       if (seg === "theme") {
         setTheme(themes[+d.index]);
         view.tracks.bind();
+        view.draw();
+        return;
+      }
+      if (seg === "pip") {
+        pip.applyMode(pipModes[+d.index]);
         view.draw();
         return;
       }

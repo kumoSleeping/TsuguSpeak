@@ -25,6 +25,7 @@ import { can } from "./api";
 import { state, clear, update } from "./device/state";
 import { defaults, kinds, type Kind } from "./device/store";
 import type { Model } from "./model";
+import { pipMode, pipModeNames, pipModes, pipSupported } from "./pip";
 import { soundsBlock } from "./sounds";
 
 export const bitrates = [24, 32, 48, 64];
@@ -177,12 +178,16 @@ function lookPage() {
     `${icon("moon", 14)}<span>深色</span>`,
     `${icon("monitor", 14)}<span>跟随系统</span>`,
   ];
+  const pipIdx = pipModes.indexOf(pipMode());
   return (
     head(`<span class="disc lg">${icon("sun-moon", 20)}</span>`, "外观", `当前主题　${themeNames[idx]}`) +
     block(
       field("界面主题", segments("theme", "界面主题", idx, opts, [...themeNames])) +
         field("进出与操作提示音", toggle("cues", lastCues, "提示音")),
-    )
+    ) +
+    (pipSupported()
+      ? block(field("小窗样式", segments("pip", "画中画小窗样式", pipIdx, [...pipModeNames])), "画中画")
+      : "")
   );
 }
 

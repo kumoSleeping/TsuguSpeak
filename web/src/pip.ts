@@ -1,7 +1,7 @@
 import type { Channel, Member } from "./api";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
-import { hueOf, identicon, notice } from "./ui";
+import { hueOf, identicon, notice, pref } from "./ui";
 
 type WebKitVideo = HTMLVideoElement & {
   webkitSupportsPresentationMode?: (mode: string) => boolean;
@@ -57,8 +57,25 @@ const DARK: Palette = {
   err: "#ef4444",
 };
 
-const W = 800;
-const H = 450;
+export const pipModes = ["row", "col", "full"] as const;
+export type PipMode = (typeof pipModes)[number];
+export const pipModeNames = ["横排", "竖排", "完整"] as const;
+
+const MODE_SIZE: Record<PipMode, { w: number; h: number }> = {
+  row: { w: 640, h: 180 },
+  col: { w: 180, h: 540 },
+  full: { w: 800, h: 450 },
+};
+
+export function pipMode(): PipMode {
+  const kept = pref("pip");
+  return kept === "col" || kept === "full" ? kept : "row";
+}
+
+export function setPipMode(mode: PipMode) {
+  pref("pip", mode === "row" ? null : mode);
+}
+
 const FPS = 15;
 const SAMPLES = 56;
 const MAX_VISIBLE = 6;
@@ -152,6 +169,7 @@ export class CallPip {
   private roomId = "";
   private roomTitle = "";
   private lastMicActive?: boolean;
+  private mode: PipMode = pipMode();
   private bars = new Map<string, Float32Array>();
   private levels = new Map<string, number>();
   private activeAt = new Map<string, number>();
@@ -169,6 +187,16 @@ export class CallPip {
 
   get active() {
     return this.open;
+  }
+
+  applyMode(mode: PipMode) {
+    setPipMode(mode);
+    this.mode = mode;
+    if (!this.canvas) return;
+    const { w, h } = MODE_SIZE[mode];
+    if (this.canvas.width !== w) this.canvas.width = w;
+    if (this.canvas.height !== h) this.canvas.height = h;
+    if (this.open || this.opening) this.render();
   }
 
   toggle() {
@@ -197,12 +225,13 @@ export class CallPip {
   }
 
   private ensureElements() {
+    const { w, h } = MODE_SIZE[this.mode];
     if (!this.canvas) {
       this.canvas = document.createElement("canvas");
-      this.canvas.width = W;
-      this.canvas.height = H;
       this.ctx = this.canvas.getContext("2d")!;
     }
+    if (this.canvas.width !== w) this.canvas.width = w;
+    if (this.canvas.height !== h) this.canvas.height = h;
     if (!this.video) {
       const video = document.createElement("video") as WebKitVideo;
       video.muted = true;
@@ -325,6 +354,7 @@ export class CallPip {
     }
     const gen = ++this.gen;
     this.opening = true;
+    this.mode = pipMode();
     this.roomId = room.id;
     this.bars.clear();
     this.levels.clear();
@@ -430,17 +460,7 @@ export class CallPip {
     return entry;
   }
 
-  private drawFace(ctx: CanvasRenderingContext2D, p: Member, cx: number, cy: number, r: number, level: number, palette: Palette, rowBg: string) {
-    const speaking = level > 0.06;
-    if (speaking) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, r + 3.5, 0, Math.PI * 2);
-      ctx.strokeStyle = palette.run;
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.restore();
-    }
+  private drawAvatarCircle(ctx: CanvasRenderingContext2D, p: Member, cx: number, cy: number, r: number) {
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -464,6 +484,20 @@ export class CallPip {
       }
     }
     ctx.restore();
+  }
+
+  private drawFace(ctx: CanvasRenderingContext2D, p: Member, cx: number, cy: number, r: number, level: number, palette: Palette, rowBg: string) {
+    const speaking = level > 0.06;
+    if (speaking) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = palette.run;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+    this.drawAvatarCircle(ctx, p, cx, cy, r);
     if (!p.snd || !p.mic || p.gagged) {
       const br = Math.max(9, r * 0.44);
       const bx = cx + r * 0.72;
@@ -504,10 +538,101 @@ export class CallPip {
     ctx.restore();
   }
 
+  private renderCompact(
+    ctx: CanvasRenderingContext2D,
+    all: Member[],
+    palette: Palette,
+    mode: "row" | "col",
+  ) {
+    const { w, h } = MODE_SIZE[mode];
+    ctx.fillStyle = palette.paper;
+    ctx.fillRect(0, 0, w, h);
+    if (!all.length) return;
+
+    const maxCount = mode === "row" ? 10 : 12;
+    let shown = all;
+    if (all.length > maxCount) {
+      const me = this.m.user.id;
+      shown = [...all]
+        .sort((a, b) => {
+          if (a.id === me) return -1;
+          if (b.id === me) return 1;
+          return (this.activeAt.get(b.id) ?? 0) - (this.activeAt.get(a.id) ?? 0);
+        })
+        .slice(0, maxCount);
+    }
+
+    const n = shown.length;
+    const pad = 16;
+    const twoLanes = n > 6;
+    const cols = mode === "row" ? (twoLanes ? Math.ceil(n / 2) : n) : twoLanes ? 2 : 1;
+    const rows = mode === "row" ? (twoLanes ? 2 : 1) : twoLanes ? Math.ceil(n / 2) : n;
+    const cellW = Math.min(132, (w - pad * 2) / cols);
+    const cellH = Math.min(120, (h - pad * 2) / rows);
+    const ringAllowance = twoLanes ? 14 : 16;
+    const maxR = mode === "row" ? (twoLanes ? 26 : 54) : twoLanes ? 26 : 50;
+    const r = Math.max(18, Math.min(maxR, Math.floor((Math.min(cellW, cellH) - ringAllowance * 2) / 2)));
+
+    for (let i = 0; i < n; i++) {
+      const p = shown[i];
+      const col = mode === "row" ? i % cols : Math.floor(i / rows);
+      const row = mode === "row" ? Math.floor(i / cols) : i % rows;
+      const inThisRow = mode === "row" ? (row === rows - 1 ? n - row * cols : cols) : cols;
+      const inThisCol = mode === "col" ? (col === cols - 1 ? n - col * rows : rows) : rows;
+      const cx =
+        mode === "row"
+          ? w / 2 + (col - (inThisRow - 1) / 2) * cellW
+          : w / 2 + (col - (cols - 1) / 2) * cellW;
+      const cy =
+        mode === "col"
+          ? h / 2 + (row - (inThisCol - 1) / 2) * cellH
+          : h / 2 + (row - (rows - 1) / 2) * cellH;
+      const lv = Math.min(1, this.levels.get(p.id) ?? 0);
+
+      if (lv > 0.04) {
+        const power = Math.min(1, lv * 1.15);
+        const coreW = 2.5 + power * 2.5;
+        const haloW = (twoLanes ? 3 : 4) + power * (twoLanes ? 3 : 4.5);
+        const haloR = r + coreW + power * (twoLanes ? 2.5 : 4) + haloW / 2 - 1;
+        // Outer soft halo expanding with real-time voice level.
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+        ctx.strokeStyle = palette.run;
+        ctx.globalAlpha = 0.24 + power * 0.26;
+        ctx.lineWidth = haloW;
+        ctx.stroke();
+        // Crisp inner speaking ring flush against the avatar edge.
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + coreW / 2, 0, Math.PI * 2);
+        ctx.globalAlpha = 0.85 + power * 0.15;
+        ctx.lineWidth = coreW;
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 1, 0, Math.PI * 2);
+        ctx.strokeStyle = palette.edge;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      this.drawAvatarCircle(ctx, p, cx, cy, r);
+    }
+  }
+
   private render() {
     const ctx = this.ctx;
     const room = this.m.room;
     if (!ctx || !room) return;
+    const mode = this.mode;
+    const { w: W, h: H } = MODE_SIZE[mode];
+    if (this.canvas && (this.canvas.width !== W || this.canvas.height !== H)) {
+      this.canvas.width = W;
+      this.canvas.height = H;
+    }
     const palette = document.documentElement.dataset.theme === "dark" ? DARK : LIGHT;
     const all = this.m.participants(room.id);
     const alive = new Set(all.map((p) => p.id));
@@ -526,13 +651,19 @@ export class CallPip {
       const smooth = active ? Math.max(raw, prev * 0.72) : 0;
       this.levels.set(p.id, smooth);
       if (raw > 0.05) this.activeAt.set(p.id, now);
-      let ring = this.bars.get(p.id);
-      if (!ring) {
-        ring = new Float32Array(SAMPLES);
-        this.bars.set(p.id, ring);
+      if (mode === "full") {
+        let ring = this.bars.get(p.id);
+        if (!ring) {
+          ring = new Float32Array(SAMPLES);
+          this.bars.set(p.id, ring);
+        }
+        ring.copyWithin(0, 1);
+        ring[SAMPLES - 1] = raw;
       }
-      ring.copyWithin(0, 1);
-      ring[SAMPLES - 1] = raw;
+    }
+    if (mode !== "full") {
+      this.renderCompact(ctx, all, palette, mode);
+      return;
     }
 
     ctx.fillStyle = palette.paper;
