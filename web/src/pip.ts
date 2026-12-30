@@ -545,8 +545,23 @@ export class CallPip {
     mode: "row" | "col",
   ) {
     const { w, h } = MODE_SIZE[mode];
+    const dark = document.documentElement.dataset.theme === "dark";
     ctx.fillStyle = palette.paper;
     ctx.fillRect(0, 0, w, h);
+
+    // Sleek rounded container frame so avatars read as one cohesive widget on any backdrop.
+    const frameInset = 8;
+    const frameX = frameInset;
+    const frameY = frameInset;
+    const frameW = w - frameInset * 2;
+    const frameH = h - frameInset * 2;
+    roundRect(ctx, frameX, frameY, frameW, frameH, 28);
+    ctx.fillStyle = palette.surface;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.14)";
+    ctx.stroke();
+
     if (!all.length) return;
 
     const maxCount = mode === "row" ? 10 : 12;
@@ -563,15 +578,15 @@ export class CallPip {
     }
 
     const n = shown.length;
-    const pad = 16;
+    const pad = frameInset + 14;
     const twoLanes = n > 6;
     const cols = mode === "row" ? (twoLanes ? Math.ceil(n / 2) : n) : twoLanes ? 2 : 1;
     const rows = mode === "row" ? (twoLanes ? 2 : 1) : twoLanes ? Math.ceil(n / 2) : n;
     const cellW = Math.min(132, (w - pad * 2) / cols);
     const cellH = Math.min(120, (h - pad * 2) / rows);
-    const ringAllowance = twoLanes ? 14 : 16;
-    const maxR = mode === "row" ? (twoLanes ? 26 : 54) : twoLanes ? 26 : 50;
-    const r = Math.max(18, Math.min(maxR, Math.floor((Math.min(cellW, cellH) - ringAllowance * 2) / 2)));
+    const ringAllowance = twoLanes ? 13 : 15;
+    const maxR = mode === "row" ? (twoLanes ? 22 : 48) : twoLanes ? 22 : 46;
+    const r = Math.max(16, Math.min(maxR, Math.floor((Math.min(cellW, cellH) - ringAllowance * 2) / 2)));
 
     for (let i = 0; i < n; i++) {
       const p = shown[i];
