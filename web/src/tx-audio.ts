@@ -19,6 +19,7 @@ type TxOptions = {
   micGain?: MicGain;
   initialAutoGainDb?: number;
   muted?: boolean;
+  echoGuard?: boolean;
   onAutoGain?: (db: number) => void;
   onOverload?: () => void;
   onFallback: () => void;
@@ -62,6 +63,8 @@ async function loadModel() {
 export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions) {
   await loadProcessor(ctx);
   const node = new AudioWorkletNode(ctx, "tsuguspeak-tx", {
+    // The mic, and what the speaker is playing.
+    numberOfInputs: 2,
     channelCount: 1,
     channelCountMode: "explicit",
     outputChannelCount: [1],
@@ -70,6 +73,7 @@ export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions) {
       micGain: options.micGain,
       initialAutoGainDb: options.initialAutoGainDb,
       muted: !!options.muted,
+      echoGuard: !!options.echoGuard,
     },
   });
   let closed = false,
@@ -103,6 +107,9 @@ export async function createTxAudio(ctx: BaseAudioContext, options: TxOptions) {
     },
     setGain(options: MicGain) {
       if (!closed) node.port.postMessage({ op: "gain", options });
+    },
+    setEcho(enabled: boolean) {
+      if (!closed) node.port.postMessage({ op: "echo", enabled });
     },
     async setRNNoise(enabled: boolean) {
       if (closed) return;

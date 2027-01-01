@@ -398,6 +398,174 @@ class SendGain {
   }
 }
 
+// A phone playing through its own speaker without the system's echo canceller (that one
+// would force the call route) hears the others again. Their mix arrives on a second input.
+// Learn how loud and how late it comes back, and drop the mic while it holds nothing more.
+const slots = 256;
+const loudness = (sum, count) => 10 * Math.log10(Math.max(1e-9, sum / count));
+
+// The same slice of the spectrum as played and as picked up, in 10 ms steps.
+class EchoBand {
+  far = new Float32Array(slots).fill(-90);
+  mic = new Float32Array(slots).fill(-90);
+  farSum = 0;
+  micSum = 0;
+  // Until something is learnt, expect it back louder than it was played.
+  coupling = 12;
+
+  push(index, count) {
+    this.far[index] = loudness(this.farSum, count);
+    this.mic[index] = loudness(this.micSum, count);
+    this.farSum = this.micSum = 0;
+  }
+
+  top(list, index, from, to) {
+    let top = -90;
+    for (let i = from; i <= to; i++) top = Math.max(top, list[(index - i) & (slots - 1)]);
+    return top;
+  }
+
+  adapt(offset, rate) {
+    this.coupling += (Math.max(-60, Math.min(20, offset)) - this.coupling) * rate;
+  }
+
+  /** The echo to expect now. The room rings on after the speaker stops. */
+  echo(index, lag) {
+    let echo = -90;
+    const from = lag < 0 ? 0 : Math.max(0, lag - 8),
+      to = lag < 0 ? 60 : lag + 30;
+    for (let i = from; i <= to; i++) {
+      const tail = lag < 0 ? 0 : Math.max(0, i - lag - 6) * 0.8;
+      echo = Math.max(echo, this.far[(index - i) & (slots - 1)] - tail);
+    }
+    return echo + this.coupling;
+  }
+}
+
+class EchoGuard {
+  frame = Math.round(sampleRate / 100);
+  smooth = 1 - Math.exp((-2 * Math.PI * 220) / sampleRate);
+  enabled = false;
+  gain = 1;
+  goal = 1;
+
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.all = new EchoBand();
+    // A phone speaker has next to no bass, a voice at the mic does.
+    this.low = new EchoBand();
+    this.filters = new Float64Array(4);
+    this.index = this.samples = this.near = this.hold = 0;
+    this.lag = this.candidate = -1;
+    this.agreed = 0;
+  }
+
+  get cutting() {
+    return this.goal < 1;
+  }
+
+  configure(enabled) {
+    if (enabled && !this.enabled) this.reset();
+    this.enabled = enabled;
+    if (!enabled) this.goal = 1;
+  }
+
+  learn() {
+    const { far, mic } = this.all;
+    const size = 100;
+    const loudest = this.all.top(far, this.index, 0, size);
+    if (loudest < -50) return;
+    // The same rises and falls a moment later, time after time, can only be the echo.
+    let best = 0,
+      late = -1;
+    for (let lag = 0; lag < 60; lag += 2) {
+      let n = 0,
+        a = 0,
+        b = 0,
+        aa = 0,
+        bb = 0,
+        ab = 0;
+      for (let i = 0; i < size; i += 2) {
+        const x = Math.max(-65, far[(this.index - i - lag) & (slots - 1)]),
+          y = Math.max(-75, mic[(this.index - i) & (slots - 1)]);
+        n++;
+        a += x;
+        b += y;
+        aa += x * x;
+        bb += y * y;
+        ab += x * y;
+      }
+      const spread = (aa - (a * a) / n) * (bb - (b * b) / n);
+      const match = spread > 1 ? (ab - (a * b) / n) / Math.sqrt(spread) : 0;
+      if (match > best) {
+        best = match;
+        late = lag;
+      }
+    }
+    if (best > 0.8 && Math.abs(late - this.candidate) <= 4) this.agreed++;
+    else this.agreed = 0;
+    if (best > 0.8) this.candidate = late;
+    const sure = this.agreed >= 3;
+    if (sure) this.lag = this.lag < 0 ? late : Math.round(this.lag + (late - this.lag) * 0.4);
+    for (const band of [this.all, this.low]) {
+      const heard = band.top(band.mic, this.index, 0, size);
+      // Unsure of the delay, count only what has had the time to come back.
+      const played = band.top(band.far, this.index, sure ? late : 60, size + (sure ? late : 0));
+      if (played < -60) continue;
+      if (sure) band.adapt(heard - played, 0.4);
+      // Quieter than expected: less of it comes back than assumed (a headset).
+      else if (heard - played < band.coupling) band.adapt(heard - played, 0.3);
+    }
+  }
+
+  detect() {
+    const index = (this.index = (this.index + 1) & (slots - 1));
+    this.all.push(index, this.frame);
+    this.low.push(index, this.frame);
+    if (index % 10 === 0) this.learn();
+    const echo = this.all.echo(index, this.lag),
+      mic = this.all.mic[index],
+      low = this.low.mic[index];
+    if (echo < -60) {
+      this.near = this.hold = 0;
+      this.goal = 1;
+      return;
+    }
+    // Two frames in a row clearly above the echo are someone speaking here.
+    const voice = mic > -55 && (mic > echo + 7 || (low > -58 && low > this.low.echo(index, this.lag) + 8));
+    this.near = voice ? this.near + 1 : 0;
+    if (this.near >= 2) this.hold = 18;
+    else if (this.hold) this.hold--;
+    this.goal = this.hold ? 1 : 0.006;
+  }
+
+  // Two gentle poles are enough to tell bass from the rest.
+  bass(x, at) {
+    const f = this.filters;
+    f[at] += (x - f[at]) * this.smooth;
+    return (f[at + 1] += (f[at] - f[at + 1]) * this.smooth);
+  }
+
+  sample(far, mic) {
+    if (this.enabled) {
+      this.all.farSum += far * far;
+      this.all.micSum += mic * mic;
+      this.low.farSum += this.bass(far, 0) ** 2;
+      this.low.micSum += this.bass(mic, 2) ** 2;
+      if (++this.samples >= this.frame) {
+        this.samples = 0;
+        this.detect();
+      }
+    }
+    if (this.gain < this.goal) this.gain = step(this.gain, this.goal);
+    else if (this.gain > this.goal) this.gain = Math.max(this.goal, step(this.gain, 0));
+    return this.gain;
+  }
+}
+
 // Fourfold true-peak detection (BS.1770 Annex 2). Long, Blackman-windowed
 // sinc phases reduce under-reading on sharp transients. The 3/4 phase is
 // the time reverse of 1/4; the original samples supply the fourth phase.
@@ -491,6 +659,7 @@ class TxAudio extends AudioWorkletProcessor {
   limiter = new Limiter();
   expander = new Expander();
   sendGain = new SendGain();
+  echo = new EchoGuard();
   gain = 0;
   wet = 0;
   noise = false;
@@ -509,6 +678,7 @@ class TxAudio extends AudioWorkletProcessor {
     super();
     this.expander.configure(options.expander);
     this.sendGain.configure(options.micGain, options.initialAutoGainDb);
+    this.echo.configure(!!options.echoGuard);
     this.muted = options.muted;
     this.port.onmessageerror = () => this.port.postMessage("unavailable");
     this.port.onmessage = ({ data }) => {
@@ -518,6 +688,9 @@ class TxAudio extends AudioWorkletProcessor {
           break;
         case "gain":
           this.sendGain.configure(data.options);
+          break;
+        case "echo":
+          this.echo.configure(data.enabled);
           break;
         case "noise":
           this.requestNoise(data.enabled, data.bytes);
@@ -598,6 +771,7 @@ class TxAudio extends AudioWorkletProcessor {
   process(inputs, outputs) {
     if (this.stopped) return false;
     const input = inputs[0][0],
+      far = inputs[1]?.[0],
       out = outputs[0][0];
     for (let i = 0; i < out.length; i++) {
       if (this.muted && this.gain === 0) {
@@ -627,8 +801,8 @@ class TxAudio extends AudioWorkletProcessor {
         y += this.wet * (clean - y);
       }
       const vad = this.wet >= 0.5 ? this.denoiser.vad : -1;
-      const expanded = this.expander.sample(y, raw, vad);
-      const eligible = !this.muted && (!this.expander.enabled || this.expander.open);
+      const expanded = this.expander.sample(y, raw, vad) * this.echo.sample(far ? far[i] : 0, filtered);
+      const eligible = !this.muted && !this.echo.cutting && (!this.expander.enabled || this.expander.open);
       y = this.limiter.sample(this.sendGain.sample(expanded, eligible, vad, this.port));
       if (this.warmup > 0) this.warmup--;
       else this.gain = step(this.gain, Number(!this.muted));

@@ -44,6 +44,10 @@ function isMobilePlatform() {
   );
 }
 
+function isAndroid() {
+  return !!androidBridge() || /Android/i.test(navigator.userAgent);
+}
+
 function inShell() {
   return !!androidBridge() || !!(window as Window & { _wails?: { desktop?: boolean } })._wails?.desktop;
 }
@@ -138,6 +142,8 @@ type Remote = {
   source: MediaStreamAudioSourceNode;
   meter: Meter;
   playback: Playback;
+  /** What of it reaches the speaker, for the echo guard. */
+  far: GainNode;
   track: MediaStreamTrack;
   receiver?: RTCRtpReceiver;
   bufferTargetMs?: number;
@@ -267,6 +273,7 @@ export class AudioEngine {
   private devicesRevision = 0;
   private mic = false;
   private snd = true;
+  private far?: GainNode;
   private id = "";
   private activeDevice = "";
   private sink = "";
@@ -289,6 +296,17 @@ export class AudioEngine {
   }
   get mobileMediaSpeaker() {
     return this.isMobile && this.mobileSpeakerMode === "media";
+  }
+  /**
+   * The system's echo canceller puts Android in call mode for as long as the mic is open, and
+   * the phone maker then decides where sound comes out, often the earpiece. Plain speaker mode
+   * never asks for it. The send chain keeps the echo out by itself there.
+   */
+  private get ownEcho() {
+    return isAndroid() && this.mobileMediaSpeaker;
+  }
+  private get systemEcho() {
+    return this.echo && !this.ownEcho;
   }
   get device() {
     return this.activeDevice;
@@ -350,10 +368,18 @@ export class AudioEngine {
     this.applyMobileSpeakerMode(mode);
   }
 
+  private guardEcho() {
+    this.input?.effects?.tx.setEcho(this.echo && this.ownEcho);
+  }
+
   private applyMobileSpeakerMode(mode: MobileSpeakerMode) {
     if (this.mobileSpeakerMode === mode) return;
     this.mobileSpeakerMode = mode;
+    // Still opening with the mode of a moment ago: open once more when done.
+    if (this.loading && isAndroid()) this.restartMic = true;
     if (!this.isMobile || !this.input) return;
+    this.guardEcho();
+    if (this.mic && isAndroid()) void this.replaceMic();
     if (!this.mic && mode === "media" && this.input.raw.readyState === "live") {
       this.holdWarm = false;
       this.mutedRelease = true;
@@ -578,7 +604,7 @@ export class AudioEngine {
       deviceId: this.device ? { exact: this.device } : undefined,
       sampleRate: 48000,
       channelCount: 1,
-      echoCancellation: flag(this.echo),
+      echoCancellation: flag(this.systemEcho),
       noiseSuppression: flag(this.ns && !this.useModel),
       autoGainControl: flag(false),
     };
@@ -821,6 +847,7 @@ export class AudioEngine {
     if (!peer) return;
     peer.playback.close();
     peer.source.disconnect();
+    peer.far.disconnect();
     this.remotes.delete(id);
   }
 
@@ -897,9 +924,12 @@ export class AudioEngine {
       () => this.playback(true),
       () => this.warn("自动音量平衡暂不可用，已恢复手动音量"),
     );
+    const far = ctx.createGain();
+    source.connect(far).connect((this.far ??= ctx.createGain()));
     this.remotes.set(id, {
       source,
       playback,
+      far,
       meter: new Meter(source),
       track,
       receiver,
@@ -946,8 +976,9 @@ export class AudioEngine {
     this.glider = 0;
   }
 
-  private play({ playback, heard = 0 }: Remote) {
+  private play({ playback, far, heard = 0 }: Remote) {
     const running = this.ctx?.state === "running";
+    far.gain.value = this.snd ? heard / 100 : 0;
     playback.mix(
       running ? heard : Math.min(heard, 100),
       !this.snd || !heard,
@@ -1141,6 +1172,7 @@ export class AudioEngine {
   // Keep the latest settings during capture or a processing change.
   // Never unpublish the working microphone to edit it.
   async replaceMic() {
+    this.guardEcho();
     if (!this.ns || this.input?.device !== this.device) this.modelFailed = false;
     if (!this.room || !this.ready) return;
     if (this.loading) {
@@ -1164,7 +1196,15 @@ export class AudioEngine {
     let next: Input | undefined;
     let raw: MediaStreamTrack | undefined;
     try {
-      const processingOnly = input.device === device && !reopenedFromEnded;
+      // Android picks call or media mode when the first capture opens and keeps it until the last
+      // one closes, so the old one has to go before the new one comes.
+      const echo = input.raw.getSettings().echoCancellation;
+      const reroute = isAndroid() && !reopenedFromEnded && echo !== undefined && echo !== this.systemEcho;
+      if (reroute) {
+        input.raw.onended = null;
+        input.raw.stop();
+      }
+      const processingOnly = input.device === device && !reopenedFromEnded && !reroute;
       if (processingOnly) {
         if (await this.configure(input.raw)) return this.syncMic();
         if (this.input !== input || this.restartMic) return;
@@ -1249,7 +1289,7 @@ export class AudioEngine {
   }
 
   private rawRateKey(device = this.device) {
-    return `${device}\0${this.echo}`;
+    return `${device}\0${this.systemEcho}`;
   }
 
   private adopt(input: Input) {
@@ -1419,7 +1459,7 @@ export class AudioEngine {
     )
       return false;
     const settings = this.input?.device === this.device ? this.input.raw.getSettings() : undefined;
-    if (settings?.noiseSuppression === true && settings.echoCancellation === this.echo) return false;
+    if (settings?.noiseSuppression === true && settings.echoCancellation === this.systemEcho) return false;
     const rate = settings?.sampleRate;
     // The graph resamples any other rate. That beats sending the noise untouched.
     return !rate || rate === 48000 || !browserNoise();
@@ -1434,6 +1474,7 @@ export class AudioEngine {
   private detach(input: Input, effect?: SendEffects) {
     if (!effect) return;
     input.source.disconnect(effect.tx.node);
+    this.far?.disconnect(effect.tx.node);
     effect.tx.close();
     effect.track.stop();
   }
@@ -1451,6 +1492,7 @@ export class AudioEngine {
         micGain: this.micGain,
         initialAutoGainDb: readAutoGain(input.device),
         muted: !this.mic,
+        echoGuard: this.echo && this.ownEcho,
         onAutoGain: (db) => saveAutoGain(input.device, db),
         onOverload: () => {
           if (
@@ -1483,6 +1525,7 @@ export class AudioEngine {
       const output = ctx.createMediaStreamDestination();
       output.channelCount = 1;
       input.source.connect(tx.node).connect(output);
+      (this.far ??= ctx.createGain()).connect(tx.node, 0, 1);
       // Sample post-RNNoise/post-SendGain output so own waveform bar and
       // uploaded history replay match the level heard by remote members.
       return { tx, track: output.stream.getAudioTracks()[0], level: new Meter(tx.node), noise: false, loaded: false };
