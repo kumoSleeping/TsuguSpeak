@@ -1,6 +1,7 @@
 package hub_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 	"testing/synctest"
@@ -324,6 +325,10 @@ func TestReconnectingOnSocketAndMediaDrop(t *testing.T) {
 		}
 		if reconnecting(a.ID) {
 			t.Fatal("expected reconnecting cleared on WS reconnect")
+		}
+		// Pages merge this update: a cleared flag has to be in it.
+		if raw, err := json.Marshal(hub.Presence{}); err != nil || !bytes.Contains(raw, []byte(`"reconnecting":false`)) {
+			t.Fatalf("cleared flag left out of %s (%v)", raw, err)
 		}
 
 		// LiveKit participant_left marks reconnecting even while WS stays open.

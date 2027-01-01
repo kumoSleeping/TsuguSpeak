@@ -1,7 +1,7 @@
 import { can, Fault, type api as endpoints, type Controls, type Ticket } from "./api";
 import { AudioEngine } from "./audio";
 import { CallLease } from "./lease";
-import { dismiss, notice } from "./ui";
+import { dismiss, notice, pref } from "./ui";
 import type { Model } from "./model";
 
 type Actions = {
@@ -113,6 +113,11 @@ export class Voice {
     });
   }
 
+  // The microphone as last left by hand on this device; open until it is first closed.
+  private get micWanted() {
+    return pref("mic") !== "off";
+  }
+
   private markLost() {
     if (!this.hadLive || this.lostCued) return;
     this.lostCued = true;
@@ -149,6 +154,7 @@ export class Voice {
     if (!can(m.me, "talk")) return notice("已禁言");
     const opening = !m.controls.mic;
     const instant = this.audio.hasLiveMic;
+    pref("mic", opening ? "on" : "off");
     this.set({ mic: opening, snd: true }, true);
     // Cold captures play mic_on from openMic() the exact instant the track goes live.
     if (!opening) this.audio.cue("mic_off");
@@ -249,7 +255,7 @@ export class Voice {
       const follow = this.lease.held || restoring || free;
       if (!follow) m.media = "other";
       this.actions.look(this.slot);
-      if (follow) void this.adopt({ restoring, quiet: free && !restoring });
+      if (follow) void this.adopt({ restoring, fresh: free && !restoring });
       return;
     }
     if (!this.lease.held) return;
@@ -262,8 +268,8 @@ export class Voice {
     if (snapshot && (m.media === "recovering" || m.media === "failed")) this.reconnect();
   }
 
-  /** take: from wherever it is; open: with the microphone on; quiet: with it off, as when joining. */
-  async adopt({ take = false, restoring = false, open = false, quiet = false }) {
+  /** take: from wherever it is; open: with the microphone on; fresh: as it was last left, as when joining. */
+  async adopt({ take = false, restoring = false, open = false, fresh = false }) {
     const m = this.m;
     if (!m.room || this.joining || this.claiming) return;
     this.claiming = true;
@@ -274,7 +280,8 @@ export class Voice {
     if (!held) return this.passive();
     const me = m.member(m.user.id)!;
     const before = m.controls;
-    let mic = open || (!quiet && me.mic && me.snd && !me.temp && !m.ptt && !m.room.afk);
+    if (open) pref("mic", "on");
+    let mic = open || ((fresh ? this.micWanted : me.mic && !me.temp) && me.snd && !m.ptt && !m.room.afk);
     mic &&= can(me, "talk");
     if (mic && automatic) {
       mic = await this.audio.canRestoreMic();
@@ -364,8 +371,8 @@ export class Voice {
       if (!forced && (m.media === "failed" || m.media === "recovering" || m.media === "disabled")) this.reconnect();
       return;
     }
-    // One comes in with the microphone off, and opens it when there is something to say.
-    if (!m.room) m.controls = { ...m.controls, mic: false, temp: false };
+    // One comes in with the microphone as it was last left. Someone else's move never opens it.
+    if (!m.room) m.controls = { ...m.controls, mic: this.micWanted && !forced, temp: false };
     this.joining = true;
     const revision = ++this.revision;
     const line = route || m.routeFor(c)?.id || "";

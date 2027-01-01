@@ -2,6 +2,7 @@ import { Cues, type Cue } from "./cues";
 import { Diagnostics } from "./diag";
 import { MicTest, type MicTestMode, type MicTestState } from "./mic-test";
 import { browserNoise } from "./noise";
+import { pref } from "./ui";
 import { MemberMix, Stands, type ScrubSnapshot } from "./mix";
 import { Playback } from "./playback";
 import { monitor, type Downlink, type Network } from "./network";
@@ -41,6 +42,10 @@ function isMobilePlatform() {
     /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
   );
+}
+
+function inShell() {
+  return !!androidBridge() || !!(window as Window & { _wails?: { desktop?: boolean } })._wails?.desktop;
 }
 
 function parseAndroidRoute(raw: unknown): AndroidRouteInfo | undefined {
@@ -154,6 +159,19 @@ const loadLiveKit = () =>
     Track,
     DisconnectReason,
   }));
+
+// A browser remembers a module that failed to load, as when the server is being updated, and
+// fails it again at once: no retry in this page can work. The call goes on after a reload.
+function reloadOnce() {
+  const key = "tsuguspeak.module.reload";
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(key)) < 60_000) return;
+    sessionStorage.setItem(key, String(Date.now()));
+  } catch {
+    return;
+  }
+  location.reload();
+}
 
 function micError(error: unknown) {
   if (!isSecureContext) return "使用麦克风需要 HTTPS";
@@ -499,7 +517,8 @@ export class AudioEngine {
           timer = window.setTimeout(resolve, 1000);
         }),
       ]);
-      return permission?.state === "granted";
+      // The app shells answer for the page, and WebKit there never says more than "prompt".
+      return permission?.state === "granted" || (permission?.state === "prompt" && inShell() && pref("mic") === "on");
     } catch {
       // Firefox and some webviews do not expose microphone permission status.
       return false;
@@ -645,7 +664,10 @@ export class AudioEngine {
       if (!this.ctx) throw new Error("Web Audio unavailable");
       if (again) await closing;
       if (generation !== this.current) return;
-      const corePromise = loadLiveKit();
+      const corePromise = loadLiveKit().catch((error) => {
+        if (generation === this.current) reloadOnce();
+        throw error;
+      });
       if (this.processing) void import("./tx-audio").catch(() => {});
       const { CoreRoom, RoomEvent, Track, DisconnectReason } = await corePromise;
       if (generation !== this.current) return;

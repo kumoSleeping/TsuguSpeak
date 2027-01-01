@@ -27,6 +27,8 @@ const ReconnectDelay = 3 * time.Second
 // reconciliation treats missing LiveKit presence as disconnected.
 const MediaConnectGrace = 15 * time.Second
 
+// No field is left out when empty: pages merge updates into what they have, so a
+// flag that is missing would stay set there.
 type Presence struct {
 	store.User
 	ChannelID    string `json:"channel_id"`
@@ -34,7 +36,7 @@ type Presence struct {
 	Snd          bool   `json:"snd"`
 	Temp         bool   `json:"temp"`
 	Away         bool   `json:"away"`
-	Reconnecting bool   `json:"reconnecting,omitempty"`
+	Reconnecting bool   `json:"reconnecting"`
 	MS           int    `json:"ms"`
 	RouteID      string `json:"route_id"`
 }
