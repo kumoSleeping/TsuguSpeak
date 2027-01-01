@@ -19,7 +19,8 @@ import { refresh } from "./device/state";
 import { allowedPage, bitrates, cacheClick, retentions, settings, syncSettingsNav } from "./settings";
 import { icon } from "./icon";
 import { chrome } from "./chrome";
-import { CallPip, pipModes } from "./pip";
+import { pipModes, setPipMode } from "./pip-meta";
+import type { CallPip } from "./pip";
 
 interface Bridge {
   Invoke?: (message: string) => void;
@@ -46,7 +47,7 @@ const voice = new Voice(m, api, {
   fail,
   update: () => {
     view.draw();
-    pip.sync();
+    pip?.sync();
   },
   network: () => view.network(),
   devices: (list) => panels.devicesList(list),
@@ -69,11 +70,23 @@ const compose = new Compose(
   fail,
 );
 const view = new View(m, voice.audio, compose, api);
-const pip = new CallPip(m, voice.audio, {
-  toggleMic: () => voice.mic(),
-  leave: () => voice.leave(),
-  onChange: () => view.setPipActive(pip.active),
-});
+let pip: CallPip | undefined;
+let pipLoading: Promise<CallPip> | undefined;
+function loadPip() {
+  return (pipLoading ??= import("./pip")
+    .then(({ CallPip }) => {
+      pip = new CallPip(m, voice.audio, {
+        toggleMic: () => voice.mic(),
+        leave: () => voice.leave(),
+        onChange: () => view.setPipActive(Boolean(pip?.active)),
+      });
+      return pip;
+    })
+    .catch((err) => {
+      pipLoading = undefined;
+      throw err;
+    }));
+}
 const login = new Login(api, () => void start());
 const directory = new Directory(m, api, () => view.directory(), fail);
 const updates = new Updates(
@@ -124,7 +137,7 @@ function restart(notify = true) {
   if (restarting) return;
   restarting = true;
   unsubscribe?.();
-  pip.close();
+  pip?.close();
   voice.stop();
   dismiss();
   $("#app").hidden = true;
@@ -242,7 +255,7 @@ function start() {
       history.prune();
       voice.sync();
       view.draw();
-      pip.sync();
+      pip?.sync();
       if (event.op === "channels.updated") history.load(m.view);
     },
     (ms) => {
@@ -253,7 +266,7 @@ function start() {
       view.signal();
       if (changed) {
         view.draw();
-        pip.sync();
+        pip?.sync();
       }
       if (ms === null) {
         if (!authed) void verify();
@@ -272,7 +285,7 @@ window.addEventListener("pagehide", () => {
     m.data.logs = logs;
   }
   unsubscribe?.();
-  pip.close();
+  pip?.close();
   voice.stop();
 });
 window.addEventListener("pageshow", (e) => {
@@ -350,7 +363,9 @@ function action(key: string, b: HTMLElement) {
     case "leave":
       return voice.leave();
     case "pip":
-      return pip.toggle();
+      return void loadPip()
+        .then((p) => p.toggle())
+        .catch(fail);
     case "audio":
       return panels.devices(b);
     case "set":
@@ -416,7 +431,9 @@ $("#app").onclick = (e) => {
         return;
       }
       if (seg === "pip") {
-        pip.applyMode(pipModes[+d.index]);
+        const next = pipModes[+d.index];
+        if (pip) pip.applyMode(next);
+        else setPipMode(next);
         view.draw();
         return;
       }

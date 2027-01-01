@@ -1,7 +1,10 @@
 import type { Channel, Member } from "./api";
 import type { AudioEngine } from "./audio";
 import type { Model } from "./model";
-import { hueOf, identicon, notice, pref } from "./ui";
+import { pipMode, pipModeNames, pipModes, pipSupported, setPipMode, type PipMode } from "./pip-meta";
+import { hueOf, identicon, notice } from "./ui";
+
+export { pipMode, pipModeNames, pipModes, pipSupported, setPipMode, type PipMode };
 
 type WebKitVideo = HTMLVideoElement & {
   webkitSupportsPresentationMode?: (mode: string) => boolean;
@@ -57,10 +60,6 @@ const DARK: Palette = {
   err: "#ef4444",
 };
 
-export const pipModes = ["col", "full"] as const;
-export type PipMode = (typeof pipModes)[number];
-export const pipModeNames = ["竖排", "完整"] as const;
-
 const MODE_SIZE: Record<PipMode, { w: number; h: number; scale: number }> = {
   col: { w: 240, h: 340, scale: 2 },
   full: { w: 800, h: 450, scale: 1 },
@@ -68,32 +67,10 @@ const MODE_SIZE: Record<PipMode, { w: number; h: number; scale: number }> = {
 
 const BADGE_HUES = [220, 14, 158, 30, 198, 326, 266, 48];
 
-export function pipMode(): PipMode {
-  return pref("pip") === "full" ? "full" : "col";
-}
-
-export function setPipMode(mode: PipMode) {
-  pref("pip", mode === "col" ? null : mode);
-}
-
 const FPS = 15;
 const SAMPLES = 56;
 const MAX_VISIBLE = 6;
 const FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-
-const isDesktopShell = () => (window as Window & { _wails?: { desktop?: boolean } })._wails?.desktop === true;
-
-export function pipSupported() {
-  if (isDesktopShell()) return false;
-  if (typeof HTMLCanvasElement.prototype.captureStream !== "function") return false;
-  if (document.pictureInPictureEnabled && typeof HTMLVideoElement.prototype.requestPictureInPicture === "function")
-    return true;
-  const probe = document.createElement("video") as WebKitVideo;
-  return Boolean(
-    typeof probe.webkitSetPresentationMode === "function" &&
-      probe.webkitSupportsPresentationMode?.("picture-in-picture"),
-  );
-}
 
 type AvatarEntry = { img: HTMLImageElement; ok: boolean; failed: boolean };
 
@@ -739,7 +716,7 @@ export class CallPip {
       ctx.fillStyle = palette.ink3;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(`还有 ${extra} 人在频道`, w / 2, h - 18);
+      ctx.fillText(`还有 ${extra} 位成员在频道`, w / 2, h - 18);
     }
     ctx.restore();
   }
@@ -813,7 +790,7 @@ export class CallPip {
     ctx.textBaseline = "middle";
     ctx.fillText(msText, pillX + 26, 30.5);
 
-    const countText = `${all.length} 人`;
+    const countText = `${all.length} 成员`;
     ctx.font = `500 16px ${FONT}`;
     const countW = ctx.measureText(countText).width;
     const titleX = padX + 44;
@@ -936,7 +913,7 @@ export class CallPip {
       ctx.fillStyle = palette.ink3;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(`还有 ${extra} 人在频道`, W / 2, H - 22);
+      ctx.fillText(`还有 ${extra} 位成员在频道`, W / 2, H - 22);
     }
   }
 }

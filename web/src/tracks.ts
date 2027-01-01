@@ -51,7 +51,7 @@ export const fader = (id: string, name: string, factor: number) => {
   const pct = Math.round(factor * 100),
     dim = factor < 0.995,
     text = pct ? pct + "%" : "静音";
-  return `<button class="hfader${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" draggable="false" data-duck="${id}" aria-label="${name}的音量" title="左右拖动或滚轮调节，拉过 100% 转满蓄力环后继续右拉压低其他人，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><span class="hf-track" aria-hidden="true"><i class="hf-fill"></i></span></button>`;
+  return `<button class="hfader${dim ? " on" : ""}${!pct ? " zero" : ""}" type="button" role="slider" draggable="false" data-duck="${id}" aria-label="${name}的音量" title="左右拖动或滚轮调节，拉过 100% 转满蓄力环后继续右拉压低其他成员，右键聚焦" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${text}" style="--v:${factor.toFixed(3)}"><span class="hf-track" aria-hidden="true"><i class="hf-fill"></i></span></button>`;
 };
 
 type ScrubState = {
@@ -173,6 +173,12 @@ export class Tracks {
     this.bind();
   }
 
+  private sampleRateMs = 0;
+
+  private get viewingTracks() {
+    return this.hasRoom && this.m.joined && !this.m.page && !this.m.home && this.width > 0;
+  }
+
   private halt() {
     if (this.animation) {
       cancelAnimationFrame(this.animation);
@@ -185,25 +191,33 @@ export class Tracks {
     if (this.sampleTimer) {
       clearInterval(this.sampleTimer);
       this.sampleTimer = 0;
+      this.sampleRateMs = 0;
     }
   }
 
   private kick() {
     if (!this.hasRoom || document.hidden) return;
-    if (!this.sampleTimer) {
+    const rate = this.viewingTracks ? 33 : 100;
+    if (!this.sampleTimer || this.sampleRateMs !== rate) {
+      if (this.sampleTimer) clearInterval(this.sampleTimer);
+      this.sampleRateMs = rate;
       this.sample();
       this.syncLabels();
       this.sampleTimer = window.setInterval(() => {
         if (!this.hasRoom || document.hidden) return;
         this.sample();
         this.syncLabels();
-      }, 33);
+      }, rate);
     }
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = 0;
     }
-    if (!this.animation) this.animation = requestAnimationFrame(this.frame);
+    if (this.viewingTracks && !this.animation) this.animation = requestAnimationFrame(this.frame);
+    else if (!this.viewingTracks && this.animation) {
+      cancelAnimationFrame(this.animation);
+      this.animation = 0;
+    }
   }
 
   bind() {
@@ -310,7 +324,7 @@ export class Tracks {
   }
 
   private scheduleNext(at: number) {
-    if (!this.hasRoom || document.hidden) return;
+    if (!this.viewingTracks || document.hidden) return;
     // Stay vsync-locked while live or gliding so scrolling never stutters;
     // TrackCache skips every sub-pixel frame with zero canvas draw calls.
     if (this.live || this.gliding || this.dirty) {

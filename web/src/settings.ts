@@ -25,7 +25,7 @@ import { can } from "./api";
 import { state, clear, update } from "./device/state";
 import { defaults, kinds, type Kind } from "./device/store";
 import type { Model } from "./model";
-import { pipMode, pipModeNames, pipModes, pipSupported } from "./pip";
+import { pipMode, pipModeNames, pipModes, pipSupported } from "./pip-meta";
 import { soundsBlock } from "./sounds";
 
 export const bitrates = [24, 32, 48, 64];

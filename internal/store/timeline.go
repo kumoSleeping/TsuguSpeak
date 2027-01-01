@@ -49,6 +49,7 @@ func clearTimeline(tx *sql.Tx, s TrailScope) error {
 func (s *SQLiteStore) ExpirePeaks(ctx context.Context, before int64) error {
 	// After a long downtime, let other requests use SQLite between batches.
 	const batch = 256
+	var deleted int64
 	for {
 		res, err := s.db.ExecContext(ctx, `DELETE FROM timeline WHERE (channel_id,user_id,start_ms) IN
  (SELECT channel_id,user_id,start_ms FROM timeline WHERE start_ms<=? LIMIT ?)`, before-timeline.Minute, batch)
@@ -56,8 +57,15 @@ func (s *SQLiteStore) ExpirePeaks(ctx context.Context, before int64) error {
 			return err
 		}
 		n, err := res.RowsAffected()
-		if err != nil || n < batch {
+		if err != nil {
 			return err
+		}
+		deleted += n
+		if n < batch {
+			if deleted > 0 {
+				_, _ = s.db.ExecContext(ctx, "PRAGMA incremental_vacuum(64)")
+			}
+			return nil
 		}
 	}
 }

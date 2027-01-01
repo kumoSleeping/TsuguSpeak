@@ -17,6 +17,11 @@ var macKeys = map[string]codes{
 	"Left": {123}, "Right": {124}, "Down": {125}, "Up": {126},
 }
 
+// kCGEventSourceStateHIDSystemState (1) reflects physical hardware keys only,
+// preventing software/IME-synthesized Option flags (e.g. Doubao IME on RAlt)
+// from leaking into LAlt (keyCode 58) polling.
+const darwinHIDState int32 = 1
+
 func keyState(parts []string) (func() bool, func()) {
 	lib, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_LAZY)
 	if err != nil {
@@ -29,7 +34,7 @@ func keyState(parts []string) (func() bool, func()) {
 	}
 	var down func(int32, uint16) bool
 	purego.RegisterFunc(&down, fn)
-	return chord(parts, func(key string) (codes, bool) { v, ok := macKeys[key]; return v, ok }, func(key uint16) bool { return down(0, key) }), func() { purego.Dlclose(lib) }
+	return chord(parts, func(key string) (codes, bool) { v, ok := macKeys[key]; return v, ok }, func(key uint16) bool { return down(darwinHIDState, key) }), func() { purego.Dlclose(lib) }
 }
 
 func probeSolo(acc string) soloProbe {
@@ -55,7 +60,7 @@ func probeSolo(acc string) soloProbe {
 		// Mouse clicks (1, 3, 25) and scroll wheel (22) have no auto-repeat, so counters catch <24ms taps;
 		// keyboard uses KeyState snapshot below so OS auto-repeat on held keys like W never blocks a tap.
 		pointerCount = func() uint32 {
-			return counter(0, 1) + counter(0, 3) + counter(0, 25) + counter(0, 22)
+			return counter(darwinHIDState, 1) + counter(darwinHIDState, 3) + counter(darwinHIDState, 25) + counter(darwinHIDState, 22)
 		}
 	}
 	isTarget := func(k uint16) bool {
@@ -69,7 +74,7 @@ func probeSolo(acc string) soloProbe {
 	}
 	otherModDown := func() bool {
 		for _, k := range otherMods {
-			if down(0, k) {
+			if down(darwinHIDState, k) {
 				return true
 			}
 		}
@@ -81,7 +86,7 @@ func probeSolo(acc string) soloProbe {
 	snapshotKeys := func() [2]uint64 {
 		var bm [2]uint64
 		for k := uint16(0); k < 128; k++ {
-			if !isTarget(k) && down(0, k) {
+			if !isTarget(k) && down(darwinHIDState, k) {
 				bm[k/64] |= 1 << (k % 64)
 			}
 		}
@@ -89,7 +94,7 @@ func probeSolo(acc string) soloProbe {
 	}
 	return soloProbe{
 		pressed: func() bool {
-			return down(0, target[0]) || (target[1] != 0 && down(0, target[1]))
+			return down(darwinHIDState, target[0]) || (target[1] != 0 && down(darwinHIDState, target[1]))
 		},
 		markDown: func() {
 			baseKeys = snapshotKeys()

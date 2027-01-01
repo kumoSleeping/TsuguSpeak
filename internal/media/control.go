@@ -18,6 +18,14 @@ import (
 	"tsuguspeak/internal/store"
 )
 
+var livekitHTTP = &http.Client{
+	Transport: &http.Transport{
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
+
 func (l ExternalLiveKit) call(ctx context.Context, method, room string, body map[string]any, out any) error {
 	grant := map[string]any{"roomList": true}
 	if room != "" {
@@ -36,7 +44,7 @@ func (l ExternalLiveKit) call(ctx context.Context, method, room string, body map
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+l.sign(store.User{}, grant))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := livekitHTTP.Do(req)
 	if err != nil {
 		return err
 	}

@@ -2,7 +2,9 @@ package hub_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -373,4 +375,103 @@ func TestReconnectingOnSocketAndMediaDrop(t *testing.T) {
 		}
 		_ = pb
 	})
+}
+
+type blockingMedia struct {
+	media.DisabledMedia
+	mu      sync.Mutex
+	started chan media.Permission
+	release chan struct{}
+	calls   []media.Permission
+	inFlight int
+	maxConc int
+}
+
+func (b *blockingMedia) Set(ctx context.Context, room, id string, perm media.Permission) error {
+	b.mu.Lock()
+	b.inFlight++
+	if b.inFlight > b.maxConc {
+		b.maxConc = b.inFlight
+	}
+	b.mu.Unlock()
+	b.started <- perm
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	b.mu.Lock()
+	b.calls = append(b.calls, perm)
+	b.inFlight--
+	b.mu.Unlock()
+	return nil
+}
+
+func TestUpdateMediaSerializedAndCoalesced(t *testing.T) {
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	bm := &blockingMedia{
+		started: make(chan media.Permission, 8),
+		release: make(chan struct{}),
+	}
+	h, err := hub.New(t.Context(), db, bm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	admin := store.User{ID: "u_admin", Name: "admin", Admin: true, All: true}
+	member := store.User{ID: "u_member", Name: "member", All: true}
+	if _, err = h.Connect(admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.Connect(member); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.Join(member, hub.JoinRequest{ChannelID: "one"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Rapidly gag -> ungag -> gag -> ungag while the first LiveKit Set is blocked.
+	if err = h.Gag(admin, member.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-bm.started; got != media.Listen {
+		t.Fatalf("first call=%v, want Listen", got)
+	}
+	if err = h.Gag(admin, member.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Gag(admin, member.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.Gag(admin, member.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	// Intermediate flips must coalesce and never run concurrently.
+	bm.release <- struct{}{}
+	if got := <-bm.started; got != media.Publish {
+		t.Fatalf("coalesced final call=%v, want Publish", got)
+	}
+	bm.release <- struct{}{}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		bm.mu.Lock()
+		n, maxC, calls := len(bm.calls), bm.maxConc, append([]media.Permission(nil), bm.calls...)
+		bm.mu.Unlock()
+		if n >= 2 {
+			if maxC != 1 {
+				t.Fatalf("max concurrent Set=%d, want 1", maxC)
+			}
+			if calls[0] != media.Listen || calls[1] != media.Publish {
+				t.Fatalf("calls=%v, want [Listen Publish]", calls)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for Set calls: got %d", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

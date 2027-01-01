@@ -75,8 +75,22 @@ async function save(key, cat, access, { epoch, version }, response) {
   account.onsuccess = () => {
     // A logout, withdrawal or manual cleanup may have overtaken the download.
     if (account.result?.user !== access.user || account.result.epoch !== epoch || account.result[cat] !== version) return;
-    tx.objectStore("entries").put({ key, cat, size: body.size, used: Date.now(), room: access.room, log: access.log });
-    tx.objectStore("media").put({ key, body, headers: [...response.headers] });
+    const entries = tx.objectStore("entries"), media = tx.objectStore("media");
+    entries.put({ key, cat, size: body.size, used: Date.now(), room: access.room, log: access.log });
+    media.put({ key, body, headers: [...response.headers] });
+    // Drop superseded RNNoise model revisions once the new binary is stored.
+    if (cat === "audio" && /^\/assets\/rnnoise-[\w-]+\.wasm$/.test(key)) {
+      entries.openCursor().onsuccess = (e) => {
+        const cur = e.target.result;
+        if (!cur) return;
+        const old = cur.value.key;
+        if (old !== key && /^\/assets\/rnnoise-[\w-]+\.wasm$/.test(old)) {
+          cur.delete();
+          media.delete(old);
+        }
+        cur.continue();
+      };
+    }
   };
   await done(tx);
   await notify("device:changed");

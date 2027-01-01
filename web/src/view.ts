@@ -2,7 +2,7 @@ import { can, records, type api as endpoints, type Channel, type Member } from "
 import { conversation } from "./chat";
 import { composer, type Compose } from "./compose";
 import { icon, type Icon } from "./icon";
-import { pipSupported } from "./pip";
+import { pipSupported } from "./pip-meta";
 import { $, all, app, brand, callStatus, card, draw as html, esc, face, line, phone, pushIn, reduced, tile, toggle } from "./ui";
 import { setSplit } from "./gestures";
 import { allowedPage, networkDetails, settings } from "./settings";

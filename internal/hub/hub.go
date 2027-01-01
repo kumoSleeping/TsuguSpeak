@@ -82,6 +82,10 @@ func stopTimer(t **time.Timer) {
 	}
 }
 
+type mediaKey struct {
+	room, id string
+}
+
 // The mutex orders commits, membership changes, snapshots and event delivery.
 // A slow connection must never block other members.
 type Hub struct {
@@ -95,6 +99,8 @@ type Hub struct {
 	settings         store.Settings
 	limiter          access.Limiter
 	timelineRevision uint64
+	mediaPending     map[mediaKey]bool
+	mediaRunning     map[mediaKey]bool
 }
 
 func New(parent context.Context, db store.Store, backend media.Backend) (*Hub, error) {
@@ -103,7 +109,11 @@ func New(parent context.Context, db store.Store, backend media.Backend) (*Hub, e
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	h := &Hub{db: db, backend: backend, ctx: ctx, cancel: cancel, members: map[string]*member{}, channels: map[string]store.Channel{}, settings: settings}
+	h := &Hub{
+		db: db, backend: backend, ctx: ctx, cancel: cancel,
+		members: map[string]*member{}, channels: map[string]store.Channel{}, settings: settings,
+		mediaPending: map[mediaKey]bool{}, mediaRunning: map[mediaKey]bool{},
+	}
 	for _, c := range channels {
 		h.channels[c.ID] = c
 	}
@@ -395,6 +405,10 @@ func (h *Hub) logEvents(logs []store.RoomLog) {
 func (h *Hub) Permission(room, id string) media.Permission {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.permissionLocked(room, id)
+}
+
+func (h *Hub) permissionLocked(room, id string) media.Permission {
 	m := h.members[id]
 	if m == nil || m.ChannelID == "" || room != "ch_"+m.ChannelID || access.Check(m.User, access.Channel, m.ChannelID) != nil {
 		return media.Absent
@@ -409,13 +423,34 @@ func permission(m *member) media.Permission {
 	return media.Publish
 }
 
+// Serialize media updates per (room, member) and coalesce intermediate changes
+// so rapid channel switches or gag toggles cannot arrive out of order at LiveKit.
 func (h *Hub) updateMedia(channel, id string) {
-	room := "ch_" + channel
-	go func() {
-		if err := h.backend.Set(h.ctx, room, id, h.Permission(room, id)); err != nil && h.ctx.Err() == nil {
+	key := mediaKey{room: "ch_" + channel, id: id}
+	h.mediaPending[key] = true
+	if h.mediaRunning[key] {
+		return
+	}
+	h.mediaRunning[key] = true
+	go h.drainMedia(key)
+}
+
+func (h *Hub) drainMedia(key mediaKey) {
+	for {
+		h.mu.Lock()
+		if !h.mediaPending[key] || h.ctx.Err() != nil {
+			delete(h.mediaPending, key)
+			delete(h.mediaRunning, key)
+			h.mu.Unlock()
+			return
+		}
+		delete(h.mediaPending, key)
+		perm := h.permissionLocked(key.room, key.id)
+		h.mu.Unlock()
+		if err := h.backend.Set(h.ctx, key.room, key.id, perm); err != nil && h.ctx.Err() == nil {
 			slog.Warn("update LiveKit member", "error", err)
 		}
-	}()
+	}
 }
 
 func (h *Hub) MediaJoined(room, id string) {
