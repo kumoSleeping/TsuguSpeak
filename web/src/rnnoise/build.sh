@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Rebuild the standalone RNNoise v0.2 little model with Zig 0.14.1.
+# Rebuild the standalone RNNoise little model with Zig 0.14.1.
+# Pinned past v0.2: the v0.2 weights let keyboard and mouse clicks through.
 # Vite uses the checked-in module directly. This is not part of the app build.
 set -euo pipefail
 out=$(cd "$(dirname "$0")" && pwd)
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cd "$dir"
-git clone -q --depth 1 --branch v0.2 https://github.com/xiph/rnnoise.git .
-test "$(git rev-parse HEAD)" = 904a876dce1f9ab8860c0a5000ed151f9f6eef58
-curl -fsSL https://media.xiph.org/rnnoise/models/rnnoise_data-0b50c45.tar.gz -o model.tar.gz
-echo "4ac81c5c0884ec4bd5907026aaae16209b7b76cd9d7f71af582094a2f98f4b43  model.tar.gz" | sha256sum -c -
+git init -q
+git fetch -q --depth 1 https://github.com/xiph/rnnoise.git 70f1d256acd4b34a572f999a05c87bf00b67730d
+git checkout -q FETCH_HEAD
+curl -fsSL https://media.xiph.org/rnnoise/models/rnnoise_data-0a8755f8e2d834eff6a54714ecc7d75f9932e845df35f8b59bc52a7cfe6e8b37.tar.gz -o model.tar.gz
+echo "0a8755f8e2d834eff6a54714ecc7d75f9932e845df35f8b59bc52a7cfe6e8b37  model.tar.gz" | sha256sum -c -
 tar xzf model.tar.gz src/rnnoise_data_little.{h,c}
 cp src/rnnoise_data_little.h src/rnnoise_data.h
 # v0.2's generic vector backend calls OPUS_CLEAR from an absent Opus header.
@@ -41,7 +43,7 @@ for src in bridge.c src/{rnn,pitch,kiss_fft,celt_lpc,nnet,nnet_default,parse_lpc
 done
 echo log10 >imports
 zig wasm-ld --no-entry --allow-undefined-file=imports --strip-all --export=init --export=process \
-    --export-memory -z stack-size=131072 --initial-memory=1310720 --max-memory=1310720 obj/*.o -o rnnoise.wasm
+    --export-memory -z stack-size=131072 --initial-memory=2097152 --max-memory=2097152 obj/*.o -o rnnoise.wasm
 # Ship the notices inside the actual downloaded asset, including file-specific terms.
 python3 - <<'PY'
 from pathlib import Path
