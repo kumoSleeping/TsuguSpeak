@@ -1,6 +1,7 @@
 import { Cues, type Cue } from "./cues";
 import { Diagnostics } from "./diag";
 import { MicTest, type MicTestMode, type MicTestState } from "./mic-test";
+import { browserNoise } from "./noise";
 import { MemberMix, Stands, type ScrubSnapshot } from "./mix";
 import { Playback } from "./playback";
 import { monitor, type Downlink, type Network } from "./network";
@@ -416,7 +417,13 @@ export class AudioEngine {
   unlock() {
     if (!window.AudioContext) return;
     if (!this.ctx) {
-      this.ctx = new AudioContext({ latencyHint: "interactive" });
+      // RNNoise only runs at 48 kHz, while the default rate follows the output device
+      // (44.1 kHz sound cards, 16/24 kHz Bluetooth calls). Firefox cannot connect a
+      // microphone to a graph with another rate, and has noise suppression of its own.
+      this.ctx = new AudioContext({
+        latencyHint: "interactive",
+        ...(!/Firefox\//.test(navigator.userAgent) && { sampleRate: 48000 }),
+      });
       // A suspended graph can advertise a live but silent destination track.
       // Stay on the microphone itself until rendering actually resumes.
       this.ctx.onstatechange = () => {
@@ -1386,13 +1393,14 @@ export class AudioEngine {
       this.workletFailed ||
       !this.ctx?.audioWorklet ||
       this.ctx.sampleRate !== 48000 ||
-      this.non48kDevices.has(this.rawRateKey())
+      (browserNoise() && this.non48kDevices.has(this.rawRateKey()))
     )
       return false;
     const settings = this.input?.device === this.device ? this.input.raw.getSettings() : undefined;
     if (settings?.noiseSuppression === true && settings.echoCancellation === this.echo) return false;
     const rate = settings?.sampleRate;
-    return !rate || rate === 48000;
+    // The graph resamples any other rate. That beats sending the noise untouched.
+    return !rate || rate === 48000 || !browserNoise();
   }
 
   private unavailable() {
@@ -1437,7 +1445,7 @@ export class AudioEngine {
           if (this.input !== input || !input.effects || input.effects.tx !== tx || !this.useModel) return;
           input.effects.loaded = false;
           this.modelFailed = true;
-          this.warn("已改用浏览器降噪");
+          this.warn(browserNoise() ? "已改用浏览器降噪" : "降噪加载失败，请关闭降噪再打开重试");
           void this.replaceMic();
         },
       });

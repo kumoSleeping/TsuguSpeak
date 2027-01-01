@@ -1,4 +1,5 @@
 import recorderURL from "./mic-test.worklet.js?url&no-inline";
+import { browserNoise } from "./noise";
 import type { Expander, MicGain, TxAudio } from "./tx-audio";
 import type { MicRequest } from "./audio";
 
@@ -84,7 +85,7 @@ export class MicTest {
       this.tx = tx;
       const settings = track.getSettings();
       if (noise && !settings.noiseSuppression && ctx.sampleRate === 48000) {
-        if (!settings.sampleRate || settings.sampleRate === 48000) await tx.setRNNoise(true);
+        if (!settings.sampleRate || settings.sampleRate === 48000 || !browserNoise()) await tx.setRNNoise(true);
         else fallback = true;
         if (!this.closed && fallback)
           await track.applyConstraints({ ...track.getConstraints(), noiseSuppression: true });
