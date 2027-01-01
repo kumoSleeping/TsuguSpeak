@@ -247,7 +247,14 @@ function start() {
     },
     (ms) => {
       m.ms = ms;
+      const lost = ms === null && !!m.data;
+      const changed = m.wsLost !== lost;
+      m.wsLost = lost;
       view.signal();
+      if (changed) {
+        view.draw();
+        pip.sync();
+      }
       if (ms === null) {
         if (!authed) void verify();
         else if (!m.data) notice("连接中断，重试中");

@@ -19,15 +19,24 @@ import (
 // Keep voice membership across brief background pauses, sleep and network blips.
 const Grace = 5 * time.Minute
 
+// Brief delay before marking a dropped member as reconnecting so normal page
+// reloads, hot restarts, and device takeovers do not flicker.
+const ReconnectDelay = 3 * time.Second
+
+// Allow a newly joined member time to establish their media connection before
+// reconciliation treats missing LiveKit presence as disconnected.
+const MediaConnectGrace = 15 * time.Second
+
 type Presence struct {
 	store.User
-	ChannelID string `json:"channel_id"`
-	Mic       bool   `json:"mic"`
-	Snd       bool   `json:"snd"`
-	Temp      bool   `json:"temp"`
-	Away      bool   `json:"away"`
-	MS        int    `json:"ms"`
-	RouteID   string `json:"route_id"`
+	ChannelID    string `json:"channel_id"`
+	Mic          bool   `json:"mic"`
+	Snd          bool   `json:"snd"`
+	Temp         bool   `json:"temp"`
+	Away         bool   `json:"away"`
+	Reconnecting bool   `json:"reconnecting,omitempty"`
+	MS           int    `json:"ms"`
+	RouteID      string `json:"route_id"`
 }
 
 type Snapshot struct {
@@ -53,9 +62,22 @@ type member struct {
 	Presence
 	peers        map[*Peer]bool
 	timer        *time.Timer
+	wsTimer      *time.Timer
+	mediaTimer   *time.Timer
+	wsLost       bool
+	mediaSeen    bool
+	mediaLost    bool
+	joinedAt     time.Time
 	lastRTT      time.Time
 	lastTimeline time.Time
 	expires      time.Time
+}
+
+func stopTimer(t **time.Timer) {
+	if *t != nil {
+		(*t).Stop()
+		*t = nil
+	}
 }
 
 // The mutex orders commits, membership changes, snapshots and event delivery.
@@ -93,9 +115,9 @@ func (h *Hub) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, m := range h.members {
-		if m.timer != nil {
-			m.timer.Stop()
-		}
+		stopTimer(&m.timer)
+		stopTimer(&m.wsTimer)
+		stopTimer(&m.mediaTimer)
 		for p := range m.peers {
 			close(p.Done)
 		}
@@ -200,16 +222,17 @@ func (h *Hub) Connect(u store.User) (*Peer, error) {
 	}
 	_, online := h.members[u.ID]
 	m := h.ensure(u)
-	if m.timer != nil {
-		m.timer.Stop()
-		m.timer = nil
-		m.expires = time.Time{}
-	}
+	stopTimer(&m.timer)
+	m.expires = time.Time{}
+	stopTimer(&m.wsTimer)
+	wsCleared := m.wsLost
+	m.wsLost = false
+	m.Reconnecting = m.ChannelID != "" && m.mediaLost
 	p := &Peer{sessionID: u.SessionID, Events: make(chan []byte, 64), Done: make(chan struct{}), userID: u.ID}
 	state := h.snapshot(m.User)
 	state.CallFree = m.free(u.SessionID)
 	p.Events <- event("snapshot", state)
-	if !online {
+	if !online || wsCleared {
 		h.presence(m)
 	}
 	m.peers[p] = true
@@ -246,29 +269,53 @@ func (h *Hub) drop(m *member, p *Peer) {
 	h.expireLater(m)
 }
 
-func (h *Hub) expireLater(m *member) {
-	if len(m.peers) != 0 || m.timer != nil {
+func (h *Hub) syncReconnecting(m *member) {
+	next := m.wsLost || (m.ChannelID != "" && m.mediaLost)
+	if m.Reconnecting == next {
 		return
 	}
-	var timer *time.Timer
-	if m.expires.IsZero() {
-		m.expires = time.Now().Add(Grace)
+	m.Reconnecting = next
+	h.presence(m)
+}
+
+func (h *Hub) expireLater(m *member) {
+	if len(m.peers) != 0 {
+		return
 	}
-	timer = time.AfterFunc(time.Until(m.expires), func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.members[m.ID] == m && m.timer == timer {
-			h.offline(m)
+	if m.timer == nil {
+		var timer *time.Timer
+		if m.expires.IsZero() {
+			m.expires = time.Now().Add(Grace)
 		}
-	})
-	m.timer = timer
+		timer = time.AfterFunc(time.Until(m.expires), func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.members[m.ID] == m && m.timer == timer {
+				h.offline(m)
+			}
+		})
+		m.timer = timer
+	}
+	if !m.wsLost && m.wsTimer == nil {
+		var wt *time.Timer
+		wt = time.AfterFunc(ReconnectDelay, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.members[m.ID] == m && m.wsTimer == wt && len(m.peers) == 0 {
+				m.wsTimer = nil
+				m.wsLost = true
+				h.syncReconnecting(m)
+			}
+		})
+		m.wsTimer = wt
+	}
 }
 
 func (h *Hub) offline(m *member) {
 	delete(h.members, m.ID)
-	if m.timer != nil {
-		m.timer.Stop()
-	}
+	stopTimer(&m.timer)
+	stopTimer(&m.wsTimer)
+	stopTimer(&m.mediaTimer)
 	for p := range m.peers {
 		close(p.Done)
 	}
@@ -369,6 +416,66 @@ func (h *Hub) updateMedia(channel, id string) {
 	}()
 }
 
+func (h *Hub) MediaJoined(room, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := h.members[id]
+	if m == nil || m.ChannelID == "" || room != "ch_"+m.ChannelID {
+		return
+	}
+	stopTimer(&m.mediaTimer)
+	m.mediaSeen = true
+	m.mediaLost = false
+	h.syncReconnecting(m)
+}
+
+func (h *Hub) MediaLeft(room, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := h.members[id]
+	if m == nil || m.ChannelID == "" || room != "ch_"+m.ChannelID {
+		return
+	}
+	if m.mediaLost || m.mediaTimer != nil {
+		return
+	}
+	channel := m.ChannelID
+	var mt *time.Timer
+	mt = time.AfterFunc(ReconnectDelay, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.members[m.ID] == m && m.mediaTimer == mt && m.ChannelID == channel {
+			m.mediaTimer = nil
+			m.mediaLost = true
+			h.syncReconnecting(m)
+		}
+	})
+	m.mediaTimer = mt
+}
+
+func (h *Hub) MediaSnapshot(active map[string]map[string]bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	for _, m := range h.members {
+		if m.ChannelID == "" {
+			continue
+		}
+		if active["ch_"+m.ChannelID][m.ID] {
+			stopTimer(&m.mediaTimer)
+			m.mediaSeen = true
+			m.mediaLost = false
+			h.syncReconnecting(m)
+			continue
+		}
+		if m.mediaSeen || (!m.joinedAt.IsZero() && now.Sub(m.joinedAt) >= MediaConnectGrace) {
+			stopTimer(&m.mediaTimer)
+			m.mediaLost = true
+			h.syncReconnecting(m)
+		}
+	}
+}
+
 func (h *Hub) reconcile() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -377,7 +484,7 @@ func (h *Hub) reconcile() {
 		case <-h.ctx.Done():
 			return
 		case <-ticker.C:
-			if err := h.backend.Reconcile(h.ctx, h.Permission); err != nil && h.ctx.Err() == nil {
+			if err := h.backend.Reconcile(h.ctx, h); err != nil && h.ctx.Err() == nil {
 				slog.Warn("reconcile LiveKit", "error", err)
 			}
 		}

@@ -47,6 +47,7 @@ export interface Controls {
 export interface Member extends User, Controls {
   channel_id: string;
   away: boolean;
+  reconnecting?: boolean;
   route_id: string;
   ms: number;
 }

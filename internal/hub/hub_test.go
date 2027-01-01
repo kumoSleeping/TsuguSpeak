@@ -256,3 +256,116 @@ func TestHotRestartRestoresSlotsBeforeFirstSnapshot(t *testing.T) {
 		}
 	})
 }
+
+func TestReconnectingOnSocketAndMediaDrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, err := store.Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		h, err := hub.New(t.Context(), db, media.DisabledMedia{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+
+		a := store.User{ID: "u_a", All: true}
+		b := store.User{ID: "u_b", All: true}
+		pa, err := h.Connect(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pb, err := h.Connect(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = h.Join(a, hub.JoinRequest{ChannelID: "one"}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = h.Join(b, hub.JoinRequest{ChannelID: "one"}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		reconnecting := func(id string) bool {
+			for _, m := range h.State(b).Members {
+				if m.ID == id {
+					return m.Reconnecting
+				}
+			}
+			return false
+		}
+
+		// Brief reload (< ReconnectDelay) must not mark reconnecting.
+		h.Disconnect(pa)
+		<-time.After(hub.ReconnectDelay / 2)
+		synctest.Wait()
+		if reconnecting(a.ID) {
+			t.Fatal("brief reload should not mark reconnecting")
+		}
+		pa, err = h.Connect(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(hub.ReconnectDelay)
+		synctest.Wait()
+		if reconnecting(a.ID) {
+			t.Fatal("reconnected peer should not be marked reconnecting")
+		}
+
+		// Sustained WS drop marks reconnecting and clears on reconnect.
+		h.Disconnect(pa)
+		<-time.After(hub.ReconnectDelay)
+		synctest.Wait()
+		if !reconnecting(a.ID) {
+			t.Fatal("expected reconnecting after WS drop")
+		}
+		if _, err = h.Connect(a); err != nil {
+			t.Fatal(err)
+		}
+		if reconnecting(a.ID) {
+			t.Fatal("expected reconnecting cleared on WS reconnect")
+		}
+
+		// LiveKit participant_left marks reconnecting even while WS stays open.
+		h.MediaJoined("ch_one", a.ID)
+		h.MediaLeft("ch_one", a.ID)
+		<-time.After(hub.ReconnectDelay / 2)
+		synctest.Wait()
+		if reconnecting(a.ID) {
+			t.Fatal("brief media blip should not flicker")
+		}
+		<-time.After(hub.ReconnectDelay)
+		synctest.Wait()
+		if !reconnecting(a.ID) {
+			t.Fatal("expected reconnecting after media leave")
+		}
+		h.MediaJoined("ch_one", a.ID)
+		if reconnecting(a.ID) {
+			t.Fatal("expected reconnecting cleared on media join")
+		}
+
+		// Moving channels ignores stale participant_left from the previous room.
+		if _, err = h.Join(a, hub.JoinRequest{ChannelID: "two"}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		h.MediaLeft("ch_one", a.ID)
+		<-time.After(hub.ReconnectDelay)
+		synctest.Wait()
+		if reconnecting(a.ID) {
+			t.Fatal("stale media leave from old room must be ignored")
+		}
+
+		// Reconciliation detects missing media after MediaConnectGrace and clears when seen.
+		<-time.After(hub.MediaConnectGrace)
+		synctest.Wait()
+		h.MediaSnapshot(map[string]map[string]bool{"ch_one": {b.ID: true}})
+		if !reconnecting(a.ID) || reconnecting(b.ID) {
+			t.Fatalf("unexpected snapshot state: a=%v b=%v", reconnecting(a.ID), reconnecting(b.ID))
+		}
+		h.MediaSnapshot(map[string]map[string]bool{"ch_one": {b.ID: true}, "ch_two": {a.ID: true}})
+		if reconnecting(a.ID) {
+			t.Fatal("expected media snapshot to clear reconnecting")
+		}
+		_ = pb
+	})
+}

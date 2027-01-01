@@ -3,6 +3,7 @@ package hub
 import (
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"tsuguspeak/internal/access"
@@ -208,7 +209,11 @@ func (h *Hub) transfer(m *member, c store.Channel, route string, actor store.Use
 		return err
 	}
 	m.endTemporary()
+	stopTimer(&m.mediaTimer)
+	m.mediaSeen, m.mediaLost = false, false
+	m.joinedAt = time.Now()
 	m.ChannelID, m.RouteID, m.Away = c.ID, route, c.AFK
+	m.Reconnecting = m.wsLost
 	if old != "" {
 		h.updateMedia(old, m.ID)
 	}
@@ -255,8 +260,12 @@ func (h *Hub) Leave(u store.User, id string) error {
 func (h *Hub) detach(m *member) {
 	h.updateMedia(m.ChannelID, m.ID)
 	m.endTemporary()
+	stopTimer(&m.mediaTimer)
+	m.mediaSeen, m.mediaLost = false, false
+	m.joinedAt = time.Time{}
 	m.owner = ""
 	m.ChannelID, m.Away = "", false
+	m.Reconnecting = m.wsLost
 }
 
 func (m *member) endTemporary() {

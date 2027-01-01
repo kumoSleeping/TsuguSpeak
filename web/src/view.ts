@@ -17,8 +17,8 @@ const channelTile = (c: Channel) => {
 };
 const bad = (text: string) => `<span class="bad">${text}</span>`;
 const avatar = (p: Member, mark = false) => {
-  const muted = mark && (!p.mic || !p.snd || p.gagged);
-  return face(p, muted ? `<span class="bdg">${icon(p.snd ? "mic-off" : "headphone-off", 11)}</span>` : "");
+  const bdg: Icon | "" = !mark ? "" : p.reconnecting ? "wifi-off" : !p.snd ? "headphone-off" : !p.mic || p.gagged ? "mic-off" : "";
+  return face(p, bdg ? `<span class="bdg">${icon(bdg, 11)}</span>` : "");
 };
 const key = (action: string, text: string, i: Icon, off = false, extra = "") =>
   `<button class="key${extra ? " " + extra : ""}" data-do="${action}" aria-label="${text}" aria-pressed="${off}"${extra === "starting" ? ' aria-busy="true"' : ""} title="${text}">${icon(i, 17)}</button>`;
@@ -201,7 +201,7 @@ export class View {
     const m = this.m;
     if (!m.room) return "";
     if (m.media === "failed") return callAction("reconnect", "rotate-ccw", "重连", "语音已断开");
-    if (m.media === "recovering") return "重连中";
+    if (m.media === "recovering") return callAction("reconnect", "rotate-ccw", "重连中", "正在自动重连，点击立即重试");
     return m.blocked && m.me.snd ? callAction("resume", "play", "播放声音", "浏览器已暂停播放") : "";
   }
 
@@ -302,9 +302,10 @@ export class View {
       for (const p of ps) {
         const marks =
           (this.audio.get(p.id).hush ? icon("volume-x", 14) : "") +
-          (p.mic && !p.gagged ? "" : bad(icon("mic-off", 14))) +
-          (p.snd ? "" : bad(icon("headphone-off", 14)));
-        s += `<button class="who${p.id === m.user.id ? " me" : ""}${p.away ? " off" : ""}" data-k="p:${esc(p.id)}" data-who="${esc(p.id)}" role="treeitem">
+          (p.reconnecting
+            ? bad(icon("wifi-off", 14))
+            : (p.mic && !p.gagged ? "" : bad(icon("mic-off", 14))) + (p.snd ? "" : bad(icon("headphone-off", 14))));
+        s += `<button class="who${p.id === m.user.id ? " me" : ""}${p.away || p.reconnecting ? " off" : ""}${p.reconnecting ? " lost" : ""}" data-k="p:${esc(p.id)}" data-who="${esc(p.id)}" role="treeitem"${p.reconnecting ? ' title="重连中"' : ""}>
           ${avatar(p)}<span class="cut">${esc(p.name)}</span><span class="st">${marks}</span></button>`;
       }
       s += "</div>";
@@ -355,6 +356,7 @@ export class View {
       const pct = Math.round(this.audio.factor(p.id) * 100);
       return `<span class="num vol-pct">${pct ? pct + "%" : "静音"}</span>`;
     }
+    if (p.reconnecting) return bad("重连中");
     if (p.gagged) return bad("已禁言");
     if (!p.snd) return bad("已关声音");
     if (!p.mic) return bad("已静音");
@@ -369,10 +371,10 @@ export class View {
       .map((p) => {
         const id = esc(p.id),
           name = esc(p.name),
-          off = p.away ? " off" : "",
+          off = p.away || p.reconnecting ? " off" : "",
           other = p.id !== this.m.user.id;
         const who = `${avatar(p, plain)}<span class="t"><span class="n cut">${name}</span>
-      <span class="s xs">${plain && (!p.snd || !p.mic) ? this.status(p) : ""}</span></span>`;
+      <span class="s xs">${plain && (p.reconnecting || !p.snd || !p.mic) ? this.status(p) : ""}</span></span>`;
         if (plain) return `<button class="tr plain${off}" data-who="${id}">${who}</button>`;
         if (!other)
           return `<div class="tr${off}"><div class="who-head"><button class="by-whom" type="button" data-who="${id}">${who}</button></div>${track(id, records(c, p.id))}</div>`;
@@ -508,14 +510,15 @@ export class View {
       if (said) html(said, this.status(p, !row.querySelector(".has-fader")));
       const el = $(".face", row);
       let badge = $(".bdg", el);
-      if (p.snd && p.mic && !p.gagged) badge?.remove();
+      const bdg: Icon | "" = p.reconnecting ? "wifi-off" : !p.snd ? "headphone-off" : !p.mic || p.gagged ? "mic-off" : "";
+      if (!bdg) badge?.remove();
       else {
         if (!badge) {
           badge = document.createElement("span");
           badge.className = "bdg";
           el.append(badge);
         }
-        html(badge, icon(p.snd ? "mic-off" : "headphone-off", 11));
+        html(badge, icon(bdg, 11));
       }
     }
     $<HTMLTextAreaElement>("#txt").placeholder = "发到 " + c.name;
@@ -544,10 +547,11 @@ export class View {
       );
       return;
     }
-    const p = m.me;
+    const p = m.me,
+      lost = m.media === "recovering" || m.media === "failed";
     html(
       bar,
-      `<button class="pcb-jump" type="button" data-jump-call="${esc(room.id)}" aria-label="通话中 ${esc(room.name)}"><span class="pcb-dot"></span><span class="pcb-title cut">通话中 <b>${esc(room.name)}</b></span></button><div class="pcb-keys">${key(
+      `<button class="pcb-jump" type="button" data-jump-call="${esc(room.id)}" aria-label="${lost ? "重连中" : "通话中"} ${esc(room.name)}"><span class="pcb-dot${lost ? " other" : ""}"></span><span class="pcb-title cut">${lost ? "重连中" : "通话中"} <b>${esc(room.name)}</b></span></button><div class="pcb-keys">${key(
         "mic",
         m.micStarting ? "麦克风启动中" : p.mic ? "静音" : "开麦",
         p.mic ? "mic" : "mic-off",

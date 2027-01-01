@@ -80,43 +80,56 @@ func (l ExternalLiveKit) rooms(ctx context.Context) ([]roomInfo, error) {
 	return list.Rooms, err
 }
 
-func (l ExternalLiveKit) check(ctx context.Context, lookup Lookup, room string, p participant) error {
+func (l ExternalLiveKit) check(ctx context.Context, obs Observer, room string, p participant) (Permission, error) {
 	if !strings.HasPrefix(room, "ch_") || p.Identity == "" {
-		return nil
+		return Absent, nil
 	}
-	want := lookup(room, p.Identity)
+	want := obs.Permission(room, p.Identity)
 	if want == Absent || p.Permission.CanPublish != (want == Publish) {
-		return l.Set(ctx, room, p.Identity, want)
+		return want, l.Set(ctx, room, p.Identity, want)
 	}
-	return nil
+	return want, nil
 }
 
-func (l ExternalLiveKit) Reconcile(ctx context.Context, lookup Lookup) error {
+func (l ExternalLiveKit) Reconcile(ctx context.Context, obs Observer) error {
 	rooms, err := l.rooms(ctx)
 	if err != nil {
 		return err
 	}
+	active := make(map[string]map[string]bool)
 	var errs []error
+	listFailed := false
 	for _, r := range rooms {
 		if !strings.HasPrefix(r.Name, "ch_") {
 			continue
 		}
 		var data struct{ Participants []participant }
 		if err := l.call(ctx, "ListParticipants", r.Name, map[string]any{}, &data); err != nil {
+			listFailed = true
 			errs = append(errs, err)
 			continue
 		}
 		for _, p := range data.Participants {
-			if err := l.check(ctx, lookup, r.Name, p); err != nil {
+			want, err := l.check(ctx, obs, r.Name, p)
+			if err != nil {
 				errs = append(errs, err)
 			}
+			if want != Absent && p.Identity != "" {
+				if active[r.Name] == nil {
+					active[r.Name] = make(map[string]bool)
+				}
+				active[r.Name][p.Identity] = true
+			}
 		}
+	}
+	if !listFailed {
+		obs.MediaSnapshot(active)
 	}
 	return errors.Join(errs...)
 }
 
 // LiveKit signs both the JWT and a hash of the exact webhook bytes.
-func (l ExternalLiveKit) Webhook(r *http.Request, lookup Lookup) error {
+func (l ExternalLiveKit) Webhook(r *http.Request, obs Observer) error {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -154,8 +167,17 @@ func (l ExternalLiveKit) Webhook(r *http.Request, lookup Lookup) error {
 	if json.Unmarshal(b, &data) != nil {
 		return fault.BadInput
 	}
-	if data.Event == "participant_joined" {
-		return l.check(r.Context(), lookup, data.Room.Name, data.Participant)
+	switch data.Event {
+	case "participant_joined":
+		perm, err := l.check(r.Context(), obs, data.Room.Name, data.Participant)
+		if err == nil && perm != Absent && strings.HasPrefix(data.Room.Name, "ch_") && data.Participant.Identity != "" {
+			obs.MediaJoined(data.Room.Name, data.Participant.Identity)
+		}
+		return err
+	case "participant_left":
+		if strings.HasPrefix(data.Room.Name, "ch_") && data.Participant.Identity != "" {
+			obs.MediaLeft(data.Room.Name, data.Participant.Identity)
+		}
 	}
 	return nil
 }

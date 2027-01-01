@@ -24,6 +24,13 @@ const (
 
 type Lookup func(room, identity string) Permission
 
+type Observer interface {
+	Permission(room, identity string) Permission
+	MediaJoined(room, identity string)
+	MediaLeft(room, identity string)
+	MediaSnapshot(active map[string]map[string]bool)
+}
+
 type Backend interface {
 	WatchEngine(occupied func() bool, changed func(bool))
 	RestartEngine(context.Context) error
@@ -33,8 +40,8 @@ type Backend interface {
 	http.Handler
 	Ticket(user store.User, room, routeURL, origin string, perm Permission) Ticket
 	Set(ctx context.Context, room, identity string, perm Permission) error
-	Reconcile(context.Context, Lookup) error
-	Webhook(*http.Request, Lookup) error
+	Reconcile(context.Context, Observer) error
+	Webhook(*http.Request, Observer) error
 }
 
 type Ticket struct {
@@ -58,8 +65,8 @@ func (DisabledMedia) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 
 func (DisabledMedia) Ticket(store.User, string, string, string, Permission) Ticket { return Ticket{} }
 func (DisabledMedia) Set(context.Context, string, string, Permission) error        { return nil }
-func (DisabledMedia) Reconcile(context.Context, Lookup) error                      { return nil }
-func (DisabledMedia) Webhook(*http.Request, Lookup) error                          { return fault.Unavailable }
+func (DisabledMedia) Reconcile(context.Context, Observer) error                      { return nil }
+func (DisabledMedia) Webhook(*http.Request, Observer) error                          { return fault.Unavailable }
 
 type ExternalLiveKit struct {
 	Unmanaged

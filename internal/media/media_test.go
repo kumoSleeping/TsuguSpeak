@@ -99,6 +99,20 @@ func TestManagedConfig(t *testing.T) {
 	}
 }
 
+type testObserver struct {
+	lookup   func(room, id string) Permission
+	joined   []string
+	left     []string
+	snapshot map[string]map[string]bool
+}
+
+func (o *testObserver) Permission(room, id string) Permission { return o.lookup(room, id) }
+func (o *testObserver) MediaJoined(room, id string)         { o.joined = append(o.joined, room+"/"+id) }
+func (o *testObserver) MediaLeft(room, id string)           { o.left = append(o.left, room+"/"+id) }
+func (o *testObserver) MediaSnapshot(active map[string]map[string]bool) {
+	o.snapshot = active
+}
+
 func TestReconcileStrayAndMutedParticipants(t *testing.T) {
 	type command struct {
 		path    string
@@ -125,12 +139,13 @@ func TestReconcileStrayAndMutedParticipants(t *testing.T) {
 	}))
 	defer srv.Close()
 	l := ExternalLiveKit{Key: "test", Secret: rand.Text(), API: srv.URL}
-	if err := l.Reconcile(context.Background(), func(room, id string) Permission {
+	obs := &testObserver{lookup: func(room, id string) Permission {
 		if room != "ch_one" {
 			t.Fatalf("unexpected room %q", room)
 		}
 		return map[string]Permission{"muted": Listen, "ok": Publish}[id]
-	}); err != nil {
+	}}
+	if err := l.Reconcile(context.Background(), obs); err != nil {
 		t.Fatal(err)
 	}
 	if len(requests) != 4 {
@@ -154,6 +169,43 @@ func TestReconcileStrayAndMutedParticipants(t *testing.T) {
 		if method == "UpdateParticipant" && (q.payload["identity"] != "muted" || q.payload["permission"].(map[string]any)["canPublish"] != false) {
 			t.Fatal("mute was not enforced")
 		}
+	}
+	wantSnap := map[string]map[string]bool{"ch_one": {"muted": true, "ok": true}}
+	if !reflect.DeepEqual(obs.snapshot, wantSnap) {
+		t.Fatalf("snapshot=%#v, want %#v", obs.snapshot, wantSnap)
+	}
+}
+
+func TestWebhookParticipantJoinedAndLeft(t *testing.T) {
+	l := ExternalLiveKit{Key: "test", Secret: rand.Text()}
+	obs := &testObserver{lookup: func(room, id string) Permission {
+		if room == "ch_one" && id == "u_a" {
+			return Publish
+		}
+		return Absent
+	}}
+	send := func(body string) error {
+		sum := sha256.Sum256([]byte(body))
+		raw := base64.RawURLEncoding
+		head := raw.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+		payload, _ := json.Marshal(map[string]any{
+			"iss": l.Key, "nbf": 0, "exp": 4102444800,
+			"sha256": base64.StdEncoding.EncodeToString(sum[:]),
+		})
+		unsigned := head + "." + raw.EncodeToString(payload)
+		tok := unsigned + "." + raw.EncodeToString(l.mac(unsigned))
+		req := httptest.NewRequest("POST", HookPath, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		return l.Webhook(req, obs)
+	}
+	if err := send(`{"event":"participant_joined","room":{"name":"ch_one"},"participant":{"identity":"u_a","permission":{"canPublish":true}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(`{"event":"participant_left","room":{"name":"ch_one"},"participant":{"identity":"u_a"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(obs.joined, []string{"ch_one/u_a"}) || !reflect.DeepEqual(obs.left, []string{"ch_one/u_a"}) {
+		t.Fatalf("joined=%v left=%v", obs.joined, obs.left)
 	}
 }
 

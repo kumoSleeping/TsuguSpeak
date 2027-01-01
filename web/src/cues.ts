@@ -11,6 +11,8 @@ export const cueNames = {
   ptt_on: "按下说话",
   ptt_off: "松开说话",
   mention: "提及",
+  conn_lost: "语音断开",
+  conn_back: "语音重连",
 };
 export type Cue = keyof typeof cueNames;
 
@@ -31,9 +33,11 @@ const score: Record<Cue, Note[]> = {
   ptt_on: [[0, 988, 0.022]],
   ptt_off: [[0, 659, 0.026]],
   mention: [[0, 988, 0.12, 0.8], [0.1, 1319, 0.3]],
+  conn_lost: [[0, 523, 0.09, 0.65], [0.1, 392, 0.16, 0.6]],
+  conn_back: [[0, 392, 0.09, 0.65], [0.1, 523, 0.16, 0.7]],
 };
 // How loud each is beside the others.
-const level: Partial<Record<Cue, number>> = { peer_join: 0.6, peer_leave: 0.6, ptt_on: 0.4, ptt_off: 0.4 };
+const level: Partial<Record<Cue, number>> = { peer_join: 0.6, peer_leave: 0.6, ptt_on: 0.4, ptt_off: 0.4, conn_lost: 0.7, conn_back: 0.7 };
 // The bar of a marimba: its own note, and a short knock two octaves up.
 const partials = [
   [1, 1, 1],

@@ -65,11 +65,11 @@ func (l *EmbeddedLiveKit) client() ExternalLiveKit {
 func (l *EmbeddedLiveKit) Set(ctx context.Context, room, id string, perm Permission) error {
 	return l.client().Set(ctx, room, id, perm)
 }
-func (l *EmbeddedLiveKit) Reconcile(ctx context.Context, lookup Lookup) error {
-	return l.client().Reconcile(ctx, lookup)
+func (l *EmbeddedLiveKit) Reconcile(ctx context.Context, obs Observer) error {
+	return l.client().Reconcile(ctx, obs)
 }
-func (l *EmbeddedLiveKit) Webhook(r *http.Request, lookup Lookup) error {
-	return l.client().Webhook(r, lookup)
+func (l *EmbeddedLiveKit) Webhook(r *http.Request, obs Observer) error {
+	return l.client().Webhook(r, obs)
 }
 
 // JSON is a YAML subset. Keep the generated key pair through port and binary changes.

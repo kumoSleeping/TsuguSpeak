@@ -722,7 +722,7 @@ export class CallPip {
       ctx.fillText(fitText(ctx, p.name, maxW), tx, ay - nameShift);
 
       const ms = p.id === this.m.user.id ? this.m.ms : p.ms;
-      const msColor = ms === null || ms === undefined ? palette.err : ms < 120 ? palette.run : ms <= 260 ? palette.need : palette.err;
+      const msColor = p.reconnecting || ms === null || ms === undefined ? palette.err : ms < 120 ? palette.run : ms <= 260 ? palette.need : palette.err;
       const dotR = 2.6;
       const latY = ay + nameShift + 1.5;
       ctx.beginPath();
@@ -730,8 +730,8 @@ export class CallPip {
       ctx.fillStyle = msColor;
       ctx.fill();
       ctx.font = `600 10.5px ${FONT}`;
-      ctx.fillStyle = ms !== null && ms !== undefined && ms > 260 ? palette.err : palette.ink2;
-      ctx.fillText(`${ms ?? "—"} ms`, tx + 8.5, latY + 0.5);
+      ctx.fillStyle = p.reconnecting || (ms !== null && ms !== undefined && ms > 260) ? palette.err : palette.ink2;
+      ctx.fillText(p.reconnecting ? "重连中" : `${ms ?? "—"} ms`, tx + 8.5, latY + 0.5);
     }
 
     if (extra > 0) {
@@ -766,7 +766,7 @@ export class CallPip {
     }
     const now = performance.now();
     for (const p of all) {
-      const active = p.mic && p.snd && !p.gagged;
+      const active = p.mic && p.snd && !p.gagged && !p.reconnecting;
       const raw = active ? this.audio.level(p.id) : 0;
       const prev = this.levels.get(p.id) ?? 0;
       const smooth = active ? Math.max(raw, prev * 0.72) : 0;
@@ -878,7 +878,7 @@ export class CallPip {
       const textMaxW = waveX - textX - 16;
       const lineOffset = rowH >= 58 ? 10 : 8.5;
       ctx.font = `600 ${rowH >= 58 ? 19 : 17}px ${FONT}`;
-      ctx.fillStyle = p.away ? palette.ink3 : palette.ink;
+      ctx.fillStyle = p.away || p.reconnecting ? palette.ink3 : palette.ink;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(fitText(ctx, p.name, textMaxW), textX, cy - lineOffset);
@@ -890,6 +890,9 @@ export class CallPip {
         strokePaths(ctx, VOLUME_OFF_PATHS, textX, statusY - 7, 14, palette.ink3);
         ctx.fillStyle = palette.ink3;
         ctx.fillText("已屏蔽", textX + 19, statusY);
+      } else if (p.reconnecting) {
+        ctx.fillStyle = palette.err;
+        ctx.fillText("重连中", textX, statusY);
       } else if (p.gagged) {
         ctx.fillStyle = palette.err;
         ctx.fillText("已禁言", textX, statusY);

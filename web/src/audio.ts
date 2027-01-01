@@ -623,7 +623,7 @@ export class AudioEngine {
     return navigator.mediaDevices.getUserMedia({ audio: this.constraints(requireProcessing) });
   }
 
-  async connect(ticket: Ticket, id: string) {
+  async connect(ticket: Ticket, id: string, silent = false) {
     // A manual unmute can precede the ticket response.
     const closing = this.stop(true);
     // Only a new session in the same room has to follow the end of the old one.
@@ -723,7 +723,7 @@ export class AudioEngine {
     } catch (err) {
       if (generation !== this.current) return;
       this.markConnection("连接失败");
-      this.warn(!window.AudioContext ? "浏览器不支持语音" : connectionError(err));
+      if (!silent) this.warn(!window.AudioContext ? "浏览器不支持语音" : connectionError(err));
       this.stop();
       this.events.disconnected(false);
     }

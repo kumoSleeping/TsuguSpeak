@@ -400,7 +400,7 @@ export class Panels {
       to = m.room,
       admin = can(m.user, "admin");
     const pull = to && p.channel_id !== to.id && can(m.user, "member") && (!to.locked || admin);
-    const sub = `<span class="cut">${esc(m.channel(p.channel_id)?.name ?? "")}</span><span>${p.ms} ms</span>`;
+    const sub = `<span class="cut">${esc(m.channel(p.channel_id)?.name ?? "")}</span><span>${p.reconnecting ? "重连中" : `${p.ms} ms`}</span>`;
     const d = pop(
       at,
       card(

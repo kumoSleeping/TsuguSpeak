@@ -605,6 +605,9 @@ svg.i {
 .who.off .st .bad {
   color: var(--ink-4);
 }
+.who.lost .st .bad {
+  color: var(--err);
+}
 .face .bdg {
   position: absolute;
   right: -4px;

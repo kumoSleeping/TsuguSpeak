@@ -87,6 +87,8 @@ func (h *Hub) RestoreSlots(path string) error {
 		m := h.ensure(s.User)
 		m.owner = s.Owner
 		m.Presence = s.Presence
+		m.wsLost = s.Reconnecting
+		m.joinedAt = now
 		m.expires = s.Until
 		h.expireLater(m)
 	}

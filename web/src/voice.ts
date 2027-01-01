@@ -33,6 +33,8 @@ export class Voice {
   private claiming = false;
   private opened = false;
   private takingOver = false;
+  private hadLive = false;
+  private lostCued = false;
   private previous?: Controls;
 
   constructor(
@@ -57,22 +59,34 @@ export class Voice {
         // Storage can be disabled in embedded browsers.
       }
     }, { capture: true });
+    window.addEventListener("online", () => {
+      if (this.slot && this.lease?.held && (m.media === "recovering" || m.media === "failed")) this.reconnect();
+    });
     this.audio = new AudioEngine(notice, () => this.set({ mic: false, temp: false }), {
       connected: () => {
         this.takingOver = false;
         clearTimeout(this.retry);
         this.retries = 0;
+        const recovered = this.lostCued;
+        this.hadLive = true;
+        this.lostCued = false;
         if (m.room) this.audio.setBitrate(m.bitrate(m.room));
         this.status("live");
+        if (recovered) this.audio.cue("conn_back");
       },
-      reconnecting: () => this.status("recovering"),
+      reconnecting: () => {
+        this.markLost();
+        this.status("recovering");
+      },
       disconnected: (duplicate) => {
         // Two devices can reach the SFU during the same initial handshake.
         // Only an explicit takeover may retry a duplicate, and only once.
         const retry = !duplicate || this.takingOver;
         this.takingOver = false;
-        if (retry) this.recover();
-        else this.passive();
+        if (retry) {
+          this.markLost();
+          this.recover();
+        } else this.passive();
       },
       network: (stats) => {
         m.network = stats;
@@ -97,6 +111,12 @@ export class Voice {
         return true;
       },
     });
+  }
+
+  private markLost() {
+    if (!this.hadLive || this.lostCued) return;
+    this.lostCued = true;
+    this.audio.cue("conn_lost");
   }
 
   private status(state: Model["media"]) {
@@ -168,6 +188,7 @@ export class Voice {
     this.revision++;
     this.joining = false;
     this.claiming = this.takingOver = false;
+    this.hadLive = this.lostCued = false;
     clearTimeout(this.retry);
     this.audio.stop(keepMic);
     if (this.m.controls.temp) this.m.controls = { mic: false, snd: this.previous?.snd ?? true, temp: false };
@@ -238,6 +259,7 @@ export class Voice {
       this.set({});
     }
     if (m.room) this.audio.setBitrate(m.bitrate(m.room));
+    if (snapshot && (m.media === "recovering" || m.media === "failed")) this.reconnect();
   }
 
   /** take: from wherever it is; open: with the microphone on; quiet: with it off, as when joining. */
@@ -285,21 +307,24 @@ export class Voice {
   private recover() {
     if (!this.slot || !this.lease.held) return;
     clearTimeout(this.retry);
-    if (this.retries >= 3) return this.status("failed");
+    // Keep retrying with capped exponential backoff so brief outages and sleep
+    // recover automatically without leaving the call stuck until a manual click.
+    const delay = Math.min(15_000, 1000 * 2 ** Math.min(this.retries++, 4));
     this.status("recovering");
-    this.retry = window.setTimeout(() => void this.refresh(), 1000 * 2 ** this.retries++);
+    this.retry = window.setTimeout(() => void this.refresh(), delay);
   }
 
   private async refresh() {
     if (!this.lease.held || !this.slot || this.joining) return;
     const revision = ++this.revision;
+    const quiet = this.retries > 0 || this.lostCued;
     this.audio.markConnection("重连");
-    this.status(this.retries ? "recovering" : "connecting");
+    this.status(quiet ? "recovering" : "connecting");
     try {
       const ticket = await this.api.refresh(this.slot);
       if (revision !== this.revision) return;
       if (ticket.channel.id !== this.slot) return this.recover();
-      this.start(ticket);
+      this.start(ticket, quiet);
     } catch (e) {
       if (revision !== this.revision) return;
       this.audio.markConnection("连接失败");
@@ -309,16 +334,16 @@ export class Voice {
     }
   }
 
-  private start(ticket: Ticket) {
+  private start(ticket: Ticket, quiet = false) {
     clearTimeout(this.retry);
     if (!ticket.livekit_url || !ticket.token) {
       this.status("disabled");
       notice("语音服务未开启");
       return;
     }
-    this.status("connecting");
+    this.status(quiet ? "recovering" : "connecting");
     this.audio.controls(this.m.controls);
-    void this.audio.connect(ticket, this.m.user.id);
+    void this.audio.connect(ticket, this.m.user.id, quiet);
   }
 
   async join(id: string, password = "", route = "", forced = false) {

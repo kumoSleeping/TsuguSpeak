@@ -172,7 +172,7 @@ func (s Server) Handler(dist fs.FS) http.Handler {
 	mux.Handle("GET /livekit", s.Media)
 	mux.Handle("GET /livekit/", s.Media)
 	mux.HandleFunc("POST "+media.HookPath, reply(func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		return nil, s.Media.Webhook(r, s.Hub.Permission)
+		return nil, s.Media.Webhook(r, s.Hub)
 	}))
 	missing := func(w http.ResponseWriter, r *http.Request) { fault.Write(w, fault.NotFound) }
 	mux.HandleFunc("GET /v1/", missing)

@@ -86,6 +86,7 @@ export class Model {
   page = "";
   route = "";
   ms: number | null = null;
+  wsLost = false;
   folded = new Set<string>();
   drafts = new Map<string, string>();
   born = new Set<number>();
@@ -105,6 +106,10 @@ export class Model {
     return this.members.find((m) => m.id === id);
   }
   get me(): Member {
+    const server = this.member(this.user.id);
+    const ownLost =
+      Boolean(server?.channel_id) &&
+      (this.wsLost || (this.media !== "other" && (this.media === "recovering" || this.media === "failed")));
     return {
       channel_id: "",
       away: false,
@@ -114,8 +119,9 @@ export class Model {
       snd: false,
       temp: false,
       ...this.user,
-      ...this.member(this.user.id),
+      ...server,
       ...(this.media === "other" ? {} : this.controls),
+      reconnecting: Boolean(server?.reconnecting || ownLost),
     };
   }
   get channels() {

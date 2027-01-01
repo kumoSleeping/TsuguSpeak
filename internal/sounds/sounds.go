@@ -39,6 +39,7 @@ const (
 var Events = []string{
 	"mic_on", "mic_off", "snd_on", "snd_off", "self_join", "self_leave",
 	"peer_join", "peer_leave", "ptt_on", "ptt_off", "mention",
+	"conn_lost", "conn_back",
 }
 
 var (

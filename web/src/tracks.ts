@@ -280,8 +280,8 @@ export class Tracks {
     const now = moment();
     this.line.tick(now, this.listening);
     for (const p of this.members) {
-      const raw = p.mic && p.snd && !p.gagged ? this.audio.level(p.id) : 0;
-      this.levels.set(p.id, p.mic ? Math.max(raw, (this.levels.get(p.id) ?? 0) * 0.78) : 0);
+      const raw = p.mic && p.snd && !p.gagged && !p.reconnecting ? this.audio.level(p.id) : 0;
+      this.levels.set(p.id, p.mic && !p.reconnecting ? Math.max(raw, (this.levels.get(p.id) ?? 0) * 0.78) : 0);
       if (this.recorded.has(p.id)) this.line.hear(p.id, now, Math.round(raw * 255));
     }
     if (this.listening && this.recorded.has(this.m.user.id)) this.line.report(this.m.user.id, now);
