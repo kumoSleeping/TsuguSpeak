@@ -385,7 +385,7 @@ export class Voice {
       // full. Neither the request nor the next call waits for the old one to close.
       if (
         this.slot &&
-        (this.slot === id || ((!c.locked || can(m.user, "admin")) && m.participants(id).length < c.max_users))
+        (this.slot === id || ((!c.locked || can(m.user, "admin")) && (!c.max_users || m.participants(id).length < c.max_users)))
       ) {
         clearTimeout(this.retry);
         closed = true;

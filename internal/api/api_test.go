@@ -292,8 +292,14 @@ func TestLockedRoomCapacityRememberAndRotate(t *testing.T) {
 	b.voice("token.refresh", room)
 	b.voice("leave", obj{})
 	b.failure("internal/voice.join", room, 403, "wrong_password")
-	a.call("channel.update", obj{"channel_id": "one", "data": obj{"clear_password": true}}, "", 200)
+	a.call("channel.update", obj{"channel_id": "one", "data": obj{"clear_password": true, "max_users": 0}}, "", 200)
 	b.voice("join", room)
+	a.voice("join", room)
+	var created store.Channel
+	decode(t, a.call("channel.create", obj{"guild_id": "default", "data": obj{"name": "open", "type": store.Voice}}, "", 200), &created)
+	if created.MaxUsers != 0 {
+		t.Fatalf("new voice channel max_users=%d, want 0", created.MaxUsers)
+	}
 }
 
 func TestTrailAndAudit(t *testing.T) {

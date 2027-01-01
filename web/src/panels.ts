@@ -290,7 +290,7 @@ export class Panels {
       fields += line("说明", field("desc", "说明", c?.desc, 'maxlength="256"'));
       if (admin)
         fields +=
-          line("上限", field("max", "上限", c?.max_users ?? 12, 'type="number" min="1" required')) +
+          line("上限", field("max", "不限", c?.max_users || "", 'type="number" min="0" max="1000"')) +
           line("码率", segments("bitrate", "码率", bitrates.indexOf(kbps), bitrates.map(String)));
     }
     const el = pop(at, `<form>${fields}${submit(c ? "保存" : "新建")}</form>`, "pad wide")!;
@@ -308,7 +308,7 @@ export class Panels {
           ? {
               parent_id: c ? parent : "",
               desc: value("desc"),
-              ...(admin ? { max_users: +value("max"), bitrate_kbps: kbps } : {}),
+              ...(admin ? { max_users: value("max") ? +value("max") : 0, bitrate_kbps: kbps } : {}),
             }
           : {}),
       };

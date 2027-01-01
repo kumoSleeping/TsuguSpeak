@@ -439,7 +439,8 @@ $("#app").onclick = (e) => {
   if (d.ch) {
     look(d.ch);
     // Straight in, its microphone off; a call going on is left only when asked.
-    if (!m.room && m.participants(d.ch).length < m.channel(d.ch)!.max_users) void voice.join(d.ch);
+    const ch = m.channel(d.ch)!;
+    if (!m.room && (!ch.max_users || m.participants(d.ch).length < ch.max_users)) void voice.join(d.ch);
     return;
   }
   if (d.who) panels.member(b, m.member(d.who)!);

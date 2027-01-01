@@ -60,7 +60,7 @@ func (h *Hub) Edit(u store.User, id string, q Edit) (store.Channel, error) {
 		}
 		c = store.Channel{ID: "c_" + rand.Text(), GuildID: store.GuildID, Type: *q.Type, RouteID: h.settings.DefaultRoute, Trail: store.Trail{On: true, Except: []string{}}}
 		if c.Type == store.Voice {
-			c.MaxUsers, c.Bitrate = 12, store.DefaultBitrate
+			c.MaxUsers, c.Bitrate = 0, store.DefaultBitrate
 		}
 		for _, ch := range h.channels {
 			c.Position = max(c.Position, ch.Position)
@@ -91,7 +91,7 @@ func (h *Hub) Edit(u store.User, id string, q Edit) (store.Channel, error) {
 			return store.Channel{}, fault.BadInput
 		}
 	} else {
-		if c.MaxUsers < 1 || c.MaxUsers > 1000 || !bitrateOK(c.Bitrate) {
+		if c.MaxUsers < 0 || c.MaxUsers > 1000 || !bitrateOK(c.Bitrate) {
 			return store.Channel{}, fault.BadInput
 		}
 		if q.Route != nil {

@@ -128,15 +128,15 @@ func seed() Change {
 		{"hk", "香港直连", "", true}, {"sf", "经 starfx 中继", "", false},
 	}}
 	channels := []Channel{
-		{ID: "hall", Name: "大厅", Type: Voice, MaxUsers: 30, Bitrate: DefaultBitrate, Desc: "进来先到这里"},
+		{ID: "hall", Name: "大厅", Type: Voice, Bitrate: DefaultBitrate, Desc: "进来先到这里"},
 		{ID: "play", Name: "开黑", Type: Category},
-		{ID: "one", ParentID: "play", Name: "一队", Type: Voice, MaxUsers: 8, Bitrate: DefaultBitrate, Desc: "五排优先，缺队友从大厅拉"},
-		{ID: "two", ParentID: "play", Name: "二队", Type: Voice, MaxUsers: 8, Bitrate: DefaultBitrate},
+		{ID: "one", ParentID: "play", Name: "一队", Type: Voice, Bitrate: DefaultBitrate, Desc: "五排优先，缺队友从大厅拉"},
+		{ID: "two", ParentID: "play", Name: "二队", Type: Voice, Bitrate: DefaultBitrate},
 		{ID: "work", Name: "干活", Type: Category},
-		{ID: "dev", ParentID: "work", Name: "TsuguSpeak 联调", Type: Voice, MaxUsers: 12, Bitrate: DefaultBitrate, Desc: "测延迟、断线重连、换线路"},
-		{ID: "quiet", ParentID: "work", Name: "自习室", Type: Voice, MaxUsers: 12, Bitrate: DefaultBitrate},
+		{ID: "dev", ParentID: "work", Name: "TsuguSpeak 联调", Type: Voice, Bitrate: DefaultBitrate, Desc: "测延迟、断线重连、换线路"},
+		{ID: "quiet", ParentID: "work", Name: "自习室", Type: Voice, Bitrate: DefaultBitrate},
 		{ID: "rest", Name: "其他", Type: Category},
-		{ID: "afk", ParentID: "rest", Name: "挂机", Type: Voice, MaxUsers: 30, Bitrate: DefaultBitrate, AFK: true},
+		{ID: "afk", ParentID: "rest", Name: "挂机", Type: Voice, Bitrate: DefaultBitrate, AFK: true},
 	}
 	for i := range channels {
 		c := &channels[i]

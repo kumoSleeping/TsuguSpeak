@@ -190,7 +190,7 @@ func (h *Hub) transfer(m *member, c store.Channel, route string, actor store.Use
 			count++
 		}
 	}
-	if count >= c.MaxUsers {
+	if c.MaxUsers > 0 && count >= c.MaxUsers {
 		return fault.ChannelFull
 	}
 	var logs []store.RoomLog

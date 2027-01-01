@@ -298,7 +298,7 @@ export class View {
       const route = m.settings.routes.find((r) => r.id === c.route_id && r.id !== m.settings.default_route_id);
       s += `<div class="group" data-drop="${ch}"><button class="ch${m.me.channel_id === c.id ? " mine" : ""}" data-k="h:${ch}" data-ch="${ch}" role="treeitem">
         ${channelTile(c)}<span class="cut">${esc(c.name)}</span>${route ? `<span class="tag cut">${esc(route.name)}</span>` : ""}
-        ${n >= c.max_users ? '<span class="cnt">已满</span>' : ""}</button>`;
+        ${c.max_users > 0 && n >= c.max_users ? '<span class="cnt">已满</span>' : ""}</button>`;
       for (const p of ps) {
         const marks =
           (this.audio.get(p.id).hush ? icon("volume-x", 14) : "") +
@@ -389,7 +389,7 @@ export class View {
   private info(c: Channel, ps: Member[]) {
     const m = this.m;
     const facts = [
-      ["成员", ps.length + " / " + c.max_users],
+      ["成员", c.max_users > 0 ? ps.length + " / " + c.max_users : String(ps.length)],
       ["码率", `${m.bitrate(c)} kbps`],
       ["线路", m.routeFor(c)?.name ?? "—"],
     ];
@@ -468,7 +468,7 @@ export class View {
     this.phoneCallBar();
     if (!m.joined) {
       // Looked at from a call elsewhere, or not let in yet: who is there, what is said, and the right-side join button.
-      const full = ps.length >= c.max_users;
+      const full = c.max_users > 0 && ps.length >= c.max_users;
       html($("#tracks .col"), this.rows(c, ps, true));
       $("#tracks").hidden = !ps.length;
       $("#split").hidden = !ps.length;
