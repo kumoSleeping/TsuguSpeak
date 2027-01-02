@@ -111,15 +111,19 @@ class Expander {
     return count >= required;
   }
 
-  detect(power, vad) {
+  detect(power, vad, frozen = false) {
     const model = vad >= 0;
     const instant = db(power);
     const raw = this.rawEnergy / tick;
     this.recent[this.index] = raw;
     // A separate raw floor stops constant fan noise from counting as
     // support for the one loud tick, even before the denoiser settles.
-    const observed = 10 * Math.log10(Math.max(1e-8, raw));
-    this.background += Math.min(0.02, (observed - this.background) * 0.08);
+    // Freeze floor tracking while EchoGuard is ducking so attenuated audio
+    // cannot collapse the room noise floor and falsely open the gate on release.
+    if (!frozen) {
+      const observed = 10 * Math.log10(Math.max(1e-8, raw));
+      this.background += Math.min(0.02, (observed - this.background) * 0.08);
+    }
     this.rawEnergy = 0;
     const threshold = this.threshold;
     const soft = this.auto && this.reference < -32 && threshold <= -38;
@@ -139,7 +143,7 @@ class Expander {
     // A 4:1 ratio of down/up steps tracks the lower fifth of quiet frames.
     this.power += (power - this.power) * 0.12;
     const level = db(this.power);
-    if (level < -34)
+    if (!frozen && level < -34)
       this.floor = Math.max(-60, Math.min(-34, this.floor + (level < this.floor ? -0.016 : 0.004)));
 
     // Check both paths: one impulse also lingers in the smoothed level.
@@ -185,14 +189,14 @@ class Expander {
     this.delta = (this.goal - this.gain) / tick;
   }
 
-  sample(x, raw, vad) {
+  sample(x, raw, vad, frozen = false) {
     const y = this.delay[this.position];
     this.delay[this.position] = x;
     if (++this.position === anticipation) this.position = 0;
     this.rawEnergy += raw * raw;
     this.energy += x * x;
     if (++this.count === tick) {
-      this.detect(this.energy / tick, vad);
+      this.detect(this.energy / tick, vad, frozen);
       this.count = this.energy = 0;
     }
     if (this.delta) {
@@ -433,9 +437,9 @@ class EchoBand {
   echo(index, lag) {
     let echo = -90;
     const from = lag < 0 ? 0 : Math.max(0, lag - 8),
-      to = lag < 0 ? 60 : lag + 30;
+      to = lag < 0 ? 70 : lag + 38;
     for (let i = from; i <= to; i++) {
-      const tail = lag < 0 ? 0 : Math.max(0, i - lag - 6) * 0.8;
+      const tail = lag < 0 ? 0 : Math.max(0, i - lag - 8) * 0.6;
       echo = Math.max(echo, this.far[(index - i) & (slots - 1)] - tail);
     }
     return echo + this.coupling;
@@ -463,6 +467,10 @@ class EchoGuard {
     this.agreed = 0;
   }
 
+  clearTransient() {
+    this.near = this.hold = 0;
+  }
+
   get cutting() {
     return this.goal < 1;
   }
@@ -481,7 +489,7 @@ class EchoGuard {
     // The same rises and falls a moment later, time after time, can only be the echo.
     let best = 0,
       late = -1;
-    for (let lag = 0; lag < 60; lag += 2) {
+    for (let lag = 0; lag < 70; lag += 2) {
       let n = 0,
         a = 0,
         b = 0,
@@ -505,19 +513,42 @@ class EchoGuard {
         late = lag;
       }
     }
-    if (best > 0.8 && Math.abs(late - this.candidate) <= 4) this.agreed++;
-    else this.agreed = 0;
-    if (best > 0.8) this.candidate = late;
-    const sure = this.agreed >= 3;
+    if (best > 0.72) {
+      if (this.candidate >= 0 && Math.abs(late - this.candidate) <= 4) this.agreed = Math.min(6, this.agreed + 1);
+      else this.agreed = 1;
+      this.candidate = late;
+    } else if (this.agreed > 0) {
+      this.agreed--;
+    }
+    const sure = best > 0.72 && this.agreed >= 3;
     if (sure) this.lag = this.lag < 0 ? late : Math.round(this.lag + (late - this.lag) * 0.4);
     for (const band of [this.all, this.low]) {
+      if (sure) {
+        // Point-by-point median at the matched lag resists brief near-end double-talk
+        // inside the 1 s window while still tracking real speaker volume changes.
+        const diffs = [];
+        for (let i = 0; i < size; i += 2) {
+          const x = band.far[(this.index - i - late) & (slots - 1)];
+          if (x < -48) continue;
+          const y = band.mic[(this.index - i) & (slots - 1)];
+          diffs.push(y - x);
+        }
+        if (diffs.length >= 6) {
+          diffs.sort((u, v) => u - v);
+          const est = diffs[Math.floor(diffs.length * 0.65)];
+          if (this.hold === 0 || est < band.coupling) {
+            band.adapt(est, est > band.coupling ? 0.45 : 0.25);
+          }
+        }
+        continue;
+      }
       const heard = band.top(band.mic, this.index, 0, size);
       // Unsure of the delay, count only what has had the time to come back.
-      const played = band.top(band.far, this.index, sure ? late : 60, size + (sure ? late : 0));
+      const played = band.top(band.far, this.index, 70, size);
       if (played < -60) continue;
-      if (sure) band.adapt(heard - played, 0.4);
+      const offset = heard - played;
       // Quieter than expected: less of it comes back than assumed (a headset).
-      else if (heard - played < band.coupling) band.adapt(heard - played, 0.3);
+      if (offset < band.coupling) band.adapt(offset, 0.25);
     }
   }
 
@@ -529,17 +560,19 @@ class EchoGuard {
     const echo = this.all.echo(index, this.lag),
       mic = this.all.mic[index],
       low = this.low.mic[index];
-    if (echo < -60) {
+    if (echo < -64) {
       this.near = this.hold = 0;
       this.goal = 1;
       return;
     }
-    // Two frames in a row clearly above the echo are someone speaking here.
-    const voice = mic > -55 && (mic > echo + 7 || (low > -58 && low > this.low.echo(index, this.lag) + 8));
+    // Require sustained wideband margin, or strong bass margin not buried under wideband echo.
+    const wideVoice = mic > -52 && mic > echo + 9;
+    const bassVoice = low > -50 && low > this.low.echo(index, this.lag) + 11 && mic > -54 && mic > echo + 2;
+    const voice = wideVoice || bassVoice;
     this.near = voice ? this.near + 1 : 0;
-    if (this.near >= 2) this.hold = 18;
+    if (this.near >= 3) this.hold = 10;
     else if (this.hold) this.hold--;
-    this.goal = this.hold ? 1 : 0.006;
+    this.goal = this.hold ? 1 : 0.004;
   }
 
   // Two gentle poles are enough to tell bass from the rest.
@@ -761,6 +794,7 @@ class TxAudio extends AudioWorkletProcessor {
     this.expander.clear();
     this.sendGain.resetWindow();
     this.limiter.clear();
+    this.echo.clearTransient();
     this.denoiser?.reset();
     this.priming = this.noise ? frame * 3 : 0;
     this.clipRun = this.clippedFrames = 0;
@@ -791,17 +825,21 @@ class TxAudio extends AudioWorkletProcessor {
       const raw = input && Number.isFinite(input[i]) ? input[i] : 0;
       this.observe(raw);
       const filtered = this.hp.sample(raw);
+      // Measure unattenuated mic against speaker feed, then duck before RNNoise/Expander
+      // so the 34 ms denoiser+lookahead buffer cannot leak echo tails or trip the gate.
+      const echoGain = this.echo.sample(far ? far[i] : 0, filtered);
+      const guarded = filtered * echoGain;
       let y = this.dry[this.dryPosition];
-      this.dry[this.dryPosition] = filtered;
+      this.dry[this.dryPosition] = guarded;
       if (++this.dryPosition === dryDelay) this.dryPosition = 0;
       if (this.noise || this.wet) {
-        const clean = this.denoiser.sample(filtered);
+        const clean = this.denoiser.sample(guarded);
         if (this.priming > 0) this.priming--;
         else this.wet = step(this.wet, Number(this.noise));
         y += this.wet * (clean - y);
       }
       const vad = this.wet >= 0.5 ? this.denoiser.vad : -1;
-      const expanded = this.expander.sample(y, raw, vad) * this.echo.sample(far ? far[i] : 0, filtered);
+      const expanded = this.expander.sample(y, raw * echoGain, vad, this.echo.cutting);
       const eligible = !this.muted && !this.echo.cutting && (!this.expander.enabled || this.expander.open);
       y = this.limiter.sample(this.sendGain.sample(expanded, eligible, vad, this.port));
       if (this.warmup > 0) this.warmup--;

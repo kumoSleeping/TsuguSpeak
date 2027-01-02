@@ -142,8 +142,6 @@ type Remote = {
   source: MediaStreamAudioSourceNode;
   meter: Meter;
   playback: Playback;
-  /** What of it reaches the speaker, for the echo guard. */
-  far: GainNode;
   track: MediaStreamTrack;
   receiver?: RTCRtpReceiver;
   bufferTargetMs?: number;
@@ -847,7 +845,6 @@ export class AudioEngine {
     if (!peer) return;
     peer.playback.close();
     peer.source.disconnect();
-    peer.far.disconnect();
     this.remotes.delete(id);
   }
 
@@ -924,12 +921,10 @@ export class AudioEngine {
       () => this.playback(true),
       () => this.warn("自动音量平衡暂不可用，已恢复手动音量"),
     );
-    const far = ctx.createGain();
-    source.connect(far).connect((this.far ??= ctx.createGain()));
+    playback.tap.connect((this.far ??= ctx.createGain()));
     this.remotes.set(id, {
       source,
       playback,
-      far,
       meter: new Meter(source),
       track,
       receiver,
@@ -976,9 +971,8 @@ export class AudioEngine {
     this.glider = 0;
   }
 
-  private play({ playback, far, heard = 0 }: Remote) {
+  private play({ playback, heard = 0 }: Remote) {
     const running = this.ctx?.state === "running";
-    far.gain.value = this.snd ? heard / 100 : 0;
     playback.mix(
       running ? heard : Math.min(heard, 100),
       !this.snd || !heard,

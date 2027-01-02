@@ -5,6 +5,7 @@ type Effect = {
   element: HTMLAudioElement;
   output: MediaStreamAudioDestinationNode;
   input: AudioNode;
+  tap: AudioNode;
   setVolume: (volume: number) => void;
   close: () => void;
 };
@@ -12,6 +13,9 @@ type Effect = {
 export class Playback {
   // The native element stays attached even when it is the muted WebRTC decoder.
   readonly element = new Audio();
+  /** Exact post-processed speaker feed for the local echo guard. */
+  readonly tap: GainNode;
+  private dryTap: GainNode;
   private active?: Effect;
   private pending?: Effect;
   private mode: Mode = "direct";
@@ -28,6 +32,10 @@ export class Playback {
     private blocked: () => void,
     private unavailable: () => void,
   ) {
+    const ctx = source.context as AudioContext;
+    this.tap = ctx.createGain();
+    this.dryTap = ctx.createGain();
+    this.source.connect(this.dryTap).connect(this.tap);
     this.element.muted = true;
     this.element.srcObject = source.mediaStream;
     void this.element.play().catch(() => {
@@ -40,6 +48,11 @@ export class Playback {
     fx.element.pause();
     fx.element.srcObject = null;
     this.source.disconnect(fx.input);
+    try {
+      fx.tap.disconnect(this.tap);
+    } catch {
+      // Pending effect was not connected to tap yet.
+    }
     fx.close();
     fx.output.stream.getTracks().forEach((t) => t.stop());
   }
@@ -56,19 +69,27 @@ export class Playback {
     limiter.release.value = 0.12;
     const ceiling = ctx.createWaveShaper();
     ceiling.curve = softKnee;
+    const tap = ctx.createGain();
     this.source.connect(gain).connect(limiter).connect(ceiling).connect(output);
+    ceiling.connect(tap);
     const element = new Audio();
     return {
       mode: "limit",
       element,
       output,
       input: gain,
+      tap,
       setVolume(volume) {
         // Match the dry level below the compressor knee.
         gain.gain.value = Math.max(1, volume / 100) * 0.925;
         element.volume = Math.min(1, volume / 100);
+        tap.gain.value = element.volume;
       },
-      close: () => gain.disconnect(),
+      close: () => {
+        gain.disconnect();
+        ceiling.disconnect();
+        tap.disconnect();
+      },
     };
   }
 
@@ -91,6 +112,7 @@ export class Playback {
         element: new Audio(),
         output,
         input: level.node,
+        tap: level.node,
         setVolume: level.setVolume,
         close: level.close,
       });
@@ -133,6 +155,7 @@ export class Playback {
   private activate(next?: Effect) {
     const old = this.active;
     this.active = next;
+    if (next) next.tap.connect(this.tap);
     this.route();
     this.detach(old);
   }
@@ -140,6 +163,8 @@ export class Playback {
   private route() {
     this.element.muted = this.muted || !!this.active;
     if (this.active) this.active.element.muted = this.muted;
+    this.dryTap.gain.value = this.active ? 0 : Math.min(1, this.volume / 100);
+    this.tap.gain.value = this.muted ? 0 : 1;
   }
 
   mix(volume: number, muted: boolean, limited: boolean, balance: boolean) {
@@ -192,6 +217,13 @@ export class Playback {
     this.detach(this.pending);
     this.detach(this.active);
     this.pending = this.active = undefined;
+    try {
+      this.source.disconnect(this.dryTap);
+    } catch {
+      // Source may already be disconnected.
+    }
+    this.dryTap.disconnect();
+    this.tap.disconnect();
   }
 }
 
