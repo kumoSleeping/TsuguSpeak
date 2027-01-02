@@ -19,6 +19,7 @@ var (
 	errGateway  = errors.New("未找到可用的物理 IPv4 网关，请复制直连规则")
 	errRoute    = errors.New("主机路由参数无效")
 	errExisting = errors.New("该地址已有主机路由，已保留原设置")
+	errStale    = errors.New("当前网络已切换，旧直连路由已失效")
 	errCheck    = errors.New("无法核对系统路由，请稍后重试")
 	errChange   = errors.New("系统未授权或路由操作失败")
 	namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
@@ -108,7 +109,9 @@ const (
 type system interface {
 	gateway(context.Context) (gateway, error)
 	inspect(context.Context, Record) (state, error)
+	alive(Record) bool
 	change(context.Context, Record, bool) error
+	replace(context.Context, Record, Record) error
 }
 
 type Manager struct {
@@ -241,10 +244,27 @@ func (m *Manager) Disable(ctx context.Context) (Record, error) {
 	return Record{}, m.clear()
 }
 
+// IsStale reports whether a saved host route's gateway is no longer on-link
+// on its recorded physical interface (for example after switching Wi-Fi or
+// routers). It inspects local interfaces in-process without prompting or
+// spawning a subprocess, so periodic status checks can call it safely.
+func (m *Manager) IsStale() (Record, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.read()
+	if err != nil || r.Origin == "" {
+		return Record{}, false
+	}
+	if m.system.alive(r) {
+		return r, false
+	}
+	return r, true
+}
+
 // Restore syncs a previously enabled host route on launch. When the kernel
-// route is still present (normal app restart or self-update), it returns
-// immediately without prompting for elevation. When the OS rebooted or the
-// physical gateway changed while TUN bypass was left enabled, it re-applies
+// route is still present and on-link (normal app restart or self-update), it
+// returns immediately without prompting for elevation. When the OS rebooted or
+// the physical gateway changed while TUN bypass was left enabled, it re-applies
 // the saved route onto the current physical gateway.
 func (m *Manager) Restore(ctx context.Context) (Record, error) {
 	m.mu.Lock()
@@ -262,14 +282,51 @@ func (m *Manager) Restore(ctx context.Context) (Record, error) {
 		return Record{}, err
 	}
 	if current == matching {
-		return r, nil
+		if m.system.alive(r) {
+			return r, nil
+		}
+		return m.repoint(ctx, r, true)
 	}
 	if current == different {
 		return Record{}, m.clear()
 	}
+	return m.repoint(ctx, r, false)
+}
+
+// Repair updates a saved host route onto the current physical gateway after a
+// network switch, replacing a stale kernel entry in one elevated step.
+func (m *Manager) Repair(ctx context.Context) (Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := m.read()
+	if err != nil || r.Origin == "" {
+		return Record{}, err
+	}
+	current, err := m.system.inspect(ctx, r)
+	if err != nil {
+		return r, err
+	}
+	switch current {
+	case matching:
+		if m.system.alive(r) {
+			return r, nil
+		}
+		return m.repoint(ctx, r, true)
+	case missing:
+		return m.repoint(ctx, r, false)
+	default:
+		return Record{}, errors.Join(errExisting, m.clear())
+	}
+}
+
+func (m *Manager) repoint(ctx context.Context, r Record, deleteOld bool) (Record, error) {
 	g, err := m.system.gateway(ctx)
 	if err != nil {
-		// Keep the saved preference if offline right after boot.
+		// Keep the saved preference while offline; when the stale route is still
+		// present in the kernel table, report it so the UI can flag it as stale.
+		if deleteOld {
+			return r, errStale
+		}
 		return Record{}, err
 	}
 	next := Record{Origin: r.Origin, IP: r.IP, Via: g.Via, Index: g.Index, Name: g.Name}
@@ -277,7 +334,44 @@ func (m *Manager) Restore(ctx context.Context) (Record, error) {
 		next.Name = ""
 	}
 	if !next.valid(m.os) {
+		if deleteOld {
+			return r, errRoute
+		}
 		return Record{}, errRoute
+	}
+	if deleteOld {
+		if next == r {
+			return r, nil
+		}
+		if err = m.system.replace(ctx, r, next); err != nil {
+			// Verify what remains in the kernel table before modifying the journal.
+			if after, inspectErr := m.system.inspect(ctx, next); inspectErr == nil && after == matching {
+				_ = m.writeRecord(next, false)
+				return next, nil
+			}
+			if oldState, inspectErr := m.system.inspect(ctx, r); inspectErr == nil && oldState == matching {
+				return r, err
+			}
+			if ctx.Err() != nil {
+				return r, err
+			}
+			return Record{}, errors.Join(err, m.clear())
+		}
+		after, err := m.system.inspect(ctx, next)
+		if err != nil {
+			_ = m.writeRecord(next, false)
+			return next, err
+		}
+		if after != matching {
+			if oldState, inspectErr := m.system.inspect(ctx, r); inspectErr == nil && oldState == matching {
+				return r, errCheck
+			}
+			return Record{}, errors.Join(errCheck, m.clear())
+		}
+		if err = m.writeRecord(next, false); err != nil {
+			return next, err
+		}
+		return next, nil
 	}
 	stateNext, err := m.system.inspect(ctx, next)
 	if err != nil {

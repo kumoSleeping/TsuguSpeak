@@ -90,3 +90,21 @@ func elevated(ctx context.Context, args []string) error {
 	}
 	return nil
 }
+
+func (native) replace(ctx context.Context, old, next Record) error {
+	delArgs, err := routeArgs(platform, old, false)
+	if err != nil {
+		return err
+	}
+	addArgs, err := routeArgs(platform, next, true)
+	if err != nil {
+		return err
+	}
+	// Both commands use strictly validated routeArgs tuples and share one elevation prompt.
+	cmd := "/sbin/route " + strings.Join(delArgs, " ") + " ; /sbin/route " + strings.Join(addArgs, " ")
+	script := "do shell script " + strconv.Quote(cmd) + " with administrator privileges"
+	if exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script).Run() != nil {
+		return errChange
+	}
+	return nil
+}

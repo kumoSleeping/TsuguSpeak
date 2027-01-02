@@ -135,6 +135,7 @@ func Run(args []string, keys hotkey.Service) error {
 	})
 	app.OnQuitCanceled(func() { d.quitting = false })
 	app.OnWillQuit(func(*mygo.QuitEvent) {
+		d.stopRouteWatch()
 		d.closeRail()
 		if d.pending != nil {
 			d.pending.cancel()

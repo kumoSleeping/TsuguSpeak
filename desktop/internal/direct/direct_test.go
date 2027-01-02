@@ -105,22 +105,72 @@ func TestNativeAddressScope(t *testing.T) {
 }
 
 type fakeRoutes struct {
-	current state
-	changes []bool
-	fail    bool
+	current   state
+	installed *Record
+	gw        gateway
+	gwErr     error
+	isAlive   *bool
+	changes   []bool
+	replaces  [][2]Record
+	fail      bool
+	replaceFn func(old, next Record) error
 }
 
-func (f *fakeRoutes) gateway(context.Context) (gateway, error)       { return physical(), nil }
-func (f *fakeRoutes) inspect(context.Context, Record) (state, error) { return f.current, nil }
-func (f *fakeRoutes) change(_ context.Context, _ Record, add bool) error {
+func (f *fakeRoutes) gateway(context.Context) (gateway, error) {
+	if f.gwErr != nil {
+		return gateway{}, f.gwErr
+	}
+	if f.gw.Index != 0 {
+		return f.gw, nil
+	}
+	return physical(), nil
+}
+func (f *fakeRoutes) inspect(_ context.Context, r Record) (state, error) {
+	if f.current != matching {
+		return f.current, nil
+	}
+	if f.installed != nil {
+		if *f.installed == r {
+			return matching, nil
+		}
+		return different, nil
+	}
+	return f.current, nil
+}
+func (f *fakeRoutes) alive(Record) bool {
+	if f.isAlive != nil {
+		return *f.isAlive
+	}
+	return true
+}
+func (f *fakeRoutes) change(_ context.Context, r Record, add bool) error {
 	f.changes = append(f.changes, add)
 	if f.fail {
 		return errChange
 	}
 	if add {
 		f.current = matching
+		rec := r
+		f.installed = &rec
 	} else {
 		f.current = missing
+		f.installed = nil
+	}
+	return nil
+}
+func (f *fakeRoutes) replace(_ context.Context, old, next Record) error {
+	f.replaces = append(f.replaces, [2]Record{old, next})
+	if f.replaceFn != nil {
+		return f.replaceFn(old, next)
+	}
+	if f.fail {
+		return errChange
+	}
+	f.current = matching
+	rec := next
+	f.installed = &rec
+	if f.isAlive != nil {
+		*f.isAlive = true
 	}
 	return nil
 }
@@ -186,5 +236,70 @@ func TestRestoreAcrossAppRestartAndReboot(t *testing.T) {
 	r, err = restart().Restore(ctx)
 	if err != nil || r.IP != ip || len(table.changes) != 1 || !table.changes[0] || table.current != matching {
 		t.Fatalf("os reboot failed to re-apply route: r=%+v err=%v changes=%v", r, err, table.changes)
+	}
+}
+
+func TestStaleRouteDetectionAndRepair(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	oldGW := physical()
+	newGW := gateway{Name: "en0", Index: 4, Physical: true, Via: netip.MustParseAddr("192.168.0.1"), Metric: 50}
+	alive := true
+	table := &fakeRoutes{current: missing, gw: oldGW, isAlive: &alive}
+	restart := func() *Manager { m := New(dir); m.system = table; return m }
+	ip := netip.MustParseAddr("1.1.1.1")
+
+	m := restart()
+	if _, err := m.Enable(ctx, "https://ts.example", Target{IPs: []netip.Addr{ip}}, ip); err != nil {
+		t.Fatal(err)
+	}
+	if _, stale := m.IsStale(); stale {
+		t.Fatal("fresh route reported stale")
+	}
+
+	// Simulate switching router/Wi-Fi: old gateway is no longer on-link, but old kernel route remains.
+	alive = false
+	table.gw = newGW
+	rec, stale := m.IsStale()
+	if !stale || rec.Via != oldGW.Via {
+		t.Fatalf("expected stale route with old gateway, got rec=%+v stale=%v", rec, stale)
+	}
+
+	// Offline during stale Restore: keep saved record and return errStale.
+	table.gwErr = errGateway
+	r, err := restart().Restore(ctx)
+	if !errors.Is(err, errStale) || r.Via != oldGW.Via || !restart().Pending() {
+		t.Fatalf("offline stale restore: r=%+v err=%v pending=%v", r, err, restart().Pending())
+	}
+	table.gwErr = nil
+
+	// User cancels Repair elevation while old route remains in kernel: journal stays intact on old route.
+	table.fail = true
+	table.replaceFn = func(old, next Record) error { return errChange }
+	r, err = m.Repair(ctx)
+	if !errors.Is(err, errChange) || r.Via != oldGW.Via || !m.Pending() {
+		t.Fatalf("cancelled repair lost old route: r=%+v err=%v pending=%v", r, err, m.Pending())
+	}
+	table.fail = false
+	table.replaceFn = nil
+
+	// Successful Repair replaces stale route in one call and updates journal to new gateway.
+	table.replaces = nil
+	r, err = m.Repair(ctx)
+	if err != nil || r.Via != newGW.Via || len(table.replaces) != 1 || table.replaces[0][0].Via != oldGW.Via || table.replaces[0][1].Via != newGW.Via {
+		t.Fatalf("repair failed: r=%+v err=%v replaces=%+v", r, err, table.replaces)
+	}
+	if _, stale := m.IsStale(); stale {
+		t.Fatal("repaired route still stale")
+	}
+
+	// Simulate another network switch before app restart: Restore replaces stale route in one call.
+	thirdGW := gateway{Name: "en0", Index: 4, Physical: true, Via: netip.MustParseAddr("10.0.0.1"), Metric: 50}
+	alive = false
+	table.gw = thirdGW
+	table.replaces = nil
+	r, err = restart().Restore(ctx)
+	if err != nil || r.Via != thirdGW.Via || len(table.replaces) != 1 || table.replaces[0][0].Via != newGW.Via || table.replaces[0][1].Via != thirdGW.Via {
+		t.Fatalf("restore stale replace failed: r=%+v err=%v replaces=%+v", r, err, table.replaces)
 	}
 }

@@ -97,3 +97,15 @@ func elevated(ctx context.Context, args []string) error {
 	}
 	return nil
 }
+
+func (native) replace(ctx context.Context, old, next Record) error {
+	if !old.valid(platform) {
+		return errRoute
+	}
+	args, err := routeArgs(platform, next, true)
+	if err != nil {
+		return err
+	}
+	args[2] = "replace"
+	return elevated(ctx, args)
+}

@@ -29,6 +29,7 @@ type networkState struct {
 	RouteIP     string
 	RouteOrigin string
 	RouteDevice string
+	RouteStale  bool
 	Busy        bool
 	Problem     string
 }
@@ -43,6 +44,7 @@ type network struct {
 	modeBusy     bool
 	modeDirty    bool
 	modeWant     string
+	watchStop    chan struct{}
 }
 
 func (d *desktop) setupNetwork(dir string) {
@@ -58,8 +60,8 @@ func (d *desktop) setupNetwork(dir string) {
 }
 
 // restoreRoute syncs the UI state with an already-active host route on launch
-// (zero elevation prompt when the kernel route is still present, or re-applies
-// it if the OS rebooted while TUN bypass was left enabled).
+// (zero elevation prompt when the kernel route is still present and on-link,
+// or re-applies/replaces it if the OS rebooted or the gateway changed).
 func (d *desktop) restoreRoute() {
 	if !d.network.routes.Pending() {
 		return
@@ -71,6 +73,7 @@ func (d *desktop) restoreRoute() {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		r, err := d.network.routes.Restore(ctx)
+		_, stale := d.network.routes.IsStale()
 		mygo.RunOnMain(func() {
 			if d.quitting {
 				return
@@ -80,15 +83,59 @@ func (d *desktop) restoreRoute() {
 			if r.IP.IsValid() {
 				n.RouteIP = r.IP.String()
 			}
+			n.RouteStale = r.IP.IsValid() && stale
 			if err != nil {
 				n.Problem = err.Error()
 			}
+			d.syncRouteWatch()
 			d.menus()
 			d.refreshNetMode(d.current, true)
 			d.syncFrame()
 			d.publish()
 		})
 	}()
+}
+
+// syncRouteWatch runs a lightweight background check only while a static host
+// route is active, detecting Wi-Fi/router switches without polling the UI thread.
+func (d *desktop) syncRouteWatch() {
+	if d.quitting || d.status.Network.RouteIP == "" {
+		d.stopRouteWatch()
+		return
+	}
+	if d.network.watchStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	d.network.watchStop = stop
+	lastStale := d.status.Network.RouteStale
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				_, stale := d.network.routes.IsStale()
+				if stale != lastStale {
+					lastStale = stale
+					mygo.RunOnMain(func() {
+						if !d.quitting {
+							d.refreshNetMode(d.current, true)
+						}
+					})
+				}
+			}
+		}
+	}()
+}
+
+func (d *desktop) stopRouteWatch() {
+	if d.network.watchStop != nil {
+		close(d.network.watchStop)
+		d.network.watchStop = nil
+	}
 }
 
 func (d *desktop) setDirect(value bool) {
@@ -128,7 +175,7 @@ func (d *desktop) netModeFor(origin string) string {
 }
 
 func (d *desktop) refreshNetMode(origin string, force bool) {
-	if origin == "" || d.quitting {
+	if d.quitting || (origin == "" && d.status.Network.RouteIP == "") {
 		return
 	}
 	if d.network.modeBusy {
@@ -143,14 +190,21 @@ func (d *desktop) refreshNetMode(origin string, force bool) {
 	}
 	d.network.modeBusy = true
 	directOn := d.status.Network.Direct
-	bypassOn := d.status.Network.RouteIP != "" && d.status.Network.RouteOrigin == origin
+	routeActive := d.status.Network.RouteIP != ""
+	bypassOn := routeActive && origin != "" && d.status.Network.RouteOrigin == origin
 	go func() {
 		tunOn := direct.HasActiveTUN()
+		routeStale := false
+		if routeActive {
+			_, routeStale = d.network.routes.IsStale()
+		}
 		sysProxy := false
-		if u, err := url.Parse(origin); err == nil && u.Host != "" {
-			if tr := netproxy.Transport(); tr != nil && tr.Proxy != nil {
-				p, err := tr.Proxy(&http.Request{URL: u})
-				sysProxy = err == nil && p != nil
+		if origin != "" {
+			if u, err := url.Parse(origin); err == nil && u.Host != "" {
+				if tr := netproxy.Transport(); tr != nil && tr.Proxy != nil {
+					p, err := tr.Proxy(&http.Request{URL: u})
+					sysProxy = err == nil && p != nil
+				}
 			}
 		}
 		// On macOS, WKWebView always follows the system HTTP/HTTPS/SOCKS proxy while
@@ -158,26 +212,43 @@ func (d *desktop) refreshNetMode(origin string, force bool) {
 		proxyUsed := sysProxy && (runtime.GOOS == "darwin" || !directOn)
 		proxyBypassed := sysProxy && runtime.GOOS != "darwin" && directOn
 		mode := ""
-		switch {
-		case tunOn && bypassOn:
-			mode = "已绕过 TUN"
-		case tunOn:
-			mode = "TUN 模式"
-		case proxyUsed:
-			mode = "系统代理"
-		case proxyBypassed:
-			mode = "已绕过代理"
+		if origin != "" {
+			switch {
+			case bypassOn && routeStale:
+				mode = "直连已失效"
+			case tunOn && bypassOn:
+				mode = "已绕过 TUN"
+			case tunOn:
+				mode = "TUN 模式"
+			case proxyUsed:
+				mode = "系统代理"
+			case proxyBypassed:
+				mode = "已绕过代理"
+			}
 		}
 		mygo.RunOnMain(func() {
 			d.network.modeBusy = false
 			if d.quitting {
 				return
 			}
+			n := &d.status.Network
+			staleNow := n.RouteIP != "" && routeStale
+			staleChanged := n.RouteStale != staleNow
+			if staleChanged {
+				n.RouteStale = staleNow
+				if !staleNow && n.Problem == "当前网络已切换，旧直连路由已失效" {
+					n.Problem = ""
+				}
+			}
 			changed := d.network.modeOrigin != origin || d.network.mode != mode
 			d.network.modeOrigin = origin
 			d.network.mode = mode
 			d.network.modeAt = time.Now()
-			if changed && d.current == origin {
+			if staleChanged {
+				d.menus()
+				d.publish()
+			}
+			if (changed || staleChanged) && (d.current == origin || origin == "") {
 				d.syncFrame()
 			}
 			if d.network.modeDirty {
@@ -205,7 +276,11 @@ func (d *desktop) networkMenu() *mygo.MenuItem {
 	if n.Policy != "" {
 		items = append(items, &mygo.MenuItem{Label: n.Policy, Disabled: true})
 	}
-	items = append(items, mygo.Separator(), item("直连规则与 TUN…", "", d.openSettings))
+	items = append(items, mygo.Separator())
+	if n.RouteStale {
+		items = append(items, item("更新失效直连路由", "", d.repairRoute))
+	}
+	items = append(items, item("直连规则与 TUN…", "", d.openSettings))
 	return &mygo.MenuItem{Label: "代理直连", Submenu: items}
 }
 
@@ -300,6 +375,7 @@ func (d *desktop) route(origin, ip string, then func()) {
 			}
 		}
 	done:
+		_, stale := d.network.routes.IsStale()
 		mygo.RunOnMain(func() {
 			if d.quitting {
 				return
@@ -314,9 +390,14 @@ func (d *desktop) route(origin, ip string, then func()) {
 			if r.IP.IsValid() {
 				n.RouteIP = r.IP.String()
 			}
+			n.RouteStale = r.IP.IsValid() && stale
+			d.syncRouteWatch()
 			if err != nil {
 				n.Problem = err.Error()
 				d.openSettings()
+				d.menus()
+				d.refreshNetMode(d.current, true)
+				d.syncFrame()
 				d.publish()
 				return
 			}
@@ -327,6 +408,47 @@ func (d *desktop) route(origin, ip string, then func()) {
 			if then != nil {
 				then()
 			}
+		})
+	}()
+}
+
+func (d *desktop) repairRoute() {
+	n := &d.status.Network
+	if n.Busy || d.update.installing || !d.network.routes.Pending() {
+		return
+	}
+	n.Busy = true
+	n.Problem = ""
+	d.publish()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		r, err := d.network.routes.Repair(ctx)
+		_, stale := d.network.routes.IsStale()
+		mygo.RunOnMain(func() {
+			if d.quitting {
+				return
+			}
+			n.Busy = false
+			if d.network.quitWhenIdle {
+				d.network.quitWhenIdle = false
+				mygo.App.Quit()
+				return
+			}
+			n.RouteOrigin, n.RouteIP, n.RouteDevice = r.Origin, "", r.Name
+			if r.IP.IsValid() {
+				n.RouteIP = r.IP.String()
+			}
+			n.RouteStale = r.IP.IsValid() && stale
+			d.syncRouteWatch()
+			if err != nil {
+				n.Problem = err.Error()
+				d.openSettings()
+			}
+			d.menus()
+			d.refreshNetMode(d.current, true)
+			d.syncFrame()
+			d.publish()
 		})
 	}()
 }
@@ -351,6 +473,22 @@ func (l *launcher) Route(ctx context.Context, raw, ip string) error {
 			return
 		}
 		d.route(origin, ip, nil)
+	})
+	return err
+}
+
+func (l *launcher) RepairRoute(ctx context.Context) error {
+	if !l.local(ctx) {
+		return errAddress
+	}
+	var err error
+	mygo.RunOnMain(func() {
+		d := l.d
+		if d.pending != nil || d.quitting || d.status.Network.Busy || !d.settingsPage(mygo.CallerPage(ctx)) {
+			err = errors.New("请稍后重试")
+			return
+		}
+		d.repairRoute()
 	})
 	return err
 }

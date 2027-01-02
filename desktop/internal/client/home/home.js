@@ -7,7 +7,7 @@ const checkPath = '<path d="M20 6 9 17l-5-5"/>';
 const addView = $("#view-add"), localView = $("#view-local");
 const titleEl = $("#page-title"), backBtn = $("#back"), openLocalBtn = $("#open-local"), updateBtn = $("#update"), addUpdateBtn = $("#add-update");
 const addrInput = $("#address"), submitBtn = $("#submit"), tunInput = $("#tun-address"), tunRow = $("#tun-target-row");
-const forceBtn = $("#force"), keyError = $("#key-error");
+const forceBtn = $("#force"), repairBtn = $("#route-repair"), keyError = $("#key-error");
 
 let view = "add", railShown = false, current = "", pending = "", answered = "";
 let network = {}, preview = {}, selected = "", revision = 0, timer, editingTarget = false;
@@ -276,12 +276,18 @@ function cleanHost(raw) {
 }
 
 function drawNetwork() {
-  const active = !!network.RouteIP, meta = $("#route-meta");
+  const active = !!network.RouteIP, stale = active && !!network.RouteStale, meta = $("#route-meta");
   $("#problem").textContent = network.Problem || (active ? "" : preview.Problem) || "";
   tunRow.hidden = !(editingTarget || (!current && !network.RouteOrigin));
   meta.innerHTML = "";
   if (network.Busy) {
     meta.textContent = "处理中";
+  } else if (stale) {
+    const dot = document.createElement("i");
+    dot.className = "dot bad";
+    const txt = document.createElement("span");
+    txt.textContent = "已失效（已换网）" + (network.RouteDevice ? "  " + network.RouteDevice : "");
+    meta.append(dot, txt);
   } else if (active) {
     const dot = document.createElement("i");
     dot.className = "dot on";
@@ -296,6 +302,8 @@ function drawNetwork() {
     meta.textContent = tunInput.value.trim() ? (preview.Problem ? "" : "仅限公网 IPv4") : "点击指定服务器地址";
   }
 
+  repairBtn.hidden = !stale;
+  repairBtn.disabled = !!pending || !!network.Busy;
   forceBtn.setAttribute("aria-checked", String(active));
   forceBtn.disabled = !!pending || !!network.Busy || (!active && !selected);
   for (const el of document.querySelectorAll("[data-copy]")) {
@@ -356,6 +364,16 @@ forceBtn.onclick = async () => {
   } catch {
     $("#problem").textContent = "操作失败";
     forceBtn.disabled = false;
+  }
+};
+
+repairBtn.onclick = async () => {
+  repairBtn.disabled = true;
+  try {
+    await mygo.call("Launcher.RepairRoute");
+  } catch {
+    $("#problem").textContent = "操作失败";
+    repairBtn.disabled = false;
   }
 };
 

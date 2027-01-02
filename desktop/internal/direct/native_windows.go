@@ -87,3 +87,12 @@ exit $p.ExitCode`
 	}
 	return nil
 }
+
+func (n native) replace(ctx context.Context, old, next Record) error {
+	if err := n.change(ctx, old, false); err != nil {
+		if cur, inspectErr := n.inspect(ctx, old); inspectErr != nil || cur != missing {
+			return err
+		}
+	}
+	return n.change(ctx, next, true)
+}

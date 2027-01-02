@@ -2,6 +2,7 @@ package direct
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"runtime"
 	"strconv"
@@ -47,6 +48,20 @@ func identify(r Record, via string, index int, name string) state {
 		return matching
 	}
 	return different
+}
+
+func (native) alive(r Record) bool {
+	var iface *net.Interface
+	var err error
+	if r.Name != "" {
+		iface, err = net.InterfaceByName(r.Name)
+	} else {
+		iface, err = net.InterfaceByIndex(r.Index)
+	}
+	if err != nil || iface.Index != r.Index {
+		return false
+	}
+	return onLink(iface, r.Via)
 }
 
 func (native) change(ctx context.Context, r Record, add bool) error {

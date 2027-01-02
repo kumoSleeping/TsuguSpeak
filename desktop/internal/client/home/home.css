@@ -579,6 +579,12 @@ svg.i {
 }
 
 /* Clash rule copy keys & shortcut controls: flat on paper, lifted on hover */
+.route-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
 .chips, .key-actions {
   display: flex;
   align-items: center;

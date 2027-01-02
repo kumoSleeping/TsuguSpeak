@@ -262,7 +262,11 @@ func (d *desktop) railButton(c *ui.Context, p railColors, rw float32, glyph *ui.
 		}
 		key.Children(func() { ui.Icon(c, glyph).Size(19, 19) })
 		if glyph == localIcon && d.status.Network.RouteIP != "" {
-			dot := ui.Box(c).Absolute().Size(9, 9).Top(5).Left(left + 30).Radius(5).Background(p.green)
+			color := p.green
+			if d.status.Network.RouteStale {
+				color = p.danger
+			}
+			dot := ui.Box(c).Absolute().Size(9, 9).Top(5).Left(left + 30).Radius(5).Background(color)
 			if p.dark {
 				dot.Border(1.5, p.bottom)
 			} else {

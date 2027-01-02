@@ -83,7 +83,10 @@
         <span class="srow-title">绕过 TUN 直连语音</span>
         <button id="route-meta" class="srow-sub link-sub" type="button"></button>
       </div>
-      <button type="button" class="sw" id="force" role="switch" aria-checked="false" aria-label="绕过 TUN 直连语音" disabled></button>
+      <div class="route-actions">
+        <button id="route-repair" class="act-key" type="button" data-important hidden>更新路由</button>
+        <button type="button" class="sw" id="force" role="switch" aria-checked="false" aria-label="绕过 TUN 直连语音" disabled></button>
+      </div>
     </div>
 
     <div class="srow" id="tun-target-row" hidden>
